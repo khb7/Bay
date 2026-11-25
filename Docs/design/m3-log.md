@@ -1054,3 +1054,22 @@ swash (b0 > 0) 전체 합 기준:
 - 처방 (papers D-M7-41): 시작 조건에 마루 높이 |η|/h₀ > ε 를 OR (`-breakepsor=`, FUNWAVE SWE_ETA_DEP · Tonelli-Petti 0.8). 시험 nb2E8 · nb2E6 · nb2E8F.
 - 실행 태그: nb2Ken · nb2Fw35 · nb2Fw.
 - **결과 (nb2E8 · nb2E6 · nb2E8F)**: 효과 없음 — Stockdon 비 · 바깥 Hs 가 nb2S 와 소수 둘째 자리까지 같음, 켜짐 시간도 같음. 마루 칸은 η_t ≈ 0 이라 ν 조건 (η_t > Cbrk2) 을 못 넘고, 나이가 다음 파 (Tp ≈ T_brk) 전에 만료 · 번짐은 나이 > dx/c 필요. → 앞면 순간 ν 구조 자체가 소산 부족. 다음: `-tke` · `-breakroller` (분산 버그 #83 뒤 미시험) — nb2Tke · nb2Rol · nb2TkeB 진행 중.
+
+## 실행 #89 — TKE · roller · 초대형 ν 진단 → 하이브리드 (2026-11-25)
+- nb2Tke (`-tke`): setup 1.93 · R2 1.63 · 바깥 Hs (h 1.2) 1.19 / nb2Rol (`-breakroller`): 2.03 · 1.74 · 1.23 / nb2TkeB (`-tke -breakratio=0.3`): 1.80 · 1.49 · 1.16. 안정. **분기 기준 ① (Hs ≤ 0.8) 아무것도 못 넘음** (trend-check "T4 · T8 결정 분기").
+- 진단 (300 s): `-breakkennedy -eddydelta=10` (ν ×70) 도 바깥 Hs −3 % 뿐, 켜짐 시간은 오히려 9 → 3 s. → ν 가 앞면을 눕히면 η_t 가 종료 문턱 아래로 떨어져 꺼지고 분산이 앞면을 다시 세움 (자기 제한). **η_t 로 여닫는 와점성은 이 격자 · MS92 에서 소산을 못 만든다.**
+- 분기 D (하이브리드): 기존 모드 0 · 1 (분산 끄기 + 3×3 이웃, #21 수정) 로 시험 — nb2Hd (`-breakdedt` SWASH 0.6/0.3) · nb2Hx (XBeach nonh 상수 0.4/0.1) · nb2He (`-breakeps` Tonelli-Petti · FUNWAVE 0.8/0.3).
+- 실행 태그: nb2Tke · nb2Rol · nb2TkeB · dbgS · dbgNu.
+- **하이브리드 결과 (nb2Hd · nb2Hx · nb2He)**: 셋 다 발산 (31.6 · 90.2 · 32.3 s). 직전 상태 (`_nan.bin`): 쇄파대 x 27–37 m (h 0.6–1.4) 에서 η 3.25 m · hu 18 같은 스파이크 → 0.1 s 안에 줄 전체 NaN (암시적 풀이). 문헌의 하이브리드 격자 불안정 (Kazolea 2018 · Bacigaluppi 2019) 과 같은 꼴 — 시간 깜빡임.
+
+## 실행 #90 — 고정 NSWE 전환 `-dispoff=` (2026-11-25, 4 건 + 검증 6 건)
+- 구현: 바깥 격자 모드 ≥ 2 에서 정지 수심 < D 면 분산 끔, 2D 까지 선형 (시간 깜빡임 없는 공간 하이브리드). 근거: NSWE 는 쇄파대 안쪽 · swash 의 부서진 파 (bore) 에 적합, 분산 모델은 쇄파 전 (Brocchini & Dodd 2008 · Bonneton 계열 △, 쇄파 직전 ε = a/h ≈ 0.4).
+- 너울 nb2S 대비 (Stockdon 비 setup · S_inc · S_IG · R2 / 바깥 Hs at h 1.2 m): 기준 2.02 · 1.05 · 1.51 · 1.75 / 1.22 · D 1.0 1.75 · 0.99 · 1.33 · 1.48 / 1.12 · D 1.5 1.49 · 0.92 · 1.01 · 1.31 / 1.03 · **D 2.0 1.29 · 0.88 · 0.83 · 1.20 / 0.93** · **D 2.5 1.15 · 0.85 · 0.70 · 1.04 / 0.85**. 모두 안정.
+- 단조 — D 를 Stockdon 에 맞춰 고르면 튜닝. **기본 규칙 = 경계 Hs / 0.45** (Raubenheimer 2001 쇄파대 바깥 끝 γs > 0.45, D-M7-37) → 평상 1.0 m 에서 2.2 m · 폭풍 2.74 m 에서 6.1 m. `-dispoff=0` 이면 이전 동작.
+- 검증 실행 진행: nb3S · nb3Mix · nb3Storm · nb3A13 (T8 대조) · nb3s7 · nb3s42.
+- 실행 태그: nb2Hd · nb2Hx · nb2He · nb2D10 · nb2D15 · nb2D20 · nb2D25.
+- **검증 (기본 규칙 D = Hs/0.45, 6 건 모두 안정)** — Stockdon 비 setup · S_inc · S_IG · R2: 너울 nb3S 1.23 · 0.87 · 0.77 · 1.15 / 시드 7 1.24 · 0.86 · 0.87 · 1.01 / 시드 42 1.25 · 0.86 · 0.85 · 0.97 / 혼합 nb3Mix 1.18 · 0.89 · 0.83 · 1.04 / 폭풍 nb3Storm (D 6.1 m) 1.23 · 0.54 · 0.81 · 0.88. **R2 0.88–1.15 · setup 1.18–1.25 — 분기 기준 ② 충족** (이전 setup 2.0 · R2 1.75).
+- 쇄파대 Hs/h (nb3S): 안쪽 경계 h 1.14 m Hs 0.85 (Hs/h 0.75, 기준 ① 0.8 경계선), Raubenheimer 1996 대비 ~2 배 (이전 ~3 배). 바깥 h 2.06 m 0.48 · 3.16 m 0.37.
+- **T8 남음**: Dean A 0.13 (nb3A13) setup 0.62 vs A 0.2 1.23 — 가파를수록 setup 이 커지는 방향은 그대로 (Raubenheimer 2001 과 반대). 크기는 두 경우 모두 Stockdon 0.6–1.25 배 범위.
+- 비용 (`-puretime -morph -sus`, 120 s): 6.36 ms/프레임 (안쪽 4.18 · 바깥 1.76, 실시간 2.62 배) vs 전환 끔 7.14 ms. 안쪽 격자가 A 0.2 로 경계 수심 1.16 m 라 서브스텝 8.2.
+- 실행 태그: nb3S · nb3Mix · nb3Storm · nb3A13 · nb3s7 · nb3s42 · nb3pt · nb3pt0.

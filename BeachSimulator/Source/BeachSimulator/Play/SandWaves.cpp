@@ -219,7 +219,9 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 		const int32 NXo = FMath::CeilToInt(XEnd / NestDx), NYo = FMath::Max(8, FMath::RoundToInt(Ly / NestDx));
 		const double Dyo = Ly / NYo;
 		FSandGridGpuInit& O = Out.GO;
-		O.NX = NXo; O.NY = NYo; O.Dx = (float)NestDx; O.Dy = (float)Dyo; O.Manning = Manning; O.Ks = G.Ks; O.BreakStop = G.BreakStop; O.BreakMode = G.BreakMode; O.BreakRatio = G.BreakRatio; O.BreakSlope = G.BreakSlope; O.BreakEps = G.BreakEps; O.EddyDelta = G.EddyDelta; O.BreakTbrk = G.BreakTbrk; O.bBreakRoller = G.bBreakRoller; O.bTke = G.bTke; O.TkeKappa = G.TkeKappa; O.TkeSigma = G.TkeSigma;
+		O.NX = NXo; O.NY = NYo; O.Dx = (float)NestDx; O.Dy = (float)Dyo; O.Manning = Manning; O.Ks = G.Ks; O.BreakStop = G.BreakStop; O.BreakMode = G.BreakMode; O.BreakRatio = G.BreakRatio; O.BreakSlope = G.BreakSlope; O.BreakEps = G.BreakEps;
+		// 쇄파대 안쪽 고정 NSWE (m3-log #90, papers D-M7-42): 기본 = 경계 Hs / 0.45 — Raubenheimer et al. (2001) 쇄파대 바깥 끝 γs > 0.45. 그 아래 분산 끔, 2 배까지 선형. -dispoff=0 이면 끔 (이전 동작)
+		O.DispOffDepth = (float)(DeepH0 / 0.45); FParse::Value(Cmd, TEXT("dispoff="), O.DispOffDepth); O.EddyDelta = G.EddyDelta; O.BreakTbrk = G.BreakTbrk; O.bBreakRoller = G.bBreakRoller; O.bTke = G.bTke; O.TkeKappa = G.TkeKappa; O.TkeSigma = G.TkeSigma;
 		FParse::Value(Cmd, TEXT("otheta="), O.Theta);
 		O.bForceLongSolve = FParse::Param(Cmd, TEXT("forcelong"));   // 검증: 긴 줄 솔버를 짧은 줄에도   // T3: 바깥 격자 KP07 minmod θ (기본 1.3, 1–2 허용 — 클수록 덜 소산, papers D-M7-31)
 		O.bOpenEast = true; O.bPeriodicY = true; O.bDispersive = true; O.bBoundIg = !FParse::Param(Cmd, TEXT("igoff"));

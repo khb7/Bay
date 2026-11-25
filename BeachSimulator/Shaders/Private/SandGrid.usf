@@ -93,6 +93,7 @@ RWStructuredBuffer<float2> BrkRW;  // 칸별 (쇄파 상태 0/1, 지난 판정 �
 StructuredBuffer<float2> BrkRO;    // 지난 판정 (핑퐁 — 이웃 상태를 경쟁 없이 읽는다)
 float BreakSlope;
 float BreakEps;
+float DispOffDepth;
 uint  BreakRoller;       // 1: 쇄파 칸을 묶어 roller 길이로 넓힘 (Kazolea & Ricchiuto 2018 · Bacigaluppi 2019, papers D-M3-22)
 float BreakTbrk;         // 3 (FUNWAVE 나이): 쇄파 지속 시간 T_brk (s) — FUNWAVE 는 입사 주기
 RWStructuredBuffer<float2> BrkDiagRW;   // 진단: 칸별 (최대 |∇η|, 최대 η_t/√(gH)) 누적 (m3-log #23)        // tan φ_c (기울기 쇄파 조건, 0 이면 끔)
@@ -538,7 +539,9 @@ void BreakCS(uint3 Tid : SV_DispatchThreadID)
 	if (BreakMode >= 2u)
 	{
 		const float TpE = bOpenEast != 0u && DispTaper > 0u ? saturate((float)(NX - 1u - i) / (float)DispTaper) : 1.f;
-		DstRW[Idx(i, j)] = TpE * max(0.f, SeaLevel - Bm);
+		// 고정 전환 (m3-log #90): 정지 수심 DispOffDepth 아래는 분산 끔, 그 2 배까지 선형 — 시간 깜빡임 없는 하이브리드 (모드 0 · 1 은 0.25 m 에서 발산, #89)
+		const float TpD = DispOffDepth > 0.f ? saturate((H0s - DispOffDepth) / DispOffDepth) : 1.f;
+		DstRW[Idx(i, j)] = TpE * TpD * max(0.f, SeaLevel - Bm);
 		return;
 	}
 	// 열린 경계 쪽 DispTaper 칸에서 d → 0 (경계 칸은 얕은 물 — 리만 경계와 맞게, m3-plan c4)
