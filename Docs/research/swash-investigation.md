@@ -1,5 +1,7 @@
 # 스워시 침식 조사 — 왜 너울에도 해변이 깎이나 (2026-11-19 ~ 11-22)
 
+> **최신 정리는 [swash-overview.md](swash-overview.md) (2026-11-27)** — 이 문서는 11-19 ~ 11-22 경과 기록.
+
 관련 기록: m3-log #41–50 · papers D-M6-1 ~ D-M6-10 · realism-gaps A · 이전 정리 swash-onshore-status.md (11-20, 이 문서가 대체)
 
 ## 0. 한 줄 요약

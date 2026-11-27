@@ -177,6 +177,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	FParse::Value(Cmd, TEXT("tsfac="), G.SusTsfac);
 	FParse::Value(Cmd, TEXT("tsmin="), G.SusTsmin);
 	FParse::Value(Cmd, TEXT("sushmin="), G.SusHmin);
+	FParse::Value(Cmd, TEXT("susasym="), G.SusBackRatio);   // T1 A: swash 내림 C_eq ÷ 값 (Masselink & Hughes 1998 ≈ 2, D-M7-43)
 	FParse::Value(Cmd, TEXT("susdepth="), G.SusHdep);
 	G.bBoreKb = FParse::Param(Cmd, TEXT("borekb"));   // T1 안쪽 격자 bore 난류 k → 부유사 (Zhu & Dodd 2020)
 	double MeanDeg = 10.0, SwellSpread = 15.0, WindSpread = 40.0;
