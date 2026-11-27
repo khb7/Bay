@@ -174,12 +174,14 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	G.SedD50 = (float)D50;   // 모래 입경 = 마찰 입경 (-d50=, Narrabeen 0.3 mm). 이전 2.5e-4 고정
 	FParse::Value(Cmd, TEXT("sedd="), G.SedD50);
 	// T1 (fix-list, papers D-M7-26): 부유사 적응 시간 T_s = max(tsfac·h/w_s, tsmin) — 기본 XBeach 0.1 · 0.5 s. P&H 2005 침강 지연 시험용
+	G.SusTsfac = 1.f;   // T1 기본 (m3-log #92-#93): A+C 통과 — XBeach 0.1 은 -tsfac=0.1
 	FParse::Value(Cmd, TEXT("tsfac="), G.SusTsfac);
 	FParse::Value(Cmd, TEXT("tsmin="), G.SusTsmin);
 	FParse::Value(Cmd, TEXT("sushmin="), G.SusHmin);
+	G.SusBackRatio = 2.f;   // T1 기본 (m3-log #92-#93). -susasym=0 이면 끔
 	FParse::Value(Cmd, TEXT("susasym="), G.SusBackRatio);   // T1 A: swash 내림 C_eq ÷ 값 (Masselink & Hughes 1998 ≈ 2, D-M7-43)
 	FParse::Value(Cmd, TEXT("susdepth="), G.SusHdep);
-	G.bBoreKb = FParse::Param(Cmd, TEXT("borekb"));   // T1 안쪽 격자 bore 난류 k → 부유사 (Zhu & Dodd 2020)
+	G.bBoreKb = !FParse::Param(Cmd, TEXT("noborekb"));   // T1 기본 켬 (m3-log #92-#93). 이전 -borekb   // T1 안쪽 격자 bore 난류 k → 부유사 (Zhu & Dodd 2020)
 	double MeanDeg = 10.0, SwellSpread = 15.0, WindSpread = 40.0;
 	FParse::Value(Cmd, TEXT("wavedir="), MeanDeg);
 	FParse::Value(Cmd, TEXT("swellspread="), SwellSpread);
@@ -266,7 +268,8 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	G.bSedKb = FParse::Param(Cmd, TEXT("kb"));
 	G.bSedDiag = FParse::Param(Cmd, TEXT("seddiag"));
 	// -cfasym (papers D-M6-11): 소류 c_f 를 오름 / 내림 상수로 — 오름 f_c 0.0037 (Conley & Griffin 2004 현장 평균, τ = ½ρf_c u²) · 내림 = 오름 / 2 (Barnes 2009 위상 평균 비). 우리 정의 c_f = f_c / 2
-	if (FParse::Param(Cmd, TEXT("cfasym"))) { G.SedCfUp = 0.5f * 0.0037f; G.SedCfBack = 0.5f * G.SedCfUp; float R = 0.f; if (FParse::Value(Cmd, TEXT("cfratio="), R) && R > 0.f) { G.SedCfBack = G.SedCfUp / R; } }
+	if (!FParse::Param(Cmd, TEXT("nocfasym"))) {   // T1 기본 켬 (m3-log #92-#93 시험 조건). 이전 -cfasym
+		 G.SedCfUp = 0.5f * 0.0037f; G.SedCfBack = 0.5f * G.SedCfUp; float R = 0.f; if (FParse::Value(Cmd, TEXT("cfratio="), R) && R > 0.f) { G.SedCfBack = G.SedCfUp / R; } }
 	// -vrbed: van Rooijen et al. (2012) 소류사 통째 (papers D-M6-2/6) — φ 28° · T_a 0.5 s 도 함께 (-nielsenphi= 로 바꿈). f_2.5 = exp(5.5 (2.5 D50/S)^0.2 − 6.3) (Swart 1974, 식 7),
 	// S = swash 수평 이동 거리 = Stockdon (2006) 수직 swash 높이 / 경사 [Stockdon 식 기억 — 미확인]: S_inc = 0.75 β √(H0 L0) · S_ig = 0.06 √(H0 L0)
 	if (FParse::Param(Cmd, TEXT("vrbed")))
