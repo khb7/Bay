@@ -69,4 +69,4 @@
 
 ---
 
-**관련 문서** — [힘과 평형 (force, equilibrium)](force-equilibrium.md) · [응력 (stress, σ)](stress.md)
+**관련 문서** — [응력 (stress, σ)](stress.md) · [힘과 평형 (force, equilibrium)](force-equilibrium.md)

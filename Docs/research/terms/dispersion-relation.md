@@ -11,4 +11,4 @@
 
 ---
 
-**관련 문서** — [풍파 (wind sea) vs 너울 (swell) ★](wind-sea-vs-swell.md)
+**관련 문서** — [NLSW (비선형 천수 방정식, NSWE)](nlsw.md) · [풍파 (wind sea) vs 너울 (swell) ★](wind-sea-vs-swell.md)

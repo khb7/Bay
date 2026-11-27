@@ -29,4 +29,4 @@
 
 ---
 
-**관련 문서** — [FEM 메시 (유한요소 메시)](fem.md) · [MPM 계보](mpm-lineage.md) · [SVD (특이값 분해) ★](svd.md) · [★ 강성 (stiffness) — 강도·경도·인성과 구분할 것](stiffness.md) · [⚠ 압력을 명시적으로 모델링하지 않는 이유 (설계 결정)](why-no-explicit-pressure.md) · [리턴 매핑 (return mapping)](return-mapping.md) · [이웃 탐색 (neighbor search)](neighbor-search.md) · [쿨롱 마찰 (Coulomb friction)](coulomb-friction.md) · [하이트필드 (heightfield) ★](heightfield.md)
+**관련 문서** — [FEM 메시 (유한요소 메시)](fem.md) · [MPM 계보](mpm-lineage.md) · [SVD (특이값 분해) ★](svd.md) · [★ 강성 (stiffness) — 강도·경도·인성과 구분할 것](stiffness.md) · [⚠ 압력을 명시적으로 모델링하지 않는 이유 (설계 결정)](why-no-explicit-pressure.md) · [리턴 매핑 (return mapping)](return-mapping.md) · [소류사 vs 부유사 (bedload / suspended load)](sediment-transport-modes.md) · [이웃 탐색 (neighbor search)](neighbor-search.md) · [쿨롱 마찰 (Coulomb friction)](coulomb-friction.md) · [하이트필드 (heightfield) ★](heightfield.md)

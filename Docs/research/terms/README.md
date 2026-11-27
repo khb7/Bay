@@ -2,7 +2,7 @@
 
 > 용어 하나에 문서 하나. 주제별로 보려면 [../glossary.md](../glossary.md) · [../glossary-impl.md](../glossary-impl.md).
 
-총 **169개**.
+총 **174개**.
 
 | 용어 | 구분 | 소속 |
 |---|---|---|
@@ -54,6 +54,11 @@
 | [stiff (수치적으로 뻣뻣하다)](stiff.md) | 물리 | 6. 수치해석 / 시뮬레이션 기법 |
 | [super-elevation](super-elevation.md) | 물리 | 5. 해변 |
 | [swash zone](swash-zone.md) | 물리 | 5. 해변 |
+| [Exner 식](exner-equation.md) | 물리 | 5. 해변 |
+| [NLSW (비선형 천수 방정식)](nlsw.md) | 물리 | 6. 수치해석 / 시뮬레이션 기법 |
+| [bore (단파)](bore.md) | 물리 | 7. 파도 |
+| [energetics 수송식 (Bagnold · Bailard)](energetics-transport.md) | 물리 | 5. 해변 |
+| [소류사 vs 부유사 (bedload / suspended)](sediment-transport-modes.md) | 물리 | 5. 해변 |
 | [uniform / 상수 버퍼](uniform-buffer.md) | 구현 | 2. GPU 실행 모델 |
 | [②와 ③의 대립 ★](mechanism-2-vs-3.md) | 물리 | 5. 해변 |
 | [★ MPM의 입자 ≠ 모래알](mpm-particle-vs-grain.md) | 물리 | 6. 수치해석 / 시뮬레이션 기법 |

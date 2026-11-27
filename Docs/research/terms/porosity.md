@@ -90,4 +90,4 @@ n = 유효 공극률(비산출률)   = 0.30   중력으로 실제 오갈 수 있
 
 ---
 
-**관련 문서** — [Reynolds 팽창 (Reynolds dilatancy)](reynolds-dilatancy.md) · [임계상태 (critical state)](critical-state.md) · [지하수면 (water table)](water-table.md) · [투과율 k (permeability)](permeability.md)
+**관련 문서** — [Exner 식 (바닥 질량 보존)](exner-equation.md) · [Reynolds 팽창 (Reynolds dilatancy)](reynolds-dilatancy.md) · [임계상태 (critical state)](critical-state.md) · [지하수면 (water table)](water-table.md) · [투과율 k (permeability)](permeability.md)

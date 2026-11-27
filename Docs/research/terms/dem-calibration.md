@@ -428,4 +428,4 @@ bulk materials using a simple angle of repose test"** — Particuology.
 
 ---
 
-**관련 문서** — [XPBD](xpbd.md) · [전단 상자 (direct shear box)](shear-box.md) · [구조 이방성 / 조직 (fabric anisotropy) ★](anisotropy-fabric.md) · [마찰각 (friction angle)](friction-angle.md) · [반복 (iteration) / 완화 (relaxation)](iteration-relaxation.md) · [안식각 (angle of repose)](angle-of-repose.md) · [임계상태 (critical state)](critical-state.md) · [점착력 (cohesion)](cohesion.md) · [질량 스케일링 (mass scaling)](mass-scaling.md) · [쿨롱 마찰 (Coulomb friction)](coulomb-friction.md) · [특성 길이 (characteristic length)](characteristic-length.md)
+**관련 문서** — [Drucker-Prager](drucker-prager.md) · [XPBD](xpbd.md) · [구조 이방성 / 조직 (fabric anisotropy) ★](anisotropy-fabric.md) · [마찰각 (friction angle)](friction-angle.md) · [워밍 스타트 (warm starting)](warm-starting.md) · [임계상태 (critical state)](critical-state.md) · [전단 상자 (direct shear box)](shear-box.md) · [점착력 (cohesion, c)](cohesion.md) · [쿨롱 마찰 (Coulomb friction)](coulomb-friction.md)

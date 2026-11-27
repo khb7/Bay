@@ -88,4 +88,4 @@ Skempton(1964)이 점토 사면에서 이걸 정식화했고, 그래서 사면�
 
 ---
 
-**관련 문서** — [Gauss-Seidel / Jacobi / SOR ★](gauss-seidel-jacobi-sor.md) · [XPBD](xpbd.md) · [컴플라이언스 (compliance)](compliance.md) · [하이트필드 (heightfield) ★](heightfield.md)
+**관련 문서** — [Gauss-Seidel / Jacobi / SOR ★](gauss-seidel-jacobi-sor.md) · [XPBD](xpbd.md) · [전단 상자 (direct shear box)](shear-box.md) · [컴플라이언스 (compliance)](compliance.md) · [하이트필드 (heightfield) ★](heightfield.md)

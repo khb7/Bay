@@ -105,4 +105,4 @@ papers.md **D1-b의 개선 ①** — `s`(뜬 모래)가 물의 밀도·점성을
 
 ---
 
-**관련 문서** — [Drucker-Prager](drucker-prager.md) · [구성 모델 (constitutive model)](constitutive-model.md) · [항복면 (yield surface) ★](yield-surface.md)
+**관련 문서** — [Drucker-Prager](drucker-prager.md) · [구성 모델 (constitutive model)](constitutive-model.md) · [전단 상자 (direct shear box)](shear-box.md) · [항복면 (yield surface) ★](yield-surface.md)

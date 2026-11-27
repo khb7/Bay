@@ -11,4 +11,4 @@
 
 ---
 
-**관련 문서** — [경화 (hardening)](hardening.md) · [공극률 φ (porosity) ★](porosity.md)
+**관련 문서** — [경화 (hardening)](hardening.md) · [공극률 φ (porosity) ★](porosity.md) · [전단 상자 (direct shear box)](shear-box.md) · [캘리브레이션 (calibration) — 물성이 아니라 실험으로 정하는 값](dem-calibration.md)

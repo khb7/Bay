@@ -13,4 +13,4 @@
 
 ---
 
-**관련 문서** — [②와 ③의 대립 ★](mechanism-2-vs-3.md) · [바닥 전단응력 (bed shear stress, τ)](bed-shear-stress.md) · [흡입 / 분출 (suction / blowing)](suction-blowing.md)
+**관련 문서** — [swash zone](swash-zone.md) · [②와 ③의 대립 ★](mechanism-2-vs-3.md) · [바닥 전단응력 (bed shear stress, τ)](bed-shear-stress.md) · [흡입 / 분출 (suction / blowing)](suction-blowing.md)

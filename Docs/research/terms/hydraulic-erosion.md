@@ -8,3 +8,7 @@ C = Kc · max(sinα, minSlope) · |v|
 C > s  → 깎아서 태움 (b↓ s↑)
 C < s  → 내려놓음   (b↑ s↓)
 ```
+
+---
+
+**관련 문서** — [Exner 식 (바닥 질량 보존)](exner-equation.md)

@@ -12,4 +12,4 @@
 
 ---
 
-**관련 문서** — [장주기파 (infragravity wave)](infragravity-wave.md) · [지하수면 (water table)](water-table.md) · [풍파 (wind sea) vs 너울 (swell) ★](wind-sea-vs-swell.md)
+**관련 문서** — [swash zone](swash-zone.md) · [장주기파 (infragravity wave)](infragravity-wave.md) · [지하수면 (water table)](water-table.md) · [풍파 (wind sea) vs 너울 (swell) ★](wind-sea-vs-swell.md)

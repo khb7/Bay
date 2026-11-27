@@ -216,4 +216,4 @@ q = 나머지           찌그러짐   — 한쪽이 더 센가, 모양을 바�
 
 ---
 
-**관련 문서** — [FEM 메시 (유한요소 메시)](fem.md) · [SVD (특이값 분해) ★](svd.md) · [구성 모델 (constitutive model)](constitutive-model.md) · [구조 이방성 / 조직 (fabric anisotropy) ★](anisotropy-fabric.md) · [등방성 (isotropy) ★](isotropy.md) · [리턴 매핑 (return mapping)](return-mapping.md) · [편차 / 체적 분해](deviatoric-volumetric.md) · [항복면 (yield surface) ★](yield-surface.md)
+**관련 문서** — [FEM 메시 (유한요소 메시)](fem.md) · [SVD (특이값 분해) ★](svd.md) · [구성 모델 (constitutive model)](constitutive-model.md) · [구조 이방성 / 조직 (fabric anisotropy) ★](anisotropy-fabric.md) · [등방성 (isotropy) ★](isotropy.md) · [리턴 매핑 (return mapping)](return-mapping.md) · [자유물체도와 지지점 반력 (free body diagram, support reaction)](support-reaction.md) · [편차 / 체적 분해](deviatoric-volumetric.md) · [항복면 (yield surface) ★](yield-surface.md) · [힘과 평형 (force, equilibrium)](force-equilibrium.md)

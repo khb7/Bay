@@ -7,4 +7,4 @@
 
 ---
 
-**관련 문서** — [시뮬레이션에 들어가는 물성 4가지](sand-properties.md)
+**관련 문서** — [소류사 vs 부유사 (bedload / suspended load)](sediment-transport-modes.md) · [시뮬레이션에 들어가는 물성 4가지](sand-properties.md)

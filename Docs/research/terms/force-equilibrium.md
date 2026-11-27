@@ -85,4 +85,4 @@
 
 ---
 
-**관련 문서** — [응력 (stress, σ)](stress.md) · [변형 (strain, ε)](strain.md)
+**관련 문서** — [응력 (stress, σ)](stress.md) · [자유물체도와 지지점 반력 (free body diagram, support reaction)](support-reaction.md)

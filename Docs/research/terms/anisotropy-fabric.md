@@ -193,4 +193,4 @@ P(θ)      = (1/4π)·[ 1 + a_c · (3cos²θ − 1)/2 ]     접촉 방향
 
 ---
 
-**관련 문서** — [Drucker-Prager](drucker-prager.md) · [XPBD](xpbd.md) · [★ 다지기 vs 밟기 — 방향이 반대다](tamping-vs-stomping.md) · [등방성 (isotropy) ★](isotropy.md) · [마찰각 (friction angle)](friction-angle.md) · [안식각 (angle of repose)](angle-of-repose.md) · [응력 (stress, σ)](stress.md)
+**관련 문서** — [Drucker-Prager](drucker-prager.md) · [XPBD](xpbd.md) · [★ 다지기 vs 밟기 — 방향이 반대다](tamping-vs-stomping.md) · [등방성 (isotropy) ★](isotropy.md) · [마찰각 (friction angle)](friction-angle.md) · [안식각 (angle of repose)](angle-of-repose.md) · [응력 (stress, σ)](stress.md) · [전단 상자 (direct shear box)](shear-box.md) · [캘리브레이션 (calibration) — 물성이 아니라 실험으로 정하는 값](dem-calibration.md)

@@ -41,7 +41,8 @@
 [Hazen 관계 / 투수계수와 입도](terms/hazen-relation.md) · [Dupuit 가정](terms/dupuit-assumption.md) · [Hjulström 곡선](terms/hjulstrom-curve.md) ·
 [침강속도 (settling velocity, w_s)](terms/settling-velocity.md) · [무차원 침강속도 Ω (Dean number)](terms/dean-number.md) · [사주 (offshore bar)](terms/offshore-bar.md) ·
 [엔진 vs 변속기 (침식 메커니즘 정리) ★](terms/engine-vs-transmission.md) · [reflective / dissipative 해변](terms/reflective-dissipative.md) ·
-[beach dewatering](terms/beach-dewatering.md) · [beach cusp](terms/beach-cusp.md)
+[beach dewatering](terms/beach-dewatering.md) · [beach cusp](terms/beach-cusp.md) ·
+[소류사 vs 부유사 (bedload / suspended)](terms/sediment-transport-modes.md) · [energetics 수송식 (Bagnold · Bailard)](terms/energetics-transport.md) · [Exner 식](terms/exner-equation.md)
 
 **[6. 수치해석 / 시뮬레이션 기법](#6-수치해석--시뮬레이션-기법)**  
 [라그랑주 vs 오일러 (MPM의 전제)](terms/lagrangian-vs-eulerian.md) · [MPM (Material Point Method)](terms/mpm.md) · [★ MPM의 입자 ≠ 모래알](terms/mpm-particle-vs-grain.md) ·
@@ -52,14 +53,14 @@
 [PBD의 강성 문제와 compliance](terms/pbd-stiffness-compliance.md) · [우리 프로젝트에서 강성은 거의 안 중요하다](terms/stiffness-in-our-project.md) ·
 [명시적 / 암시적 (explicit / implicit)](terms/explicit-implicit.md) · [시간 적분 (time integration)](terms/time-integration.md) · [대칭 선형계](terms/symmetric-linear-system.md) · [약압축성 (weakly compressible) / 상태방정식](terms/weakly-compressible.md) ·
 [하이트필드 (heightfield) ★](terms/heightfield.md) · [가상 파이프 (virtual pipes)](terms/virtual-pipes.md) · [반라그랑주 이류 (semi-Lagrangian advection)](terms/semi-lagrangian-advection.md) ·
-[자유표면 (free surface)](terms/free-surface.md) · [현상론적 (phenomenological)](terms/phenomenological.md) · [슬러리 (slurry) / 이류 (mudflow)](terms/slurry-mudflow.md)
+[자유표면 (free surface)](terms/free-surface.md) · [NLSW (비선형 천수 방정식)](terms/nlsw.md) · [현상론적 (phenomenological)](terms/phenomenological.md) · [슬러리 (slurry) / 이류 (mudflow)](terms/slurry-mudflow.md)
 
 **[7. 파도](#7-파도)**  
 [파고 H / 주기 T / 파장 L](terms/wave-height-period-length.md) · [유의파고 (significant wave height, H_s)](terms/significant-wave-height.md) ·
 [분산 관계 (dispersion relation)](terms/dispersion-relation.md) · [취송거리 (fetch)](terms/fetch.md) · [완전발달해상 (fully developed sea)](terms/fully-developed-sea.md) ·
 [풍파 (wind sea) vs 너울 (swell) ★](terms/wind-sea-vs-swell.md) · [분산 정렬 (dispersive sorting)](terms/dispersive-sorting.md) ·
 [천수 변형 (shoaling)](terms/shoaling.md) · [굴절 (refraction)](terms/refraction.md) · [수심 제한 쇄파 ★](terms/depth-limited-breaking.md) ·
-[Iribarren 수 (surf similarity parameter, ξ)](terms/iribarren-number.md) · [처오름 (runup, R) ★](terms/runup.md) · [처오름 상승 (wave setup)](terms/wave-setup.md) ·
+[Iribarren 수 (surf similarity parameter, ξ)](terms/iribarren-number.md) · [bore (단파)](terms/bore.md) · [처오름 (runup, R) ★](terms/runup.md) · [처오름 상승 (wave setup)](terms/wave-setup.md) ·
 [파군 (wave group / set)](terms/wave-group.md) · [스펙트럼 대역 (spectral band)](terms/spectral-band.md) · [장주기파 (infragravity wave)](terms/infragravity-wave.md) · [Shields 파라미터](terms/shields-parameter.md)
 
 **[8. 모래알 자체](#8-모래알-자체)**  
@@ -158,6 +159,9 @@
 | **[reflective / dissipative 해변](terms/reflective-dissipative.md)** | reflective: 가파르고 굵은 입자. |
 | **[beach dewatering](terms/beach-dewatering.md)** | 지하수면을 인위적으로 낮춰 퇴적을 유도하는 해안 공법. |
 | **[beach cusp](terms/beach-cusp.md)** | 물 빠질 때 해변에 생기는 규칙적인 만곡 무늬. |
+| **[소류사 vs 부유사 (bedload / suspended)](terms/sediment-transport-modes.md)** | 바닥을 구르는 모래와 물에 떠서 가는 모래. MPM 식 · C_eq. |
+| **[energetics 수송식 (Bagnold · Bailard)](terms/energetics-transport.md)** | 수송 ∝ u³. swash 오름 계수 ≈ 내림 × 2 (Masselink & Hughes 1998). |
+| **[Exner 식](terms/exner-equation.md)** | 수송량의 공간 차이가 바닥 높이를 바꾼다. |
 
 ## 6. 수치해석 / 시뮬레이션 기법
 
@@ -194,6 +198,7 @@
 | **[가상 파이프 (virtual pipes)](terms/virtual-pipes.md)** | 인접한 두 셀이 파이프로 연결됐다고 보는 하이트필드 물 흐름 모델. |
 | **[반라그랑주 이류 (semi-Lagrangian advection)](terms/semi-lagrangian-advection.md)** | `s_new(x) = s_old(x − v·dt)` — 속도를 거슬러 올라가 값을 가져옴. |
 | **[자유표면 (free surface)](terms/free-surface.md)** | 공기와 맞닿은 액체 표면. |
+| **[NLSW (비선형 천수 방정식)](terms/nlsw.md)** | 깊이 평균 h · u 만 푸는 물 식. bore 를 충격파로 잡는다. |
 | **[현상론적 (phenomenological)](terms/phenomenological.md)** | 미시 원리에서 유도한 게 아니라 관찰 결과가 맞도록 식을 맞춰 넣은 모델. |
 | **[슬러리 (slurry) / 이류 (mudflow)](terms/slurry-mudflow.md)** | 고체가 잔뜩 섞인 걸쭉한 액체 / 진흙 흐름. |
 
@@ -212,6 +217,7 @@
 | **[굴절 (refraction)](terms/refraction.md)** | 파도가 등수심선에 나란해지도록 휘는 것. |
 | **[수심 제한 쇄파 ★](terms/depth-limited-breaking.md)** | 파도는 수심 대비 너무 높아지면 부서진다. |
 | **[Iribarren 수 (surf similarity parameter, ξ)](terms/iribarren-number.md)** | `ξ = tanβ / √(H/L₀)` — 쇄파 유형을 가른다. |
+| **[bore (단파)](terms/bore.md)** | 쇄파 뒤 계단처럼 전진하는 부서진 파. |
 | **[처오름 (runup, R) ★](terms/runup.md)** | 파도가 부서진 뒤 물이 해변을 올라오는 높이. |
 | **[처오름 상승 (wave setup)](terms/wave-setup.md)** | 부서진 파도가 물을 해안으로 밀어붙여 평균 수위 자체를 올리는 것. |
 | **[파군 (wave group / set)](terms/wave-group.md)** | 주파수가 약간 다른 파도들이 겹쳐 생기는 맥놀이. |

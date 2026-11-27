@@ -11,4 +11,4 @@
 
 ---
 
-**관련 문서** — [경계층 (boundary layer)](boundary-layer.md) · [엔진 vs 변속기 (침식 메커니즘 정리) ★](engine-vs-transmission.md)
+**관련 문서** — [NLSW (비선형 천수 방정식, NSWE)](nlsw.md) · [경계층 (boundary layer)](boundary-layer.md) · [엔진 vs 변속기 (침식 메커니즘 정리) ★](engine-vs-transmission.md)

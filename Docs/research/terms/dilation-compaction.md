@@ -23,4 +23,4 @@
 
 ---
 
-**관련 문서** — [시뮬레이션에 들어가는 물성 4가지](sand-properties.md) · [지하수면 (water table)](water-table.md)
+**관련 문서** — [시뮬레이션에 들어가는 물성 4가지](sand-properties.md) · [전단 상자 (direct shear box)](shear-box.md) · [지하수면 (water table)](water-table.md)

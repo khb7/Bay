@@ -148,4 +148,4 @@ B-S5 가 경고한 *"과대 안정 쪽으로 틀린다"* 를 **측정으로 잡�
 
 ---
 
-**관련 문서** — [Drucker-Prager](drucker-prager.md) · [Reynolds 팽창 (Reynolds dilatancy)](reynolds-dilatancy.md) · [★ 캘리브레이션 (calibration)](dem-calibration.md) · [★ 팽창 / 다져짐 (dilation / compaction)](dilation-compaction.md) · [마찰각 (friction angle)](friction-angle.md) · [순차 파단 (progressive failure)](progressive-failure.md) · [안식각 (angle of repose)](angle-of-repose.md) · [임계상태 (critical state)](critical-state.md) · [점착력 (cohesion, c)](cohesion.md) · [제약 (constraint)](constraint.md) · [응력 (stress, σ)](stress.md)
+**관련 문서** — [Reynolds 팽창 (Reynolds dilatancy)](reynolds-dilatancy.md) · [★ 팽창 / 다져짐 (dilation / compaction)](dilation-compaction.md) · [구조 이방성 / 조직 (fabric anisotropy) ★](anisotropy-fabric.md) · [마찰각 (friction angle)](friction-angle.md) · [순차 파단 (progressive failure)](progressive-failure.md) · [안식각 (angle of repose)](angle-of-repose.md) · [유변학 (rheology)](rheology.md) · [임계상태 (critical state)](critical-state.md) · [제약 (constraint)](constraint.md) · [캘리브레이션 (calibration) — 물성이 아니라 실험으로 정하는 값](dem-calibration.md)

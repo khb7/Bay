@@ -13,6 +13,7 @@
 | 파일 | 내용 |
 |---|---|
 | [papers.md](papers.md) | 논문 조사 — 분야별 정리, 각 논문의 요지와 가져올 것 |
+| **[swash-learning-path.md](swash-learning-path.md)** | **swash · 모래 수송을 이해하는 순서 — 파 → 쇄파 → swash → 수송 → 지형 → NLSW** |
 | [glossary.md](glossary.md) | 용어집 색인 — 역학 / 토양물리 / 해변 / 파도 / 모래알 구성 |
 | [glossary-impl.md](glossary-impl.md) | 구현 용어집 색인 — UE5 / GPU / 시뮬레이션 기법 |
 | [terms/](terms/) | **용어 하나당 문서 하나** (156개). 위 두 색인에서 링크된다 |

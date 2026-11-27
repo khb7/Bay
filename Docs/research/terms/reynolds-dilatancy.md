@@ -21,4 +21,4 @@
 
 ---
 
-**관련 문서** — [★ 다지기 vs 밟기 — 방향이 반대다](tamping-vs-stomping.md) · [공극률 φ (porosity) ★](porosity.md)
+**관련 문서** — [★ 다지기 vs 밟기 — 방향이 반대다](tamping-vs-stomping.md) · [공극률 φ (porosity) ★](porosity.md) · [전단 상자 (direct shear box)](shear-box.md)

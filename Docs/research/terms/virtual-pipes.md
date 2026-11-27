@@ -23,4 +23,4 @@ f += dt · A · g · Δh / l     // "=" 가 아니라 "+=" → 흐름에 관성�
 
 ---
 
-**관련 문서** — [하이트필드 (heightfield) ★](heightfield.md)
+**관련 문서** — [NLSW (비선형 천수 방정식, NSWE)](nlsw.md) · [하이트필드 (heightfield) ★](heightfield.md)

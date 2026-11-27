@@ -65,4 +65,4 @@ key = (min(i,j), max(i,j))        입자 ID 자체가 안정적인 식별자
 
 ---
 
-**관련 문서** — [Gauss-Seidel / Jacobi / SOR ★](gauss-seidel-jacobi-sor.md) · [sleep / wake](sleep-wake.md) · [결정론 (determinism)](determinism.md) · [공간 해시 (spatial hash) — 정렬 기반, 이 프로젝트의 선택](spatial-hash.md) · [라그랑주 승수 (Lagrange multiplier, λ)](lagrange-multiplier.md) · [반복 (iteration) / 완화 (relaxation)](iteration-relaxation.md) · [안식각 (angle of repose)](angle-of-repose.md) · [크리프 (creep)](creep.md)
+**관련 문서** — [Gauss-Seidel / Jacobi / SOR ★](gauss-seidel-jacobi-sor.md) · [sleep / wake](sleep-wake.md) · [결정론 (determinism)](determinism.md) · [공간 해시 (spatial hash) — 정렬 기반, 이 프로젝트의 선택](spatial-hash.md) · [라그랑주 승수 (Lagrange multiplier, λ)](lagrange-multiplier.md) · [반복 (iteration) / 완화 (relaxation)](iteration-relaxation.md) · [안식각 (angle of repose)](angle-of-repose.md) · [캘리브레이션 (calibration) — 물성이 아니라 실험으로 정하는 값](dem-calibration.md) · [크리프 (creep)](creep.md)
