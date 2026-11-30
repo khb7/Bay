@@ -14,6 +14,7 @@
 #include "Containers/Ticker.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "SandGridGpu.h"   // TUniquePtr 소멸에 완전한 형 (generated.cpp 에서도)
+#include "BeachSky.h"
 #include "SandWaves.generated.h"
 
 /** 파도 장면 (화면 · 측정 커맨드릿이 같이 쓴다) — 명령줄 옵션은 위 주석 */
@@ -62,6 +63,7 @@ private:
 
 	TUniquePtr<class FSandGridGpu> Grid;
 	TUniquePtr<class FSandGridGpu> GridOuter;   // -nest
+	FBeachSky Sky;   // 배경 — 산 제거 · 바다 · 구름 (papers D-L1)
 	UPROPERTY()
 	TObjectPtr<class UProceduralMeshComponent> Mesh = nullptr;
 	UPROPERTY()

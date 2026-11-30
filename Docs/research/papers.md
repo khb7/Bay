@@ -4799,3 +4799,11 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
 - **타일 반복 은폐**: Heitz & Neyret 2018 (평균 · 분산 보존 블렌드) · Burley 2019 · Mikkelsen 2022 hex-tiling — **모두 확률적 텍스처 전제**. 긴 bore 마루는 위상 다른 사본을 섞으면 마루가 겹쳐 보임 (ghost crest).
 - **비등방 보간**: Sigg & Hadwiger GPU Gems 2 ch.20 (bilinear 4 번으로 bicubic B-spline + 연속 미분). 해안 방향 1 m 는 cubic 필수 (bilinear 면 비스듬한 앞면 1 m 계단), Catmull-Rom 은 4×4 min/max clamp. 법선은 cubic 미분으로, 거품은 스칼라를 cubic 업샘플 뒤 smoothstep (이진화 뒤 업샘플하면 계단) — 서브에이전트 추론.
 - 권장 (노력 순): ① 안쪽 판 반복 제거 · 1 장 + 가장자리 1–2 m lodAlpha 교차 페이드 (평균 수위 맞춤) + 원경 해안 방향 cubic. ② 타일 유지 시 사본마다 shift · 시간 오프셋 + 분산 보존 블렌드 (ghost 남음). ③ 중첩 또는 detail 층 far + (near − lowpass(near)).
+
+### D-L1 구현 — UE 5.8 엔진 구름 실측 (2026-11-30, `Play/BeachSky.cpp`)
+- 산 = 기본 맵 `/Engine/Maps/Templates/OpenWorld` 의 Landscape (흰 바닥 + 언덕). 숨기고 격자 메시 밖을 반경 30 km 평면으로 채움 — 바다 (M_Water + 상수 격자 텍스처 = 깊은 물 · 평평) · 밑판 · 땅끝까지 모래 경사 · 그 뒤 땅 (식생 자리, 임시 단색). `-keepterrain` 이면 예전 그대로.
+- **UE 5.8 `LayerHeight` = 두께** (헤더 주석 "kilometers above the layer bottom altitude") — 위 "버전마다 다름" 확인 끝.
+- 엔진 `m_SimpleVolumetricCloud` 파라미터 (`-cloudlog`): Cloud_GlobalCoverage −0.2 · Cloud_GlobalDensity 0.008 · Layout_CloudGlobalScale 256 · Layout_WindControls (1, 1, 0.5, 0.333) = 축별 바람 + 배율 (머티리얼 설명) · Layout_GlobalTexturePlacement · Noise1–3_Coordinates.A = 바람에 대한 노이즈 흐름 세기.
+- 모양 시험 (층 1.0 + 0.8 km): 커버리지 0.2 → 흐린 층운 · 0.2 + 크기 32 → 층적운 덮개 · −0.1 + 16 → 고적운처럼 작음 · **0 + 32 → 덩어리 + 파란 틈, 하늘 절반쯤 → 채택**.
+- 시간 변화 시험: 엔진 기본 바람이면 **실제 11 초 만에 모양이 크게 바뀜** (수명 10–45 분과 수십 배 차이). 바람 배율 0 → 정지. **Placement 1 = 텍스처 한 장** — y 0.005 → 화면 3 줄에서 12–24 px, 구름 바닥 1 km 가정 시 105–112 m (층 가운데 1.4 km 면 ~150 m = 32 km × 0.005 와 맞음).
+- 결정: 흘러가기 = Placement 를 바람 5 m/s 로 직접 민다 (−X = 동 → 서, 바다 → 땅). 생성 · 소멸 = 엔진 바람 배율 0.006 (기본의 ~1/60, 목표 수명 10–45 분 — **추정, 긴 실행으로 미검증**). 수평선 위 어두운 띠는 구름층을 옆으로 길게 지나는 시선 (모든 설정에서 보임, 미해결).
