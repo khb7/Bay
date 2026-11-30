@@ -250,7 +250,9 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	G.bPeriodicY = true;
 	int32 Seed = 1234; FParse::Value(Cmd, TEXT("waveseed="), Seed);
 	const bool bEq = FParse::Param(Cmd, TEXT("eqenergy"));   // papers D-M7-6
-	int32 WaveSyn = 0, WaveComp = 360; FParse::Value(Cmd, TEXT("wavesyn="), WaveSyn); FParse::Value(Cmd, TEXT("wavecomp="), WaveComp);   // F4: 1 = MakeWaves2 (D-M7-47 · 50), 0 = 이전 32 성분
+	int32 WaveSyn = 0, WaveComp = 360; FParse::Value(Cmd, TEXT("wavesyn="), WaveSyn); FParse::Value(Cmd, TEXT("wavecomp="), WaveComp);
+	{ double WaveTcIn = 0; if (FParse::Value(Cmd, TEXT("wavetc="), WaveTcIn) && WaveTcIn > 0) { WaveComp = FMath::Max(8, FMath::RoundToInt(0.36 * WaveTcIn)); } }   // F4 (D-M7-53): 반복 주기 T_c → N = 0.36 Hz × T_c
+	// F4: 1 = MakeWaves2 (D-M7-47 · 50), 0 = 이전 32 성분
 	FString SynInfo, SynInfoO;
 	G.Waves = WaveSyn == 1 && !bEq ? MakeWaves2(Hs, SwellFrac, SwellTp, WindTp, Seed, H0, NY * Dx, MeanDeg, SwellSpread, WindSpread, false, WaveComp, &SynInfo)
 		: MakeWaves(Hs, SwellFrac, SwellTp, WindTp, Seed, H0, NY * Dx, MeanDeg, SwellSpread, WindSpread, false, bEq);
@@ -309,7 +311,9 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 		O.BoundaryDepth = -O.BCorner[NXo];
 		O.Waves = WaveSyn == 1 && !bEq ? MakeWaves2(DeepH0, SwellFrac, SwellTp, WindTp, Seed, O.BoundaryDepth, LyO, MeanDeg, SwellSpread, WindSpread, true, WaveComp, &SynInfoO)
 			: MakeWaves(DeepH0, SwellFrac, SwellTp, WindTp, Seed, O.BoundaryDepth, LyO, MeanDeg, SwellSpread, WindSpread, true, bEq);
-		O.IgFmax = WaveSyn == 1 ? 0.05f : 0.f;   // F4 (D-M7-49): 새 합성은 쌍을 IG 대역 Ω ≤ 0.05 Hz 로 — 이전 합성은 제한 없음 (그대로)
+		O.IgFmax = WaveSyn == 1 ? 0.05f : 0.f;
+		O.WaveTc = WaveSyn == 1 && !bEq && !FParse::Param(Cmd, TEXT("noinctab")) ? (float)(WaveComp / 0.36) : 0.f;   // F4 (D-M7-53): 경계 입사파 주기 표 — 새 합성만 (주파수 격자)
+		FParse::Value(Cmd, TEXT("inctabm="), O.IncTabM);   // F4 (D-M7-49): 새 합성은 쌍을 IG 대역 Ω ≤ 0.05 Hz 로 — 이전 합성은 제한 없음 (그대로)
 		if (!SynInfoO.IsEmpty()) { UE_LOG(LogSandWaves, Display, TEXT("바깥 %s"), *SynInfoO); }
 		O.W.SetNum(NXo * NYo); O.HU.Init(0.f, NXo * NYo); O.HV.Init(0.f, NXo * NYo);
 		for (int32 j = 0; j < NYo; ++j)

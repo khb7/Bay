@@ -188,8 +188,23 @@ void LevelCS(uint3 Tid : SV_DispatchThreadID)
 struct FRec { float wm, wp, qm, qp, rm, rp, wbar, bm, bp; bool bPartial; };
 
 // 입사파 (선형 얕은 물): η · 법선 속도 u_n (해안 쪽 −x 가 +) · 해안선 방향 속도 v. 성분마다 방향 θ: sinθ = k_y·c/ω
+// F4 경계 입사파 주기 표 (papers D-M7-53): 줄 j · 샘플 s → half (η, u_n, v), 시각 t 는 T_c 로 감싸 Catmull-Rom
+StructuredBuffer<uint2> IncTab;
+uint  IncTabM;
+float IncTabDt;
+float3 IncTabRead(uint j, uint s) { const uint2 v = IncTab[j * IncTabM + s]; return float3(f16tof32(v.x), f16tof32(v.x >> 16), f16tof32(v.y)); }
+float3 IncTabAt(uint j, float t)
+{
+	const float Tc = IncTabM * IncTabDt;
+	const float u = (t - floor(t / Tc) * Tc) / IncTabDt, uf = floor(u), x = u - uf;
+	const uint s1 = min((uint)uf, IncTabM - 1u), s0 = (s1 + IncTabM - 1u) % IncTabM, s2 = (s1 + 1u) % IncTabM, s3 = (s1 + 2u) % IncTabM;
+	const float3 p0 = IncTabRead(j, s0), p1 = IncTabRead(j, s1), p2 = IncTabRead(j, s2), p3 = IncTabRead(j, s3);
+	return 0.5f * (2.f * p1 + (p2 - p0) * x + (2.f * p0 - 5.f * p1 + 4.f * p2 - p3) * x * x + (3.f * (p1 - p2) + p3 - p0) * x * x * x);
+}
+
 float3 IncidentWave(float t, float y, float h0)
 {
+	if (IncTabM > 0u) { return IncTabAt((uint)WJ((int)floor(y / Dy)), t); }
 	// 성분마다 u_n · v 계수는 CPU (선형 위상속도 — 분산이면 ω/k · 묶인 IG 는 연속식 ΩK/(hK²)). v 는 진행 +y 면 양수
 	float3 E = 0;
 	float Re = 0.f, Im = 0.f, A2m = 0.f;
@@ -227,6 +242,7 @@ void IncCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
 {
 	const uint j = Gid.x, l = Gt.x;
 	const float t = TimeRO[2], y = (j + 0.5f) * Dy, h0 = max(BoundaryDepth, 1e-3f);
+	if (IncTabM > 0u) { if (l == 0u) { IncRW[j] = float4(IncTabAt(j, t), 0.f); } return; }   // 표 (F4) — 그룹 전체가 같이 빠진다
 	float3 E = 0; float Re = 0.f, Im = 0.f, A2m = 0.f;
 	for (uint n = l; n < NumWaves + NumIg; n += 64u)
 	{

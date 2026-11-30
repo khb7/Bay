@@ -9,6 +9,7 @@
 #include "RHIGPUReadback.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
+#include "Async/ParallelFor.h"
 #include "RenderingThread.h"
 #include "ShaderParameterStruct.h"
 
@@ -128,6 +129,9 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float4>, IncRW)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, IncRO)
 	SHADER_PARAMETER(uint32, bIncCached)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint2>, IncTab)
+	SHADER_PARAMETER(uint32, IncTabM)
+	SHADER_PARAMETER(float, IncTabDt)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float4>, FaceYRW)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, FaceXRO)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, FaceYRO)
@@ -248,6 +252,8 @@ struct FSandGridGpu::FState
 	TRefCountPtr<FRDGPooledBuffer> Dst, UV0, UV1, FsPrev, FsT, Disp;   // T3c 분산
 	TRefCountPtr<FRDGPooledBuffer> Nu, BrkDiag, Tke, Tke2, Foam, Foam2, WPrev;                                // Kennedy 와점성 (D-M3-19)
 	TRefCountPtr<FRDGPooledBuffer> Brk, BrkB;                         // 쇄파 상태 (지속, D-M3-17/18) — 핑퐁
+	TRefCountPtr<FRDGPooledBuffer> IncTab;   // F4 경계 입사파 주기 표 (줄 j × 샘플 s → half η · u · v, j·M + s)
+	uint32 IncTabM = 0; float IncTabDt = 0.f;
 	TRefCountPtr<FRDGPooledBuffer> NestA, NestB, Inc;   // Inc: 바다 쪽 입사파 캐시 (줄마다, m3-plan p2)                      // T3c c4 nesting 스냅샷 (앞 · 뒤)
 	TRefCountPtr<FRDGPooledBuffer> Gw, GwQ;                           // T3c c6 지하수 (η_gw, δ) · Darcy 순유입
 	float GwZaq = 0.f;
@@ -380,10 +386,80 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 		}
 	}
 	if (Wv.Num() == 0) { Wv.Add(FVector4f(0, 0, 0, 0)); Wv.Add(FVector4f(0, 0, 0, 0)); }
+	// F4 경계 입사파 주기 표 (papers D-M7-53): 주파수가 모두 m/T_c 면 신호는 T_c 주기 — 줄마다 복소 스펙트럼 C_m (η · u · v) 을 만들고
+	// 길이 M FFT 로 X_s = Σ C_m e^{−i2πms/M} (= 시각 s·T_c/M 의 값). 셰이더는 Catmull-Rom 보간만
+	TArray<FUintVector2> Tab; uint32 TabM = 0; float TabDt = 0.f;
+	if (In.WaveTc > 0.f && In.bOpenEast && In.IgGain == 0.f && In.Waves.Num() > 0 && FMath::IsPowerOfTwo(In.IncTabM))
+	{
+		const double Tc = In.WaveTc, W0 = UE_TWO_PI / Tc; const int32 M = In.IncTabM, NYt = In.NY;
+		struct FT { int32 m; double Ky, Er, Ei, Ur, Ui, Vr, Vi; };
+		TArray<FT> Ts; double MaxOff = 0; int32 MaxM = 0;
+		const int32 NT = Wv.Num() / 2;
+		for (int32 n = 0; n < NT; ++n)
+		{
+			const FVector4f W = Wv[2 * n], F = Wv[2 * n + 1];
+			const double m = W.Y / W0; const int32 mi = FMath::RoundToInt(m);
+			MaxOff = FMath::Max(MaxOff, FMath::Abs(m - mi)); MaxM = FMath::Max(MaxM, mi);
+			if (n < In.Waves.Num()) { const double c = FMath::Cos(W.Z), s = FMath::Sin(W.Z); Ts.Add({ mi, W.W, W.X * c, W.X * s, W.X * F.X * c, W.X * F.X * s, W.X * F.Y * c, W.X * F.Y * s }); }   // a·e^{iφ}
+			else { Ts.Add({ mi, W.W, W.X, W.Z, F.X, F.Y, F.Z, F.W }); }   // IG 칸: η = Re[(η_r + iη_i) e^{i(k_y y − Ωt)}]
+		}
+		if (MaxOff > 1e-3 || 2 * MaxM >= M)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("SandGrid 입사파 표: 주파수가 1/T_c 격자에서 벗어남 (최대 %.4f) 또는 M %d ≤ 2·%d — 직접 합으로"), MaxOff, M, MaxM);
+		}
+		else
+		{
+			const double T0 = FPlatformTime::Seconds();
+			Tab.SetNumUninitialized(NYt * M); TabM = (uint32)M; TabDt = (float)(Tc / M);
+			TArray<double> Tw; Tw.SetNum(M); for (int32 k = 0; k < M / 2; ++k) { Tw[2 * k] = FMath::Cos(UE_TWO_PI * k / M); Tw[2 * k + 1] = -FMath::Sin(UE_TWO_PI * k / M); }   // e^{−i2πk/M}
+			std::atomic<int64> QErr{ 0 };
+			const double Dyt = In.Dy;
+			ParallelFor(NYt, [&](int32 j)
+			{
+				const double y = (j + 0.5) * Dyt;
+				TArray<double> X[3]; for (TArray<double>& A : X) { A.Init(0.0, 2 * M); }
+				for (const FT& T : Ts)
+				{
+					const double c = FMath::Cos(T.Ky * y), s = FMath::Sin(T.Ky * y);
+					X[0][2 * T.m] += T.Er * c - T.Ei * s; X[0][2 * T.m + 1] += T.Er * s + T.Ei * c;
+					X[1][2 * T.m] += T.Ur * c - T.Ui * s; X[1][2 * T.m + 1] += T.Ur * s + T.Ui * c;
+					X[2][2 * T.m] += T.Vr * c - T.Vi * s; X[2][2 * T.m + 1] += T.Vr * s + T.Vi * c;
+				}
+				for (TArray<double>& A : X)
+				{
+					// 반복 radix-2 FFT (forward, e^{−i}) — 비트 뒤집기 후 나비
+					for (int32 i = 1, r = 0; i < M; ++i) { int32 b = M >> 1; for (; r & b; b >>= 1) { r ^= b; } r ^= b; if (i < r) { Swap(A[2 * i], A[2 * r]); Swap(A[2 * i + 1], A[2 * r + 1]); } }
+					for (int32 L = 2; L <= M; L <<= 1)
+					{
+						const int32 H = L >> 1, St = M / L;
+						for (int32 i = 0; i < M; i += L)
+						for (int32 k = 0; k < H; ++k)
+						{
+							const double wr = Tw[2 * k * St], wi = Tw[2 * k * St + 1];
+							double* a = &A[2 * (i + k)]; double* b = &A[2 * (i + k + H)];
+							const double tr = b[0] * wr - b[1] * wi, ti = b[0] * wi + b[1] * wr;
+							b[0] = a[0] - tr; b[1] = a[1] - ti; a[0] += tr; a[1] += ti;
+						}
+					}
+				}
+				int64 Qe = 0;
+				for (int32 s = 0; s < M; ++s)
+				{
+					const FFloat16 h0((float)X[0][2 * s]), h1((float)X[1][2 * s]), h2((float)X[2][2 * s]);
+					Tab[j * M + s] = FUintVector2((uint32)h0.Encoded | ((uint32)h1.Encoded << 16), (uint32)h2.Encoded);
+					Qe = FMath::Max(Qe, (int64)(FMath::Abs((double)h0.GetFloat() - X[0][2 * s]) * 1e7));
+				}
+				int64 Cur = QErr.load(); while (Qe > Cur && !QErr.compare_exchange_weak(Cur, Qe)) {}
+			});
+			UE_LOG(LogTemp, Display, TEXT("SandGrid 입사파 표: 줄 %d × 샘플 %d (T_c %.0f s · Δt %.3f s · 최고 m %d) · %.1f MB · half 최대 오차 η %.2f mm · %.2f s"),
+				NYt, M, Tc, TabDt, MaxM, NYt * M * 8.0 / 1048576.0, QErr.load() * 1e-4, FPlatformTime::Seconds() - T0);
+		}
+	}
+	if (Tab.Num() == 0) { Tab.Add(FUintVector2(0, 0)); }
 	const int32 NestNY = In.NestOuter ? In.NestOuter->GetNY() : 1;
 	FState* S = State;
 	const int32 NX = In.NX, NY = In.NY;
-	S->NumIg = NumIg; S->bNestPrimed = false;
+	S->NumIg = NumIg; S->bNestPrimed = false; S->IncTabM = TabM; S->IncTabDt = TabDt;
 	// c6 지하수: 처음 지하수면 = min(B, SeaLevel) (물 밑은 바닥에 닿아 연결), 대수층 바닥 = 최저 꼭짓점 − 1 m (m3-plan c6)
 	TArray<FVector2f> Gw; Gw.SetNum(N);
 	{
@@ -397,7 +473,7 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 			Gw[j * NX + i] = FVector2f(In.GwInit.Num() == N ? In.GwInit[j * NX + i] : FMath::Min(Bm, In.SeaLevel), 0.f);
 		}
 	}
-	ENQUEUE_RENDER_COMMAND(SandGridInit)([S, U = MoveTemp(U), BC = MoveTemp(BC), BS = MoveTemp(BS), Wv = MoveTemp(Wv), Gw = MoveTemp(Gw), N, NX, NY, NestNY](FRHICommandListImmediate& RHICmdList)
+	ENQUEUE_RENDER_COMMAND(SandGridInit)([S, U = MoveTemp(U), BC = MoveTemp(BC), BS = MoveTemp(BS), Wv = MoveTemp(Wv), Tab = MoveTemp(Tab), Gw = MoveTemp(Gw), N, NX, NY, NestNY](FRHICommandListImmediate& RHICmdList)
 	{
 		FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("SandGridInit"));
 		S->BCorner = MakeBuffer(GraphBuilder, sizeof(float), BC.Num(), TEXT("SandGrid.BCorner"), BC.GetData());
@@ -433,6 +509,7 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 		S->NestA = MakeBuffer(GraphBuilder, sizeof(FVector4f), NestNY, TEXT("SandGrid.NestA"));
 		S->NestB = MakeBuffer(GraphBuilder, sizeof(FVector4f), NestNY, TEXT("SandGrid.NestB"));
 		S->Inc = MakeBuffer(GraphBuilder, sizeof(FVector4f), NY, TEXT("SandGrid.Inc"));
+		S->IncTab = MakeBuffer(GraphBuilder, sizeof(FUintVector2), Tab.Num(), TEXT("SandGrid.IncTab"), Tab.GetData());
 		S->Gw = MakeBuffer(GraphBuilder, sizeof(FVector2f), N, TEXT("SandGrid.Gw"), Gw.GetData());
 		S->GwQ = MakeBuffer(GraphBuilder, sizeof(float), N, TEXT("SandGrid.GwQ"));
 		GraphBuilder.Execute();
@@ -643,7 +720,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			B.BCorner = GraphBuilder.CreateSRV(BC); B.BSort = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->BSort));
 			B.bOpenEast = P.bOpenEast ? 1u : 0u; B.SeaLevel = P.SeaLevel; B.BoundaryDepth = P.BoundaryDepth; B.NumWaves = P.Waves.Num(); B.bPeriodicY = P.bPeriodicY ? 1u : 0u; B.IgGain = P.IgGain;
 			B.Waves = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Waves));
-			B.IncRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Inc)); B.bIncCached = 0u;   // 캐시는 FaceX 에서만 켬 (그 단계 시각으로 채운 직후)
+			B.IncRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Inc)); B.bIncCached = 0u; B.IncTab = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->IncTab)); B.IncTabM = S->IncTabM; B.IncTabDt = S->IncTabDt;   // 캐시는 FaceX 에서만 켬 (그 단계 시각으로 채운 직후)
 			B.bDispersive = P.bDispersive ? 1u : 0u; B.BreakRatio = P.BreakRatio; B.BreakStop = P.BreakStop; B.BreakMode = P.BreakMode; B.EddyDelta = P.EddyDelta; B.BreakSlope = P.BreakSlope; B.BreakEps = P.BreakEps; B.DispOffDepth = P.DispOffDepth; B.BreakTbrk = P.BreakTbrk; B.BreakRoller = P.bBreakRoller ? 1u : 0u; B.DispTaper = (uint32)FMath::Max(0, P.DispTaper);
 			B.NumIg = S->NumIg;
 			B.bSus = P.bSus ? 1u : 0u; B.SusD90 = P.SedD90; B.SusTsfac = P.SusTsfac; B.SusTsmin = P.SusTsmin; B.SusCmax = P.SusCmax; B.SusHmin = P.SusHmin; B.SusBackRatio = P.SusBackRatio; B.SusHdep = P.SusHdep;
