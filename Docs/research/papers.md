@@ -4725,3 +4725,33 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
 - 도출 (서브에이전트 해석): 균일 지형에선 k_y 보존 → 해안 방향 파장 L/sinθ 는 경계 값 유지, 얕아져 짧아지는 건 dx 만. 경계 10 m 기준 해안 방향 파장당 점 — 너울 첨두 30° 87 점 (dy 2) · 2fp 30° 34 점 · 풍파 2fp 40° dy 2 면 7.5 점 ✘ / dy 1 면 15 점.
 - 판단: **너울만이면 dy 2 m, 풍파 포함이면 dy 1 m** (우리 dx 0.25 → 비 4–8, 선례보다 큼). 위험: 마루 끝 급경사가 2–4 칸에 퍼져 와도 과소 (미검증) · 와점성 / limiter 방향 의존. → 시험 시 dy 0.5 / 1 / 2 수렴 (와도 분산 · k_y 스펙트럼 · 쇄파 마루 길이 · Hs).
 - 영역 폭 W 가 dy 보다 큰 제약 (D-M7-47): W ≥ 300 m, 선례 1500–2000 m.
+
+## D-L1. 하늘 배경 — 수평선 산 제거 · cumulus (2026-11-30 조사)
+
+배경: 바다 뒤 수평선에 산이 보임. Narrabeen–Collaroy 는 동쪽이 열린 Tasman Sea 라 **정면 수평선엔 육지가 없다** (다음 육지는 약 2 000 km 떨어진 뉴질랜드). 산을 지우고 구름으로 채운다.
+
+### 시드니 해안 구름 기후
+- **BOM Sydney Observatory Hill (066062) ✓** [averages](https://www.bom.gov.au/climate/averages/tables/cw_066062_All.shtml): 오후 3시 평균 운량 **연 4.3 okta** (8 등분 하늘 중 절반쯤), 2 월 4.8 최대 · 8 월 3.7 최소. 맑은 날 / 흐린 날 일수는 표에 없음. → 기본 하늘은 **"반쯤 덮인 하늘"**, 여름이 조금 더 많음.
+- **해풍 (sea breeze) 이 바다 위 구름을 지운다** — EUMeTrain 위성 매뉴얼 [Sea Breeze](https://resources.eumetrain.org/satmanu/CMs/SB/print.htm) △: 해풍일엔 해안을 따라 **바다 쪽이 구름 없는 띠**, cumulus 는 육지 위에 남음 (바다 위 하강류). 해풍 전선에 cumulus 줄이 생김. 공기가 매우 건조하면 cumulus 자체가 안 생김.
+- 시드니 해풍일 빈도 ~20 % (Zhou 2022, [ABC 2024](https://www.abc.net.au/news/2024-02-10/australia-weather-what-is-sea-breeze-cools-coast/103450140) 2 차 인용 △, 원문 미확인). 여름 주풍 NE · E (Wikipedia Climate of Sydney △).
+- → **해석**: 바다 쪽 하늘은 ① 해풍일 = 맑거나 멀리 얇은 구름 ② 그 밖의 날 = 바다 위 cumulus 흩어짐. 어느 쪽이든 산 같은 큰 덩어리는 없음.
+
+### cumulus 형태 (fair-weather, Cu humilis)
+- 바닥: Met Office △ 1 200–6 500 ft (≈ 0.4–2 km), UBC ATSC 113 △ "대략 1 km, 구름마다 큰 차이". 플로리다 항공 관측 △ 바닥 ~400 m · 꼭대기 ~2.5 km · 폭 대부분 < 3 km ([AMS](https://ams.confex.com/ams/pdfpapers/43361.pdf)).
+- 두께: humilis 는 매우 얇음 — WMO Cloud Atlas △ 바닥 750 m · 두께 150–250 m, 다른 사례 바닥 1 300 · 꼭대기 1 500 m. **폭 > 높이** (Met Office). 꼭대기가 고른 건 **역전층이 성장을 막아서** (AMS Glossary △).
+- 크기 분포: 거듭제곱 법칙 — 열대 cumulus 지수 2.93, 꼭대기 높이 봉우리 ~750 m (ACP 24:5603, 2024 △). 지상 Total Sky Imager 등가 지름 0.01–3.5 km (Kleiss et al. 2018 Atmosphere △). → **작은 구름이 많고 큰 구름은 드묾**, 바닥 높이는 거의 같음.
+
+### 렌더링
+- **Schneider & Vos (2015) "The Real-time Volumetric Cloudscapes of Horizon: Zero Dawn", SIGGRAPH Advances** △ — 2D 정보 + 노이즈로 3D 구름을 그 자리에서 만듦, PS4 2 ms 미만, Beer-Powder 가장자리 항. 후속 Nubis Evolved (2022) · Nubis Cubed (2023). **UE5 Volumetric Cloud 가 같은 계열.**
+- **Hillaire (2016) "Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite", SIGGRAPH PBS course** △.
+- **UE5 Volumetric Cloud Component 문서 ✓**: Layer Bottom (km, 지면 기준) · Layer Height (버전마다 "끝 고도" 또는 "두께" — 확인 필요). 기본 머티리얼 Engine/EngineSky/VolumetricClouds. cumulus 프리셋은 문서에 없음.
+
+### 도출 — 수평선에서 구름이 어떻게 보이나
+- 눈높이 1.7 m 의 수평선 거리 √(2Rh) ≈ **4.7 km**. 바닥 1 km 구름은 지구 곡률로 ~113 km 너머까지 보임.
+- 거리 D 의 구름 바닥 올려본각 ≈ h/D − D/2R: 20 km → 2.7° · 50 km → 0.9° · 100 km → 0°. → **먼 구름은 수평선 위 몇 도 안에 겹쳐 쌓인 띠**로 보이고, 바닥이 일직선으로 정렬됨 (실제 해변 사진의 "수평선 구름 띠").
+
+### 결정 (계획 단계 입력)
+1. 산 제거 — 정면 수평선은 바다 + 하늘만.
+2. Volumetric Cloud: Layer Bottom ~1 km, 두께 ~0.3–1 km (humilis), 커버리지 반쯤 (4 okta ≈ 0.5), 작은 덩어리 위주.
+3. 해풍일 변형 (바다 쪽 맑음) 은 선택 사항.
+- 미확인: 시드니 해풍 원 논문, 시드니 바다 위 cumulus 실측. 출처 한 곳 (cumulus humilis 검색 결과) 에 AI 를 향한 문구가 섞여 있었음 — 무시.
