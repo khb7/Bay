@@ -219,8 +219,10 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 		double ExtDepth = 10.0, ExtSlope = 0.1; FParse::Value(Cmd, TEXT("nestext="), ExtDepth); FParse::Value(Cmd, TEXT("nestextslope="), ExtSlope);
 		const double XDean = Xs + FMath::Pow(NestDepth / A, 1.5);
 		const double Ly = NY * Dx, XEnd = XDean + (ExtDepth > NestDepth ? (ExtDepth - NestDepth) / ExtSlope : 0.0);
-		const int32 NXo = FMath::CeilToInt(XEnd / NestDx), NYo = FMath::Max(8, FMath::RoundToInt(Ly / NestDx));
-		const double Dyo = Ly / NYo;
+		// F4 (papers D-M7-47 · 48): 바깥 격자만 해안 방향으로 넓힘 -outly= (m, 기본 = 안쪽 폭) · 칸 -outdy= (m, 기본 = NestDx). 안쪽은 바깥의 y ∈ [0, 안쪽 폭) 를 읽음 (NestWave)
+		double LyO = Ly, DyT = NestDx; FParse::Value(Cmd, TEXT("outly="), LyO); FParse::Value(Cmd, TEXT("outdy="), DyT); LyO = FMath::Max(LyO, Ly);
+		const int32 NXo = FMath::CeilToInt(XEnd / NestDx), NYo = FMath::Max(8, FMath::RoundToInt(LyO / DyT));
+		const double Dyo = LyO / NYo;
 		FSandGridGpuInit& O = Out.GO;
 		O.NX = NXo; O.NY = NYo; O.Dx = (float)NestDx; O.Dy = (float)Dyo; O.Manning = Manning; O.Ks = G.Ks; O.BreakStop = G.BreakStop; O.BreakMode = G.BreakMode; O.BreakRatio = G.BreakRatio; O.BreakSlope = G.BreakSlope; O.BreakEps = G.BreakEps;
 		// 쇄파대 안쪽 고정 NSWE (m3-log #90, papers D-M7-42): 기본 = 경계 Hs / 0.45 — Raubenheimer et al. (2001) 쇄파대 바깥 끝 γs > 0.45. 그 아래 분산 끔, 2 배까지 선형. -dispoff=0 이면 끔 (이전 동작)
@@ -240,7 +242,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 			O.BCorner[j * (NXo + 1) + i] = (float)B;
 		}
 		O.BoundaryDepth = -O.BCorner[NXo];
-		O.Waves = MakeWaves(DeepH0, SwellFrac, SwellTp, WindTp, Seed, O.BoundaryDepth, Ly, MeanDeg, SwellSpread, WindSpread, true, bEq);
+		O.Waves = MakeWaves(DeepH0, SwellFrac, SwellTp, WindTp, Seed, O.BoundaryDepth, LyO, MeanDeg, SwellSpread, WindSpread, true, bEq);
 		O.W.SetNum(NXo * NYo); O.HU.Init(0.f, NXo * NYo); O.HV.Init(0.f, NXo * NYo);
 		for (int32 j = 0; j < NYo; ++j)
 		for (int32 i = 0; i < NXo; ++i)
@@ -327,6 +329,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	Mesh->RegisterComponent();
 	Actor->SetActorLocation(FVector(300.0, -NY * Dx * 50.0, (Sc.bNest ? FMath::Max(H0, Sc.GO.BoundaryDepth) : H0) * 100.0 + 2.0));   // nesting 이면 바깥 격자 최대 수심 기준 — 안 그러면 바깥 바닥 (최대 3.3 m) 이 맵 바닥판 아래에 묻혀 체크무늬가 보임 (m3-log #76)   // 가장 깊은 곳이 바닥판(z = 0) 위로
 	GridBase = Actor->GetActorLocation();
+	FBeachSkyLayout SkyL; SkyL.Base = GridBase;
 	TArray<FVector> TV; TArray<int32> Tri; TArray<FVector> Nrm; TArray<FVector2D> UV; TArray<FProcMeshTangent> Tan;
 	auto Corner = [&](int32 vi, int32 vj) { return BCorner[FMath::Min(vj * Step, NY) * (NX + 1) + FMath::Min(vi * Step, NX)]; };
 	for (int32 vj = 0; vj < VY; ++vj)
@@ -405,7 +408,8 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		OuterMesh->RegisterComponent();
 		OA->SetActorLocation(GridBase);
 		TArray<FVector> OV, ON; TArray<FVector2D> OU; TArray<int32> OT; TArray<FProcMeshTangent> OTan; TArray<FColor> OC;
-		int32 Tiles = 10; FParse::Value(Cmd, TEXT("outertiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 20);   // 먼 바다는 시야가 넓어 더 많이 (칸 25 cm 라 가벼움)
+		const double OW = O.NY * O.Dy * 100.0;   // 바깥 폭 (cm) — F4 -outly= 로 넓으면 안쪽 폭과 다름 (이전엔 NY*Dx 간격이라 겹침)
+		int32 Tiles = FMath::Max(1, FMath::CeilToInt(128.0 / (O.NY * O.Dy) - 1e-3)); FParse::Value(Cmd, TEXT("outertiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 20);   // 한쪽 ~128 m (기본 폭이면 이전과 같은 10 장)   // 먼 바다는 시야가 넓어 더 많이 (칸 25 cm 라 가벼움)
 		for (int32 t = -Tiles; t <= Tiles; ++t)
 		{
 			const int32 Off = OV.Num();
@@ -413,7 +417,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 			for (int32 vi = 0; vi < OVX; ++vi)
 			{
 				const int32 i = FMath::Min(I0 + vi * Os, O.NX);
-				OV.Add(FVector(i * O.Dx * 100.0, vj * O.Dy * 100.0 + t * NY * Dx * 100.0, O.BCorner[vj * (O.NX + 1) + i] * 100.0));
+				OV.Add(FVector(i * O.Dx * 100.0, vj * O.Dy * 100.0 + t * OW, O.BCorner[vj * (O.NX + 1) + i] * 100.0));
 				ON.Add(FVector::UpVector);
 				OU.Add(FVector2D((double)i / O.NX, (double)vj / O.NY));
 			}
@@ -427,6 +431,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		OuterMesh->CreateMeshSection(0, OV, OT, ON, OU, OC, OTan, false);
 		OuterMesh->CreateMeshSection(1, OV, OT, ON, OU, OC, OTan, false);
 		OuterMesh->SetBoundsScale(4.f);
+		SkyL.Outer = FBox2D(FVector2D(I0 * O.Dx * 100.0, -Tiles * OW), FVector2D(O.NX * O.Dx * 100.0, (Tiles + 1) * OW));
 		OuterRt = NewObject<UTextureRenderTarget2D>(this);
 		OuterRt->bCanCreateUAV = true;
 		OuterRt->AddressX = OuterRt->AddressY = TA_Clamp;
@@ -474,6 +479,16 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		for (int32 vi = 0; vi + 1 < BX; ++vi) { const int32 a = vj * BX + vi, b = a + 1, c = a + BX, e = c + 1; BT.Append({ a, b, c, b, e, c }); }
 		BM->CreateMeshSection(0, BV, BT, BN, BU, BC, BTan, false);
 		if (UMaterialInterface* Sm = LoadObject<UMaterialInterface>(nullptr, *(FString(SandMaterial::DefaultPath()) + TEXT(".M_Sand")))) { BM->SetMaterial(0, Sm); }
+		SkyL.LandBackX = -L * 100.0; SkyL.LandZ = Zt * 100.0;
+	}
+	{
+		// 배경 (papers D-L1): 메시가 덮는 범위 밖을 바다 · 땅 평면으로, 템플릿 산 숨김, 구름 fair-weather cumulus. -keepterrain 이면 예전 그대로
+		int32 Tiles = 2; FParse::Value(Cmd, TEXT("tiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 8);
+		if (SkyL.LandZ == 0.0) { SkyL.LandZ = BCorner[0] * 100.0; }
+		SkyL.Inner = FBox2D(FVector2D(SkyL.LandBackX, -Tiles * NY * Dx * 100.0), FVector2D(NX * Dx * 100.0, (Tiles + 1) * NY * Dx * 100.0));
+		SkyL.ShoreX = NX * Dx * 100.0;
+		for (int32 i = 0; i < NX; ++i) { if (BCorner[i] > 0.f && BCorner[i + 1] <= 0.f) { SkyL.ShoreX = (i + BCorner[i] / (BCorner[i] - BCorner[i + 1])) * Dx * 100.0; break; } }
+		Sky.Setup(World, Cmd, SkyL, this);
 	}
 
 	for (TActorIterator<ADirectionalLight> It(&World); It; ++It)
@@ -1072,6 +1087,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	const bool bAuto = !ShotPath.IsEmpty();
 	const float Dt = bAuto ? 1.f / 60.f : FMath::Min(DeltaTime, 1.f / 30.f);   // 자동 시험은 고정 (프레임 속도와 무관하게 같은 장면)
 	if (!bAuto) { UpdateCamera(PC, Dt); }
+	Sky.Tick(*World, Dt);
 	UpdateTools(PC, PC->IsInputKeyDown(EKeys::LeftShift) ? 3.f : 1.f);
 	if (GridOuter.IsValid()) { GridOuter->Advance(Dt, 64); }   // 바깥 먼저 (안쪽 경계가 이 프레임 끝 값을 쓴다)
 	Grid->Advance(Dt, 64);
