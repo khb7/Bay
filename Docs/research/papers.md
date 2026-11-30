@@ -1905,7 +1905,7 @@ backwash가 실어 내려가 아래쪽에 쌓음 / uprush가 실어 올라가 �
   - 약반사 경계 (SWASH · 우리 리만 불변량과 같은 족): 반사 계수 R = (c·cosθ − c₀)/(c·cosθ + c₀), c₀ = √(gd). kd 와 입사각이 커질수록 커진다 (kd 4.5 에서 37%). **얕은 경계 (kd < 0.6) 에선 몇 %** — 우리 수심이면 리만 경계로 충분.
   - 내부 생성 (Wei, Kirby & Sinha 1999 원천 함수: 연속식에 가우스 모양 질량 원천 f = g(x)·D·cos(ωt − k_y y), D = 2Ce cosθ/(ωI)… + 뒤에 감쇠층) 은 분산 · 비스듬한 파도 반사를 없앤다. 감쇠층 두께는 경우마다 조정 (보통 2~3 파장).
   - 입사 유속은 분산 위상속도로: u = η·c/h (c = ω/k), 얕은 물 √(gh) 대신.
-- **방향 분산 · IG 에너지**: 1D (방향 무시) 로 묶인 IG 를 구하면 방향 적분 2D 보다 약 3 배 크다 (Lange et al. 2024, JGR Oceans △ 초록). IG 는 짧은 파보다 방향이 훨씬 넓다 (|k⃗₂ − k⃗₁| 이 작아서, Herbers et al. 1995 · Bertin et al. 2018 리뷰 ✓).
+- **방향 분산 · IG 에너지**: 1D (방향 무시) 로 묶인 IG 를 구하면 방향 적분 2D 보다 약 3 배 크다 (Lange et al. 2024, JGR Oceans △ 초록). IG 는 짧은 파보다 방향이 훨씬 넓다 (|k⃗₂ − k⃗₁| 이 작아서, Herbers et al. 1995 · Bertin et al. 2018 리뷰 ✓). **[2026-11-30 정정: "약 3 배" 는 재조사에서 원문 확인 안 됨 — Lange et al. 2024 (JGR Oceans 129 e2023JC020378) 초록은 10–15 m 입사 IG 가 free 우세, bound 는 중간 에너지에서 < 30 % (D-M7-49)]**
 - **경사 위 묶인 파**: 평형 아님 → 파군보다 늦어지며 성장 (h^−¼ ~ h^−5/2 사이), 완만 영역은 정규화 경사 β_b < 0.3 (Battjes et al. 2004 · Bertin et al. 2018 ✓). → 경계는 깊게, 그 사이 변형은 **모델이 풀게** 하는 것이 정석.
 - **결론 (c4 설계에 쓸 것)**:
   1. 경계 수심 ≥ 3.3 m (Hm0/d < 0.3), 방향 분산이 있으니 n < 0.9 는 완화 (Deltares). 영역은 해안에서 약 190 m (Dean) — **지금 5 cm · 512 칸 (26 m) 으로는 안 된다**.
@@ -4770,3 +4770,32 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
 2. **생성 · 소멸** — 3D 노이즈를 시간 축으로 천천히 변형, 변화 주기 10–45 분 수준.
 3. **하루 주기** — 시간 흐름이 있을 때만: 커버리지 최대 오후 2 시경, 크기는 고정하고 개수 (커버리지) 만 조절.
 - 미확인: 구름층 바람 기후값, 해양성 cumulus 하루 주기.
+
+### D-M7-49. 성분이 많을 때 묶인 IG — 표로 미리 계산 (2026-11-30, fix-list F4)
+- **SWASH 매뉴얼 ✓**: `ADDBoundwave`, Δf = 1/T_cycle (권장 100–300 파주기), 범위 0.5–3 fp, 예제 450 성분. cycle 길수록 계산 급증 경고. 2 차 보정은 Ursell < 0.2. Rijnsdorp et al. 2014 Coast. Eng. △: 차주파수 2 차 조파기 — 묶인 파를 빼면 IG 과소 + 가짜 자유 IG. **XBeach 매뉴얼 △**: 경계 시계열을 rt (기본 min(3600, tstop) s) · dtbc 1 s 로 한 번 만들어 재사용, van Dongeren 2003 directional 묶인 파. Deltares 2020 지침: equilibrium 경계 IG 과대. **FUNWAVE-TVD ✓**: Hasselmann 1962 차주파수, 쌍을 첨두 주변으로 제한 (Li 2020 0.5–1.5 fp · Malej 2021 0.7–1.3 fp).
+- **실시간에 쌍 O(N²) 을 경계에서 더하는 모델은 없음.**
+- 쌍 수 (0.04–0.4 Hz 등간격): N 300 · Δf ≤ 0.05 Hz → ~1.1 만, 0.5–1.5 fp 로 자르면 ~3–5 천. N 1000 → ~12 만.
+- **방법 (도출)**: k_y 는 주기 양자화 · 주파수도 Δf = 1/T_c 격자면 묶인 IG 는 y (W) · t (T_c) 모두 정확히 주기 → 초기화에서 쌍 기여 D·a_i·a_j 를 (Ω, Δk_y) 칸에 복소수로 누적 (~1–2 천 칸) → 2D IFFT 로 η_B · u_B 표 (340 행 × T_c / 0.5 s, 2–8 MB) → 서브스텝마다 행당 시간 선형 보간 1 번 (지금 행당 ~500 쌍 직접 합).
+- **중요도: Lange, Fiedler, Merrifield & Guza (2024) JGR Oceans 129 e2023JC020378** △ 초록 · 프리프린트: 남캘리포니아 10–15 m 입사 IG 는 **free 우세**, bound 에너지 몫 중간 에너지 < 30 % · 저에너지 < 10 %, 큰 장주기 너울 (~5 %) 만 bound 우세. SWASH 를 10 m 에서 free (무작위 위상) + bound (위상 고정) 로 초기화. Herbers & Burton 1997 △: 방향 분산이 크면 차주파수 응답 크게 감소. → bound 를 넣는 주 이유는 가짜 자유 IG 억제, free IG 별도 추가는 Lange 원문 확인 뒤.
+
+### D-M7-50. 주파수별 방향 분산 · 부이 분산 정의 · Narrabeen 해안 법선 (2026-11-30, fix-list F4)
+- **Mitsuyasu et al. (1975) · Goda & Suzuki (1975)** △: D ∝ cos^2s(θ/2), s = s_max (f/fp)^5 (f ≤ fp) · s_max (f/fp)^−2.5 (f > fp). 공학 권장 s_max 풍파 10 · 짧은 너울 25 · 긴 너울 75 (PARI TN-230 · CEM II-7, 너울 값 현장 검증 부족 JSCE 2021). Hasselmann 1980 · Donelan 1985 sech² · Ewans 1998 (f > fp 쌍봉) △ 기억 수준.
+- **s ↔ σ (해석 유도 ✓)**: r1 = s/(s+1) → Kuik σ = √(2/(s+1)). s 75 → 9.3° · 25 → 15.9° · **22 → 16.9°** · 15 → 20.3° · **10 → 24.4°**. 좁으면 가우스 σ ≈ Kuik σ (17° 에서 0.2° 차).
+- 직접 계산 (JONSWAP, 0.03–0.5 Hz 에너지 가중): s_max 22 · Tp 10 → σp 16.9° · bulk 23.8° / s_max 10 · Tp 5 → 24.4° · 31.9°. 부이 bulk (32 · 36°) 는 4–8° 더 넓음 (고주파 쌍봉 · 혼합해 · 추정 잡음) → **첨두 σ (WPDS) 를 맞춤 대상**.
+- 굴절: 부이가 이미 12–15 m. 10 m 경계로 Snell ~0.88 배 (17 → ~15°) 는 선택. Goda 도표 수치 미확인. 쇄파대 안에선 넓어짐 (Herbers 1999).
+- **부이 정의 ✓ (Sofar Spotter Technical Reference Manual)**: 첨두 분산 σp = √(2(1 − √(a1² + b1²))) at fp (Kuik 1988 식 24, 한 칸) · 평균 분산은 0.03–0.5 Hz 에너지 가중 bulk a1 · b1. Datawell 도 같은 정의 △. → 모델도 첨두 칸 r1 로 계산해 비교.
+- **Narrabeen 해안 법선 ✓ (Turner et al. 2016 Sci. Data 표 3/4)**: PF1 118.4° · PF2 113.4° · PF4 100.3° · PF6 83.7° · PF8 60.5° (진북). **10 m 평균 파향 ✓ (Tran & Barthélemy 2017 Coastal Dynamics, Turner SWAN 2005–2012)**: 법선 대비 PF1 −3° · PF2 −2° · PF4 +1° · PF6 +11° · PF8 +27° (+ = 남쪽에서), 표준편차 10–16°. 부이 첨두 파향 88–104° 와 맞음. 우리 기본 10° = PF6 위치. 중앙 (PF4–PF6) 은 ~+5°.
+- 권장: σ(f) = √(2/(s(f)+1)), s_max 너울 22 · 풍파 10, 혼합은 r1 보간, 고주파 σ ≤ 40° 상한.
+
+### D-M7-51. 넓은 바깥 격자 + 좁은 안쪽 격자 연결 — 옆 경계 · 중첩 · 비등방 안쪽 (2026-11-30, fix-list F4)
+- **옆 경계**: XBeach 매뉴얼 ✓ `lateralwave=neumann` (기본) 은 비스듬한 파에 양 끝 shadow zone (해안 방향 균일 패치) — 결과에서 잘라내라고 함. `wavecrest` 는 굴절 과대 · 연안류 조금 큼. SWASH ✓ periodic · closed · Sommerfeld (매우 얕은 선형 장파용, 비스듬한 단파 부적합) · sponge 폭 **1–3 파장**. FUNWAVE sponge 변마다 m 지정 △. Daly et al. 2021 ✓ (XBeach-NH cusp) 출력 240 m 양 끝 버퍼.
+- **중첩**: FUNWAVE nesting = **Choi, Shi, Malej, Smith, Kirby & Grilli (2022) GMD 15:5441 ✓** — 자식 모든 경계에 유령칸 4 개 · bilinear + 시간 보간, 완화 구역 없음, 비 2–4, Berkhoff 시험에서 옆 경계 가짜 회절. **부모 · 자식 같은 방정식이어야 함**. Son, Lynett & Kim 2011 △: Boussinesq ↔ NLSW 양방향은 쓰나미만. 완화 구역 Perić et al. 2018 ✓: 최적 0.5–1 λ, 기본 설정이면 2–3 배, 목표 해가 원거리 정답이면 반사 작음.
+- **swash 해안 방향 해상도**: Daly 2021 ✓ dx 0.75 × dy 1.5 m (비 2, 12 m+ cusp) · Chen et al. 2003 ✓ 1.5 × 4 m (비 2.7), 주기 옆 경계 위해 해안 방향 영역 길이로 방향 양자화 (1168 m). 비 5–10 선례 없음.
+- 우리 수치: 안쪽 경계 (h 1.2 m) λ ≈ 34 m (T 10) · 16 m (T 5) → **12.8 m 폭에선 흡수층 · 완화 구역 모두 불가**.
+- 3 안: (가) 안쪽 옆 열린 / 흡수 — 문헌은 넓은 버퍼 필요라 불가. (나) 바깥이 옆도 공급 + 완화 — 폭 16–34 m 필요, 해상도 비 x 5 · y 20 (선례 2–4), MS92 ↔ NLSW 방정식 다름 · 지형 변화 불일치. (다) **안쪽 폭 = 바깥 주기 W 의 약수 (W/m, 바깥 모드를 m 배수로 제한) + 비등방 dy** — 주기 경계가 바깥과 정확히 일치해 이음새 원리적으로 없음. 5 × 50 cm · 340 m 또는 5 × 25 cm · 170 m = 672 × 680 ≈ 46 만 칸 (지금 17 만의 2.7 배). 비 5–10 선례 없음 → 비스듬한 bore 확산 검증 필요.
+
+### D-M7-52. 화면 — 근경 고해상도 sim 과 원경 sim 섞기 · 반복 · 비등방 보간 (2026-11-30, fix-list F4)
+- **Crest (Unity) 문서 ✓**: LOD 연쇄 정점 셰이더가 현재 · 다음 LOD 를 lodAlpha 로 보간, 동적 파 sim 은 FFT 위에 더함. Jeschke et al. 2018 Water Surface Wavelets · Jeschke & Wojtan 2023 (SWE = bulk + surface wave 분리) · Chentanez & Müller 2010/2011 △. UE Water 플러그인은 Gerstner 만, SWE 블렌딩 경로 없음. 게임 (SoT · Tsushima · AC) 의 반복 은폐 공개 자료 없음.
+- **타일 반복 은폐**: Heitz & Neyret 2018 (평균 · 분산 보존 블렌드) · Burley 2019 · Mikkelsen 2022 hex-tiling — **모두 확률적 텍스처 전제**. 긴 bore 마루는 위상 다른 사본을 섞으면 마루가 겹쳐 보임 (ghost crest).
+- **비등방 보간**: Sigg & Hadwiger GPU Gems 2 ch.20 (bilinear 4 번으로 bicubic B-spline + 연속 미분). 해안 방향 1 m 는 cubic 필수 (bilinear 면 비스듬한 앞면 1 m 계단), Catmull-Rom 은 4×4 min/max clamp. 법선은 cubic 미분으로, 거품은 스칼라를 cubic 업샘플 뒤 smoothstep (이진화 뒤 업샘플하면 계단) — 서브에이전트 추론.
+- 권장 (노력 순): ① 안쪽 판 반복 제거 · 1 장 + 가장자리 1–2 m lodAlpha 교차 페이드 (평균 수위 맞춤) + 원경 해안 방향 cubic. ② 타일 유지 시 사본마다 shift · 시간 오프셋 + 분산 보존 블렌드 (ghost 남음). ③ 중첩 또는 detail 층 far + (near − lowpass(near)).
