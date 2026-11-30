@@ -182,7 +182,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	FParse::Value(Cmd, TEXT("susasym="), G.SusBackRatio);   // T1 A: swash 내림 C_eq ÷ 값 (Masselink & Hughes 1998 ≈ 2, D-M7-43)
 	FParse::Value(Cmd, TEXT("susdepth="), G.SusHdep);
 	G.bBoreKb = !FParse::Param(Cmd, TEXT("noborekb"));   // T1 기본 켬 (m3-log #92-#93). 이전 -borekb   // T1 안쪽 격자 bore 난류 k → 부유사 (Zhu & Dodd 2020)
-	double MeanDeg = 10.0, SwellSpread = 15.0, WindSpread = 40.0;
+	double MeanDeg = 10.0, SwellSpread = 17.0, WindSpread = 24.0;   // 방향 분산: Narrabeen · Collaroy 12–15 m 부이 첨두 분산 WPDS 중앙 — 평상 너울 16–19° · 풍파 24° (papers D-M7-46, tools_buoy.py). 이전 15 · 40
 	FParse::Value(Cmd, TEXT("wavedir="), MeanDeg);
 	FParse::Value(Cmd, TEXT("swellspread="), SwellSpread);
 	FParse::Value(Cmd, TEXT("windspread="), WindSpread);

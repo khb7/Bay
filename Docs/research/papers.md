@@ -4695,3 +4695,25 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
 - **모델 관행**: funwaveC 단일 해변 ~1 km 차수 (Liu 2025 투고본 △).
 - **판단**: 수십 m 시야 → 방향 분산 (짧은 마루 · 마루 끝, 10–100 m, ~100 s) 이 먼저 보임, 지형 불필요. 수백 m 시야 → rip 지형 (170–250 m) 굴곡이 지배.
 - **우리 격자 비용 감각 (추정)**: 바깥 격자도 해안 방향 12.8 m (SandWaves NYo = Ly/NestDx). 너울 분산을 넣으려면 W ≳ 340 m · 풍파만이면 ≳ 50 m. 25 cm × 340 m 는 칸 26 배 (바깥 1.7 ms → ~45 ms) — 해안 방향 dy 를 1–2 m 로 키우면 (Spydell dy 2 m) 4–7 배 수준.
+
+### D-M7-46. Narrabeen · Collaroy 근해 부이 방향 분산 — 실측 (2026-11-30, fix-list F4, `tools_buoy.py`)
+- 자료: **Kinsela et al. (2024) Sci. Data 11, doi 10.1038/s41597-023-02865-x ✓ (Data Records 절)** · 자료 AODN doi 10.26198/jtsf-sh87 (CC BY 4.0, 표기 "NSW nearshore wave buoy data were collected, processed and provided by the NSW DCCEEW"). imos-data S3 의 WAVE-PARAMETERS netCDF (Narrabeen 12 m 2016 · Collaroy 13–15 m 2016–2024, Spotter / Datawell, 30 분) 20 파일 → `Docs/research/csv/buoy/` (커밋 안 함). SEED CSV 묶음은 봇 확인 (WAF) 으로 자동 다운로드 막힘 — 같은 자료라 AODN 사용.
+- 변수: WPDS 첨두 주파수 방향 분산 · WMDS 평균 방향 분산 (°, 계산법 미기재 — Spotter 는 Kuik 1988 꼴 추정). QC 1 만. 우리 `MakeWaves` 는 성분 (주파수) 마다 가우스 σ → **첨두 분산 WPDS 와 비교**.
+
+| 조건 | Collaroy n | WPDS 25/50/75 % | WMDS 중앙 | Narrabeen WPDS 중앙 |
+|---|---|---|---|---|
+| 평상 너울 Tp 8–11 · Hs 0.6–1.4 | 26 604 | 17 / **19** / 23° | 32° | **16°** (n 1213) |
+| 풍파 Tp < 6 | 6 933 | 22 / **24** / 28° | 36° | 13° (n 76, 적음) |
+| 폭풍 Hs > 2.5 | 785 | 14 / 18 / 22° | 28° | — |
+
+- 결정: **기본 방향 분산 너울 15 → 17°, 풍파 40 → 24°** (`SandWaves.cpp`). 첨두 파향 중앙 88–104° (진북 기준, 해안 법선 대비는 미계산).
+- 목표 마루 길이 갱신 (D-M7-44 식): 너울 σ 17° → 마루 L/σ ≈ 290 m · 쇄파 마루 ≈ 150 m (Baker 보정 ~110 m). 풍파 σ 24° → 마루 ≈ 88 m · 쇄파 ≈ 44 m (보정 ~33 m).
+- 주의: 지금 12.8 m 주기 영역에서는 k_y 반올림으로 대부분 성분이 정면이라 결과 변화는 작음 (재측정 안 함). 영역을 넓힐 때 의미가 생김.
+
+### D-M7-47. 방향 무작위파 합성 — single vs double summation · 주기 경계 k_y (2026-11-30, fix-list F4)
+- **Jefferys (1987) Appl. Ocean Res. 9:186** △ 초록: double summation (주파수 × 방향 격자, 성분마다 무작위 위상) 은 비에르고딕 — 같은 주파수 방향 성분끼리 위상이 고정돼 **정지 간섭** (마디 0 · 배 2 배). BOUSS-2D 매뉴얼 ✓: 줄이려면 O(10⁴) 성분 (Stansberg 1987) → BOUSS-2D 는 single summation (주파수마다 방향 하나, 분산 CDF 에서 무작위). Miles (1989) △: single summation 4 방식 비교 (등간격 순환 3 · 무작위 1). single 도 반복 주기 1/df 전체를 써야 시공간 균질.
+- **Salatin et al. (2021) JGR Oceans 126 e2021JC017641** △: coherent 성분이 균일 지형에서도 Hs · setup · runup · 가짜 정지 rip 을 해안 방향으로 만듦.
+- 모델 실제: Spydell & Feddersen 2009 ✓ 701 주파수 × 21 방향 (double), W 2000 m, k_y 주기 맞춤. **FUNWAVE-TVD ✓ (wavemaker.F)**: WK_IRR (double, 45 × 24, k_y = 정수 × 2π/W 로 맞추고 θ = asin(k_y/k)) · WK_NEW_IRR (single, 1125 성분, 방향 부호 (−1)^kf 교대 순환, alpha_c 로 coherence 조절). SWASH ✓: df = 1/T_cycle, cycle 100–300 파주기.
+- **우리 `MakeWaves` (확인)**: 이미 **single summation** (성분 32 개, 주파수 칸 안 무작위 · 방향 가우스 무작위 · k_y 는 2π/W 배수 반올림). 문제 ① 성분 32 개는 적음 (1/df 반복 · 방향 표본 부족) ② 무작위 방향 → 유한 표본 평균 방향 ≠ 0 → 가짜 연안류 가능 (서브에이전트 추론, 불확실) ③ θ 를 뽑은 뒤 반올림 → 분포가 왜곡.
+- 권고 (영역 넓힐 때): 주파수마다 허용 n (|2πn/W| < k) 에 P(n) ∝ D(θ_n)Δθ_n, **층화 (CDF 등분) 배정 + ± 짝** · df ≈ 1/T_sim · 성분 수백 (참고 450–1125). 
+- **영역 폭 (도출)**: 경계 10 m 너울 k 0.073 → W 50 m 는 정면만 · W 340 m 는 0 · ±14.7 · ±30.5° 세 단계뿐, σ 17° 를 매끄럽게 (한쪽 ≥ 5 모드) 는 W ≳ 850 m. 풍파 k 0.165 → W 340 m 면 한쪽 ~6 모드 양호, W 50 m 는 0 · ±50° 뿐.
