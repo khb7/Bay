@@ -196,10 +196,19 @@ float3 IncidentWave(float t, float y, float h0)
 	for (uint n = 0; n < NumWaves + NumIg; ++n)
 	{
 		const float4 W = Waves[2 * n], F = Waves[2 * n + 1];
-		const float Ph = W.z + W.w * y - W.y * t;
-		const float e = W.x * cos(Ph);
-		E += float3(e, e * F.x, e * F.y);
-		if (n < NumWaves) { Re += W.x * cos(Ph); Im += W.x * sin(Ph); A2m += W.x * W.x; }
+		if (n < NumWaves)
+		{
+			const float Ph = W.z + W.w * y - W.y * t;
+			const float e = W.x * cos(Ph);
+			E += float3(e, e * F.x, e * F.y);
+			Re += W.x * cos(Ph); Im += W.x * sin(Ph); A2m += W.x * W.x;
+		}
+		else
+		{
+			// 묶인 IG 칸 (F4, papers D-M7-49): (η_r, Ω, η_i, k_y) · (u_r, u_i, v_r, v_i) — 위상 ψ = k_y·y − Ω t
+			const float Ps = W.w * y - W.y * t, c = cos(Ps), sn = sin(Ps);
+			E += float3(W.x * c - W.z * sn, F.x * c - F.y * sn, F.z * c - F.w * sn);
+		}
 	}
 	// T3b 장주기파 (B 안) — 평균 0 (A² 의 평균 = Σa²) 이라 물이 쌓이지 않는다. 해안 쪽 법선 속도 = η·√(g/h₀)
 	const float Eig = IgGain * (Re * Re + Im * Im - A2m);
@@ -222,10 +231,19 @@ void IncCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
 	for (uint n = l; n < NumWaves + NumIg; n += 64u)
 	{
 		const float4 W = Waves[2 * n], F = Waves[2 * n + 1];
-		const float Ph = W.z + W.w * y - W.y * t;
-		const float e = W.x * cos(Ph);
-		E += float3(e, e * F.x, e * F.y);
-		if (n < NumWaves) { Re += W.x * cos(Ph); Im += W.x * sin(Ph); A2m += W.x * W.x; }
+		if (n < NumWaves)
+		{
+			const float Ph = W.z + W.w * y - W.y * t;
+			const float e = W.x * cos(Ph);
+			E += float3(e, e * F.x, e * F.y);
+			Re += W.x * cos(Ph); Im += W.x * sin(Ph); A2m += W.x * W.x;
+		}
+		else
+		{
+			// 묶인 IG 칸 (F4, papers D-M7-49): (η_r, Ω, η_i, k_y) · (u_r, u_i, v_r, v_i) — 위상 ψ = k_y·y − Ω t
+			const float Ps = W.w * y - W.y * t, c = cos(Ps), sn = sin(Ps);
+			E += float3(W.x * c - W.z * sn, F.x * c - F.y * sn, F.z * c - F.w * sn);
+		}
 	}
 	IncS[l] = float4(E, A2m);
 	GroupMemoryBarrierWithGroupSync();

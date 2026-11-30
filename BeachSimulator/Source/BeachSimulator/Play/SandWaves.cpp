@@ -46,6 +46,67 @@ namespace
 	// 이봉 스펙트럼 (G-6c): 풍파 γ 3.3 + 너울 γ 20, 에너지 비율 SwellFrac. 32 성분 — 주파수를 칸 안에서 무작위로 (공약수가 없어 반복 주기가 사라진다)
 	// 방향 분산 (G-6c): 너울 10~20° · 풍파 30~60° — 성분마다 그 주파수에서 너울/풍파 몫으로 섞은 폭 σ 의 정규분포에서 θ.
 	// 해안선 방향 파수 k_y = k·sinθ (경계 수심 얕은 물 k = ω/√(gh₀)) 를 주기 경계에 맞게 2π m / L_y 로 반올림
+	// F4 새 합성 (papers D-M7-47 · 49 · 50, -wavesyn=1): single summation · 주파수 격자 f = m/T_c (반복 주기 T_c = N/(F1−F0), 묶인 IG 를 (Ω, Δk_y) 칸으로 합칠 수 있게) ·
+	// 방향 분산 Mitsuyasu (1975) s(f) = s_max (f/fp)^5 (f ≤ fp) · s_max (f/fp)^−2.5 — 첨두 σ (Kuik) = 입력 SpreadDeg → s_max = 2/σ² − 1, 너울/풍파 몫으로 r1 = s/(s+1) 보간, σ ≤ 40° ·
+	// k_y 는 주기 경계가 허용하는 n (|n Δk| < k sin70°) 에서 P(n) ∝ D(θ_n)·Δθ_n 의 CDF 를 층화 배정 (황금비 수열, 짝수/홀수 주파수가 q · 1−q 로 ± 짝)
+	TArray<FVector4f> MakeWaves2(double Hs, double SwellFrac, double SwellTp, double WindTp, int32 Seed, double H0, double Ly, double MeanDeg, double SwellSpreadDeg, double WindSpreadDeg, bool bDisp, int32 N, FString* Info)
+	{
+		const double F0 = 0.04, F1 = 0.40, Df = (F1 - F0) / N, Tc = 1.0 / Df;
+		const int32 M0i = FMath::RoundToInt(F0 / Df);
+		FRandomStream Rng(Seed);
+		TArray<double> F, Jw, Js; double Mw = 0, Ms = 0;
+		for (int32 n = 0; n < N; ++n) { const double f = (M0i + n) * Df; F.Add(f); Jw.Add(Jonswap(f, WindTp, 3.3)); Js.Add(Jonswap(f, SwellTp, 20.0)); Mw += Jw[n] * Df; Ms += Js[n] * Df; }
+		const double M0 = FMath::Square(Hs / 4.0);
+		auto SmaxOf = [](double Deg) { const double S = FMath::DegreesToRadians(FMath::Max(Deg, 1.0)); return FMath::Max(0.5, 2.0 / (S * S) - 1.0); };
+		const double SmS = SmaxOf(SwellSpreadDeg), SmW = SmaxOf(WindSpreadDeg);
+		auto Mitsu = [](double f, double Tp, double Sm) { const double x = f * Tp; return x <= 1.0 ? Sm * FMath::Pow(x, 5.0) : Sm * FMath::Pow(x, -2.5); };
+		const double Dk = UE_TWO_PI / Ly, U0 = Rng.FRand(), Phi = 0.6180339887498949;
+		const double Mean = FMath::DegreesToRadians(MeanDeg);
+		TArray<FVector4f> W;
+		double Cx = 0, Sx = 0, Ew = 0, Rp = 0, Ep = 0; int32 NMaxAll = 0;
+		for (int32 n = 0; n < N; ++n)
+		{
+			const double Sw = (1.0 - SwellFrac) * Jw[n] / Mw, Ss = SwellFrac * Js[n] / Ms;
+			const double A = FMath::Sqrt(2.0 * M0 * (Sw + Ss) * Df);
+			const double Om = UE_TWO_PI * F[n];
+			const double sW = Mitsu(F[n], WindTp, SmW), sS = Mitsu(F[n], SwellTp, SmS);
+			const double R1 = (Sw * sW / (sW + 1.0) + Ss * sS / (sS + 1.0)) / FMath::Max(1e-30, Sw + Ss);
+			const double Sig = FMath::Min(FMath::Sqrt(FMath::Max(1e-8, 2.0 * (1.0 - R1))), FMath::DegreesToRadians(40.0));
+			double K = Om / FMath::Sqrt(Gm * H0);
+			if (bDisp) { for (int32 It = 0; It < 60; ++It) { K = Om * Om / (Gm * FMath::Tanh(K * H0)); } }
+			const int32 NMax = FMath::FloorToInt(K * FMath::Sin(FMath::DegreesToRadians(70.0)) / Dk);
+			NMaxAll = FMath::Max(NMaxAll, NMax);
+			int32 Pick = 0;
+			if (NMax > 0)
+			{
+				TArray<double> Cdf; Cdf.Add(0.0);
+				for (int32 m = -NMax; m <= NMax; ++m)
+				{
+					const double Sn = m * Dk / K, Th = FMath::Asin(Sn), Dth = Dk / (K * FMath::Sqrt(FMath::Max(1e-6, 1.0 - Sn * Sn)));
+					Cdf.Add(Cdf.Last() + FMath::Exp(-0.5 * FMath::Square((Th - Mean) / Sig)) * Dth);
+				}
+				const int32 Pr = n / 2; double Q = FMath::Frac(U0 + Pr * Phi); if (n & 1) { Q = 1.0 - Q; }
+				Q *= Cdf.Last();
+				int32 c = 0; while (c < Cdf.Num() - 2 && Cdf[c + 1] < Q) { ++c; }
+				Pick = c - NMax;
+			}
+			const double Ky = Pick * Dk, Th = FMath::Asin(FMath::Clamp(Ky / K, -1.0, 1.0));
+			W.Add(FVector4f((float)A, (float)Om, (float)(Rng.FRand() * UE_TWO_PI), (float)Ky));
+			Cx += A * A * FMath::Cos(Th); Sx += A * A * FMath::Sin(Th); Ew += A * A;
+			const double Tp = SwellFrac >= 0.5 ? SwellTp : WindTp;
+			if (FMath::Abs(F[n] * Tp - 1.0) < 0.1) { Rp += A * A * FMath::Cos(Th - Mean); Ep += A * A; }
+		}
+		if (Info)
+		{
+			const double R1b = FMath::Sqrt(Cx * Cx + Sx * Sx) / FMath::Max(Ew, 1e-30);
+			const double R1p = Rp / FMath::Max(Ep, 1e-30);   // 첨두 ±10 % 칸의 평균 방향 기준 r1 (이산 · 표본 근사)
+			*Info = FString::Printf(TEXT("합성 2: N %d · T_c %.0f s · W %.1f m (Δk_y %.4f, n 최대 %d) · s_max 너울 %.1f 풍파 %.1f · 평균 방향 %.1f° (목표 %.1f°) · σ 첨두 %.1f° · σ bulk %.1f°"),
+				N, Tc, Ly, Dk, NMaxAll, SmS, SmW, FMath::RadiansToDegrees(FMath::Atan2(Sx, Cx)), MeanDeg,
+				FMath::RadiansToDegrees(FMath::Sqrt(FMath::Max(0.0, 2.0 * (1.0 - FMath::Min(1.0, R1p))))), FMath::RadiansToDegrees(FMath::Sqrt(FMath::Max(0.0, 2.0 * (1.0 - R1b)))));
+		}
+		return W;
+	}
+
 	TArray<FVector4f> MakeWaves(double Hs, double SwellFrac, double SwellTp, double WindTp, int32 Seed, double H0, double Ly, double MeanDeg, double SwellSpreadDeg, double WindSpreadDeg, bool bDisp = false, bool bEqEnergy = false)
 	{
 		const int32 N = 32;
@@ -189,7 +250,11 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	G.bPeriodicY = true;
 	int32 Seed = 1234; FParse::Value(Cmd, TEXT("waveseed="), Seed);
 	const bool bEq = FParse::Param(Cmd, TEXT("eqenergy"));   // papers D-M7-6
-	G.Waves = MakeWaves(Hs, SwellFrac, SwellTp, WindTp, Seed, H0, NY * Dx, MeanDeg, SwellSpread, WindSpread, false, bEq);
+	int32 WaveSyn = 0, WaveComp = 360; FParse::Value(Cmd, TEXT("wavesyn="), WaveSyn); FParse::Value(Cmd, TEXT("wavecomp="), WaveComp);   // F4: 1 = MakeWaves2 (D-M7-47 · 50), 0 = 이전 32 성분
+	FString SynInfo, SynInfoO;
+	G.Waves = WaveSyn == 1 && !bEq ? MakeWaves2(Hs, SwellFrac, SwellTp, WindTp, Seed, H0, NY * Dx, MeanDeg, SwellSpread, WindSpread, false, WaveComp, &SynInfo)
+		: MakeWaves(Hs, SwellFrac, SwellTp, WindTp, Seed, H0, NY * Dx, MeanDeg, SwellSpread, WindSpread, false, bEq);
+	if (!SynInfo.IsEmpty()) { UE_LOG(LogSandWaves, Display, TEXT("안쪽 %s"), *SynInfo); }
 	// T3b 장주기파 (B 안, m3-plan): 경계 IG 유의파고 = IgCoef · H₀(먼바다). 이론 식(LH&S 1962)은 쇄파 수심에선 발산 · 깊은 곳 + Green 법칙은
 	// 관측의 수십 분의 1 이라 (m3-log #7) 관측(Stockdon IG swash)에 맞춰 계수 하나를 정한다. 부호 = 파군 밑 수위 하강이 풀려 들어온다
 	double DeepH0 = 1.0, IgCoef = 0.25;   // nesting 이면 바깥 경계 (10 m) Hs 그대로 (천수 안 함). Narrabeen 10 m 지점 Hs 중앙 0.97 · 평균 1.06 · 99 % 2.74 m (D-M7-36) — 심해 1.6 m 는 만 안쪽 굴절 · 차폐로 줄어듦
@@ -242,7 +307,10 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 			O.BCorner[j * (NXo + 1) + i] = (float)B;
 		}
 		O.BoundaryDepth = -O.BCorner[NXo];
-		O.Waves = MakeWaves(DeepH0, SwellFrac, SwellTp, WindTp, Seed, O.BoundaryDepth, LyO, MeanDeg, SwellSpread, WindSpread, true, bEq);
+		O.Waves = WaveSyn == 1 && !bEq ? MakeWaves2(DeepH0, SwellFrac, SwellTp, WindTp, Seed, O.BoundaryDepth, LyO, MeanDeg, SwellSpread, WindSpread, true, WaveComp, &SynInfoO)
+			: MakeWaves(DeepH0, SwellFrac, SwellTp, WindTp, Seed, O.BoundaryDepth, LyO, MeanDeg, SwellSpread, WindSpread, true, bEq);
+		O.IgFmax = WaveSyn == 1 ? 0.05f : 0.f;   // F4 (D-M7-49): 새 합성은 쌍을 IG 대역 Ω ≤ 0.05 Hz 로 — 이전 합성은 제한 없음 (그대로)
+		if (!SynInfoO.IsEmpty()) { UE_LOG(LogSandWaves, Display, TEXT("바깥 %s"), *SynInfoO); }
 		O.W.SetNum(NXo * NYo); O.HU.Init(0.f, NXo * NYo); O.HV.Init(0.f, NXo * NYo);
 		for (int32 j = 0; j < NYo; ++j)
 		for (int32 i = 0; i < NXo; ++i)

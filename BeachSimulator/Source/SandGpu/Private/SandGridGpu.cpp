@@ -346,6 +346,8 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 		if (In.bBoundIg)
 		{
 			// 묶인 장주기파 쌍: η₃ = D·a₁a₂·cos(Δφ + Δk_y·y − Ωt), D = −g[n(K·k̂₁)(K·k̂₂) + (n − ½)K²]/(ghK² − Ω²) (LHS 1962 방향 일반화), u⃗₃ = η₃ΩK⃗/(hK²)
+			struct FIgBin { double Om = 0, Ky = 0, Er = 0, Ei = 0, Ur = 0, Ui = 0, Vr = 0, Vi = 0; int32 Pairs = 0; };
+			TMap<TPair<int64, int64>, FIgBin> Bins;
 			for (int32 a = 0; a < C.Num(); ++a)
 			for (int32 b = 0; b < C.Num(); ++b)
 			{
@@ -355,12 +357,26 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 				const double Den = G * H0 * K2 - Om * Om;
 				if (K2 <= 0.0 || Den < 0.05 * G * H0 * K2) { continue; }   // 공명 (Ω/K → √(gh)) 근처는 뺀다
 				if (Om < 2.0 * PI * 0.004) { continue; }   // IG 대역 하한 0.004 Hz (Bertin et al. 2018 ✓) — 더 느린 쌍은 기록 안에서 평균 수위 이동처럼 보인다 (m3-log #68, 등에너지에서 가까운 성분 쌍)
+				if (In.IgFmax > 0.f && Om > 2.0 * PI * In.IgFmax) { continue; }
 				const double Nm = 0.5 * (P1.N + P2.N);
 				const double D = -G * (Nm * (Kx * P1.Kx + Ky * P1.Ky) / P1.K * (Kx * P2.Kx + Ky * P2.Ky) / P2.K + (Nm - 0.5) * K2) / Den;
-				Wv.Add(FVector4f((float)(D * P1.A * P2.A), (float)Om, (float)FMath::Fmod(P1.Ph - P2.Ph + 4.0 * UE_PI, 2.0 * UE_PI), (float)Ky));
-				Wv.Add(FVector4f((float)(Om * -Kx / (H0 * K2)), (float)(Om * Ky / (H0 * K2)), 0.f, 0.f));
+				// 칸 (Ω, k_y) 에 복소수로 합침 — 주파수 격자 합성 (MakeWaves2) 이면 많은 쌍이 같은 칸, 이전 합성은 칸마다 쌍 하나 (결과 같음)
+				const double Ph = P1.Ph - P2.Ph, Ar = D * P1.A * P2.A * FMath::Cos(Ph), Ai = D * P1.A * P2.A * FMath::Sin(Ph);
+				const double Fu = Om * -Kx / (H0 * K2), Fv = Om * Ky / (H0 * K2);
+				const TPair<int64, int64> Key(FMath::RoundToInt64(Om * 1e6), FMath::RoundToInt64(Ky * 1e6));
+				FIgBin& Bn = Bins.FindOrAdd(Key);
+				Bn.Om = Om; Bn.Ky = Ky; Bn.Er += Ar; Bn.Ei += Ai; Bn.Ur += Fu * Ar; Bn.Ui += Fu * Ai; Bn.Vr += Fv * Ar; Bn.Vi += Fv * Ai; ++Bn.Pairs;
+			}
+			// 셰이더 형식 (IG 항): (η_r, Ω, η_i, k_y) · (u_r, u_i, v_r, v_i), 위상 k_y·y − Ω t 에서 η = η_r cos − η_i sin (u · v 도 같은 꼴)
+			int32 NPairs = 0;
+			for (const auto& KV : Bins)
+			{
+				const FIgBin& Bn = KV.Value; NPairs += Bn.Pairs;
+				Wv.Add(FVector4f((float)Bn.Er, (float)Bn.Om, (float)Bn.Ei, (float)Bn.Ky));
+				Wv.Add(FVector4f((float)Bn.Ur, (float)Bn.Ui, (float)Bn.Vr, (float)Bn.Vi));
 				++NumIg;
 			}
+			UE_LOG(LogTemp, Display, TEXT("SandGrid 묶인 IG: 성분 %d · 쌍 %d → 칸 %u (Ω 상한 %.3f Hz)"), C.Num(), NPairs, NumIg, In.IgFmax);
 		}
 	}
 	if (Wv.Num() == 0) { Wv.Add(FVector4f(0, 0, 0, 0)); Wv.Add(FVector4f(0, 0, 0, 0)); }
