@@ -749,6 +749,142 @@ void SolveCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
 	}
 }
 
+// perf-01 c8: x 줄 Thomas-PCR 혼합 (László, Giles & Appleyard 2016 §2.3 · §6.3, papers D-P2) — 비주기 x 줄, N <= HYB_T · HYB_M.
+// 스레드 t 가 연속 HYB_M 칸 조각을 레지스터에 두고 ① 수정 Thomas 로 조각 안 칸을 조각 양 끝 두 값으로 표현 ② 양 끝 2·HYB_T 미지수
+// 축소계만 groupshared PCR ③ 조각 안 뒤대입. SolveCS (1024 원소 × 10 단계 × 배열 5 개) 보다 groupshared 일 · 배리어가 적다 (ng1: mio_throttle · barrier).
+// 계수 읽기 · 결과 쓰기는 옆 스레드 = 옆 칸 (coalesced), groupshared 에서 조각 단위로 바꿔 놓는다 (조각마다 1 칸 띄움 → bank conflict 없음).
+// HYB_CHECK: SolveCS 가 먼저 쓴 값과 비교해 다르면 NaN, 같으면 그 값을 그대로 둠 (검사 실행 결과 = 기준과 바이트 동일)
+// HYB_CHECK 2 · 3 (임시로 바꿔 씀): 스레드 0 이 배정도 Thomas 참값을 풀어 혼합 (2) · 예전 PCR (3) 을 그와 비교
+#ifndef HYB_TOLD
+#define HYB_TOLD 1e-5   // HYB_CHECK 2 · 3 허용 오차 (× 줄 최대) — c8: 혼합은 60 s 통과, 예전 PCR 은 3.1 s 에 넘음
+#endif
+#ifndef HYB_T
+#define HYB_T 128
+#endif
+#ifndef HYB_M
+#define HYB_M 8
+#endif
+#define HYB_P(i) ((i) / HYB_M * (HYB_M + 1) + (i) % HYB_M)
+groupshared float HA[HYB_T * (HYB_M + 1)], HC[HYB_T * (HYB_M + 1)], HD[HYB_T * (HYB_M + 1)];
+groupshared uint HMax;   // HYB_CHECK: 줄의 max |기준 값| (양수 float 는 uint 순서 = 크기 순서)
+#if HYB_CHECK >= 2
+groupshared double HXD[HYB_T * HYB_M], HCD[HYB_T * HYB_M];   // HYB_CHECK 2 · 3: 배정도 Thomas 참값 (스레드 0 이 순차로)
+#endif
+
+[numthreads(HYB_T, 1, 1)]
+void SolveHybCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
+{
+	const uint Line = Gid.x, t = Gtid.x, N = NX;
+	// 계수 — SolveCS 와 같은 식, 행을 b 로 나눠 둔다 (대각 1)
+	[unroll] for (uint m = 0; m < HYB_M; ++m)
+	{
+		const uint i = t + m * HYB_T;
+		float a = 0.f, b = 1.f, c = 0.f, r = 0.f;
+		if (i < N)
+		{
+			const int ii = (int)i, jj = (int)Line;
+			const float d = DstAt(ii, jj);
+			const float dd = (DepAt(ii + 1, jj) - DepAt(ii - 1, jj)) / (2 * Dx);
+			const float bb = (BMS + 1.f / 3.f) * d * d / (Dx * Dx), aa = d * dd / 3.f / (2 * Dx);
+			a = -bb + aa; b = 1 + 2 * bb; c = -bb - aa;
+			if (i == 0) { b -= a; a = 0.f; }
+			if (i == N - 1) { b -= c; c = 0.f; }
+			r = UVRO[Idx(i, Line)].x;
+		}
+		const uint p = HYB_P(i);
+		HA[p] = a / b; HC[p] = c / b; HD[p] = r / b;
+	}
+	GroupMemoryBarrierWithGroupSync();
+#if HYB_CHECK >= 2
+	if (t == 0)   // 같은 (b 로 나눈) 계수로 배정도 Thomas — 아래 축소계가 HA · HC · HD 를 덮기 전 배리어까지 끝난다
+	{
+		double cp = 0.0, dp = 0.0;
+		for (uint i = 0; i < N; ++i)
+		{
+			const double a = HA[HYB_P(i)], c = HC[HYB_P(i)], d = HD[HYB_P(i)];
+			const double q = 1.0 / (1.0 - a * cp);
+			cp = c * q; dp = (d - a * dp) * q; HCD[i] = cp; HXD[i] = dp;
+		}
+		for (int i = (int)N - 2; i >= 0; --i) { HXD[i] -= HCD[i] * HXD[i + 1]; }
+	}
+#endif
+	float A[HYB_M], C[HYB_M], R[HYB_M];
+	[unroll] for (uint m = 0; m < HYB_M; ++m) { const uint p = t * (HYB_M + 1) + m; A[m] = HA[p]; C[m] = HC[p]; R[m] = HD[p]; }
+	// ① 앞으로: 행 k ≥ 1 을 A_k x_0 + x_k + C_k x_{k+1} = R_k 꼴로 (A_k 는 조각 첫 칸 x_0 의 계수)
+	[unroll] for (uint k = 2; k < HYB_M; ++k)
+	{
+		const float q = 1.f / (1.f - A[k] * C[k - 1]);
+		R[k] = q * (R[k] - A[k] * R[k - 1]); A[k] = -q * A[k] * A[k - 1]; C[k] = q * C[k];
+	}
+	// 뒤로: 행 1 … M−2 를 A_k x_0 + x_k + C_k x_{M−1} = R_k 꼴로
+	[unroll] for (int k = HYB_M - 3; k >= 1; --k)
+	{
+		R[k] -= C[k] * R[k + 1]; A[k] -= C[k] * A[k + 1]; C[k] = -C[k] * C[k + 1];
+	}
+	// 첫 행: A_0 x_{앞 조각 끝} + x_0 + C_0 x_1 → x_1 을 넣어 A_0 x_{앞 조각 끝} + x_0 + C_0 x_{M−1}
+	{
+		const float q = 1.f / (1.f - C[0] * A[1]);
+		R[0] = q * (R[0] - C[0] * R[1]); A[0] = q * A[0]; C[0] = -q * C[0] * C[1];
+	}
+	// ② 축소계: 미지수 2t = 조각 t 첫 칸, 2t+1 = 끝 칸 — 행 2t (A_0, 1, C_0), 행 2t+1 (A_{M−1}, 1, C_{M−1}). 대각 1 로 유지하는 PCR
+	float2 ra = float2(A[0], A[HYB_M - 1]), rc = float2(C[0], C[HYB_M - 1]), rd = float2(R[0], R[HYB_M - 1]);
+	GroupMemoryBarrierWithGroupSync();
+	HA[2 * t] = ra.x; HA[2 * t + 1] = ra.y; HC[2 * t] = rc.x; HC[2 * t + 1] = rc.y; HD[2 * t] = rd.x; HD[2 * t + 1] = rd.y;
+	GroupMemoryBarrierWithGroupSync();
+	const uint Nr = 2 * ((N + HYB_M - 1) / HYB_M);
+	for (uint s = 1; s < Nr; s <<= 1)
+	{
+		float2 na, nc, nd;
+		[unroll] for (uint h = 0; h < 2; ++h)
+		{
+			const uint i = 2 * t + h;
+			float am = 0.f, cm = 0.f, dm = 0.f, ap = 0.f, cp = 0.f, dp = 0.f;
+			if (i >= s) { am = HA[i - s]; cm = HC[i - s]; dm = HD[i - s]; }
+			if (i + s < 2 * HYB_T) { ap = HA[i + s]; cp = HC[i + s]; dp = HD[i + s]; }
+			const float q = 1.f / (1.f - ra[h] * cm - rc[h] * ap);
+			na[h] = -q * ra[h] * am; nc[h] = -q * rc[h] * cp; nd[h] = q * (rd[h] - ra[h] * dm - rc[h] * dp);
+		}
+		ra = na; rc = nc; rd = nd;
+		GroupMemoryBarrierWithGroupSync();
+		HA[2 * t] = ra.x; HA[2 * t + 1] = ra.y; HC[2 * t] = rc.x; HC[2 * t + 1] = rc.y; HD[2 * t] = rd.x; HD[2 * t + 1] = rd.y;
+		GroupMemoryBarrierWithGroupSync();
+	}
+	// ③ 뒤대입 (행이 모두 풀려 x = d)
+	const float X0 = rd.x, XL = rd.y;
+	[unroll] for (uint m = 0; m < HYB_M; ++m)
+	{
+		const float x = m == 0 ? X0 : (m == HYB_M - 1 ? XL : R[m] - A[m] * X0 - C[m] * XL);
+		HD[t * (HYB_M + 1) + m] = x;   // 축소계 자리 (0 … 2·HYB_T) 와 겹침 — 위 마지막 배리어 뒤라 안전
+	}
+#if HYB_CHECK
+	if (t == 0) { HMax = 0u; }
+	GroupMemoryBarrierWithGroupSync();
+	[unroll] for (uint m = 0; m < HYB_M; ++m) { const uint i = t + m * HYB_T; if (i < N) { InterlockedMax(HMax, asuint(abs(UOutRW[Idx(i, Line)].y))); } }
+#endif
+	GroupMemoryBarrierWithGroupSync();
+	[unroll] for (uint m = 0; m < HYB_M; ++m)
+	{
+		const uint i = t + m * HYB_T;
+		if (i < N)
+		{
+			const uint k = Idx(i, Line);
+			const float x = HD[HYB_P(i)];
+			float4 O = UOutRW[k];
+#if HYB_CHECK
+#if HYB_CHECK == 1
+			if (!(abs(x - O.y) <= 1e-5f * abs(O.y) + 1e-5f * asfloat(HMax))) { O.y = asfloat(0x7fc00000u); }   // 두 fp32 풀이 차이: 줄 최대의 3e-6 은 넘고 1e-5 안 (c8 검사)
+#else
+			const double Ref = HXD[i], Got = HYB_CHECK == 2 ? (double)x : (double)O.y;   // 2: 혼합 vs 배정도 · 3: 예전 PCR vs 배정도
+			if (!(abs(Got - Ref) <= HYB_TOLD * (double)asfloat(HMax))) { O.y = asfloat(0x7fc00000u); }
+#endif
+#else
+			O.y = x;
+#endif
+			UOutRW[k] = O;
+		}
+	}
+}
+
 [numthreads(8, 8, 1)]
 void FixCS(uint3 Tid : SV_DispatchThreadID)
 {

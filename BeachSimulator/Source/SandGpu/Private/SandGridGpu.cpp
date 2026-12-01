@@ -197,6 +197,8 @@ END_SHADER_PARAMETER_STRUCT()
 
 // perf-01 c4: FaceX · FaceY 를 한 패스로 (1 = 합침, 0 = 예전 두 패스 — 같은 빌드에서 A/B 비교용)
 static TAutoConsoleVariable<int32> CVarSandGridFaceFuse(TEXT("r.SandGrid.FaceFuse"), 1, TEXT("SandGrid: FaceX/FaceY 를 한 패스로 (1) / 두 패스 (0)"), ECVF_RenderThreadSafe);
+// perf-01 c8: x 줄 분산 풀이 (64 < NX <= 1024) 를 Thomas-PCR 혼합 (SolveHybCS) 으로. 0 = 예전 PCR · 1 = 혼합 (기본, O.SolveX 60 → 18 µs) · 2 = 둘 다 돌려 비교 (다르면 NaN, 결과는 예전 값)
+static TAutoConsoleVariable<int32> CVarSandGridSolveHyb(TEXT("r.SandGrid.SolveHyb"), 1, TEXT("SandGrid: x 줄 풀이 PCR (0) / Thomas-PCR 혼합 (1) / 비교 검사 (2)"), ECVF_RenderThreadSafe);
 
 #define GRID_SHADER(ClassName, EntryPoint) \
 	class ClassName : public FGlobalShader \
@@ -239,6 +241,21 @@ GRID_SHADER_LM(FSandGridEddy512CS, "EddyCS", 512)
 GRID_SHADER(FSandGridSolveLongCS, "SolveLongCS")   // x 줄 1024 < NX <= 2048 (CR 한 단계 + PCR, m3-log #83)
 GRID_SHADER(FSandGridEddyLongCS, "EddyLongCS")
 GRID_SHADER(FSandGridFixCS,    "FixCS")
+GRID_SHADER(FSandGridSolveHybCS, "SolveHybCS")   // perf-01 c8 (HYB_T 128 · HYB_M 8 → x 줄 <= 1024)
+class FSandGridSolveHybCheckCS : public FGlobalShader
+{
+public:
+	using FParameters = FSandGridParams;
+	DECLARE_GLOBAL_SHADER(FSandGridSolveHybCheckCS);
+	SHADER_USE_PARAMETER_STRUCT(FSandGridSolveHybCheckCS, FGlobalShader);
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) { return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); }
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, Env);
+		Env.SetDefine(TEXT("HYB_CHECK"), 1);   // 1: 두 fp32 풀이 비교 · 2 · 3: 혼합 · 예전 PCR 을 배정도 Thomas 와 (HYB_TOLD × 줄 최대)
+	}
+};
+IMPLEMENT_GLOBAL_SHADER(FSandGridSolveHybCheckCS, "/Project/Private/SandGrid.usf", "SolveHybCS", SF_Compute);
 GRID_SHADER(FSandGridNestCS,   "NestCS")
 GRID_SHADER(FSandGridGwFluxCS, "GwFluxCS")
 GRID_SHADER(FSandGridGwApplyCS, "GwApplyCS")
@@ -796,7 +813,13 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					FSandGridParams X = B; X.LineAxis = Ax;
 					X.DstRO = GraphBuilder.CreateSRV(Ds); X.UVRO = GraphBuilder.CreateSRV(UV); X.UOutRW = GraphBuilder.CreateUAV(Target);
 					const FIntVector G(Ax == 0 ? P.NY : P.NX, 1, 1);
-					if ((Ax == 0 ? P.NX : P.NY) <= 64) { AddGridPass<FSandGridSolve64CS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolve"), ShaderMap, X, G); }
+					const int32 Hyb = CVarSandGridSolveHyb.GetValueOnRenderThread();
+					if (Ax == 0 && Hyb != 0 && P.NX > 64 && P.NX <= 1024 && !P.bForceLongSolve)   // perf-01 c8
+					{
+						if (Hyb == 2) { AddGridPass<FSandGridSolveCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolve"), ShaderMap, X, G); AddGridPass<FSandGridSolveHybCheckCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolveHybCheck"), ShaderMap, X, G); }
+						else { AddGridPass<FSandGridSolveHybCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolveHyb"), ShaderMap, X, G); }
+					}
+					else if ((Ax == 0 ? P.NX : P.NY) <= 64) { AddGridPass<FSandGridSolve64CS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolve"), ShaderMap, X, G); }
 					else if (Ax == 0 && (P.NX > 1024 || P.bForceLongSolve)) { AddGridPass<FSandGridSolveLongCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolveLong"), ShaderMap, X, G); }
 					else if ((Ax == 0 ? P.NX : P.NY) <= 512) { AddGridPass<FSandGridSolve512CS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolve"), ShaderMap, X, G); }   // perf-01 p4
 					else { AddGridPass<FSandGridSolveCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolve"), ShaderMap, X, G); }

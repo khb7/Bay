@@ -3,7 +3,7 @@
 SandGridGpu.cpp Run() 의 AddPass 순서 (Ts0/Ts1 람다는 GPU 이벤트 없음). 조건이 바뀌면 이 목록도 바꿔야 한다.
 사용: python tools_passmap.py <gpu.csv> [--c3] [--fuse]   (--c3: SedCell 순위 정렬 뒤 안쪽 서브스텝 24 패스 · --fuse: FaceXY 한 패스)
 """
-import bisect, collections, csv, sys
+import bisect, collections, csv, statistics, sys
 OUT_PRE = ['O.TimeCopy', 'O.TimeCopy']
 OUT_SUB = ['O.Break', 'O.ToU', 'O.Disp1', 'O.Level1', 'O.ClearAMax', 'O.Inc1', 'O.FaceX1', 'O.FaceY1', 'O.Dt', 'O.Drain1', 'O.Update1',
            'O.SolveX_a', 'O.SolveY_a', 'O.Disp2', 'O.Level2', 'O.Inc2', 'O.FaceX2', 'O.FaceY2', 'O.Drain2', 'O.Update2', 'O.CopyU',
@@ -33,7 +33,7 @@ C3 = '--c3' in sys.argv
 rows = sorted(csv.DictReader(open(sys.argv[1], encoding='utf-8')), key=lambda r: (float(r['StartTime']), int(r['Depth'])))
 rge = [r for r in rows if r['Depth'] == '1' and r['TimerName'] == 'RenderGraphExecute']
 d2 = [r for r in rows if r['Depth'] == '2']; st = [float(r['StartTime']) for r in d2]
-S = collections.defaultdict(float); N = collections.Counter(); sub = {True: [], False: []}; tot = {True: 0.0, False: 0.0}; skipped = 0
+S = collections.defaultdict(float); N = collections.Counter(); L = collections.defaultdict(list); sub = {True: [], False: []}; tot = {True: 0.0, False: 0.0}; skipped = 0
 for g in rge:
     gs, ge = float(g['StartTime']), float(g['EndTime'])
     ch = [r for r in d2[bisect.bisect_left(st, gs):bisect.bisect_left(st, ge)] if r['TimerName'] == 'RDGEvent']
@@ -44,7 +44,7 @@ for g in rge:
         skipped += 1; continue
     sub[outer].append(k); tot[outer] += ge - gs
     for nm, r in zip(names, ch):
-        S[nm] += float(r['Duration']); N[nm] += 1
+        S[nm] += float(r['Duration']); N[nm] += 1; L[nm.rstrip('12').replace('_a', '').replace('_b', '')].append(float(r['Duration']))
 nf = len(sub[False])
 print(f'그래프 {sum(len(v) for v in sub.values())} 개 (안 맞아 건너뜀 {skipped}) · 프레임 {nf}')
 for o in (True, False):
@@ -53,7 +53,7 @@ agg = collections.defaultdict(float)
 for k, v in S.items():
     base = k.rstrip('12').replace('_a', '').replace('_b', '')
     agg[base] += v
-print('--- 패스 (단계 합침) ms/프레임 · 호출당 µs')
+print('--- 패스 (단계 합침) ms/프레임 · 호출당 µs (평균 · 중앙값 — 다른 GPU 작업이 끼면 둘이 벌어진다)')
 for k, v in sorted(agg.items(), key=lambda x: -x[1]):
     n = sum(N[x] for x in S if x.rstrip('12').replace('_a', '').replace('_b', '') == k)
-    print(f'{1000*v/nf:7.3f}  {1e6*v/n:7.1f} µs  {k}')
+    print(f'{1000*v/nf:7.3f}  {1e6*v/n:7.1f} µs  {1e6*statistics.median(L[k]):7.1f}  {k}')
