@@ -1,0 +1,51 @@
+"""perf-01 p4: Insights GPU CSV (r.RDG.Events=3, 이름이 'RDGEvent' 로만 나옴) 의 격자 패스를 코드 순서로 대응해 집계.
+게임 화면 기본 조건 (-sandwaves -nest -morph -sus, 바깥 분산 · BreakMode 3 · 형태변화/지하수 없음, 안쪽 NSWE · morph · sus · borekb · 지하수).
+SandGridGpu.cpp Run() 의 AddPass 순서 (Ts0/Ts1 람다는 GPU 이벤트 없음). 조건이 바뀌면 이 목록도 바꿔야 한다.
+사용: python tools_passmap.py <gpu.csv>
+"""
+import bisect, collections, csv, sys
+OUT_PRE = ['O.TimeCopy', 'O.TimeCopy']
+OUT_SUB = ['O.Break', 'O.ToU', 'O.Disp1', 'O.Level1', 'O.ClearAMax', 'O.Inc1', 'O.FaceX1', 'O.FaceY1', 'O.Dt', 'O.Drain1', 'O.Update1',
+           'O.SolveX_a', 'O.SolveY_a', 'O.Disp2', 'O.Level2', 'O.Inc2', 'O.FaceX2', 'O.FaceY2', 'O.Drain2', 'O.Update2', 'O.CopyU',
+           'O.SolveX_b', 'O.SolveY_b', 'O.Fix', 'O.EddyX', 'O.EddyY']
+OUT_POST = ['O.Export', 'O.RbCopy']
+IN_PRE = ['I.TimeCopy', 'I.TimeCopy', 'I.NestCopy', 'I.Nest']
+IN_SUB = ['I.Level1', 'I.ClearAMax', 'I.FaceX1', 'I.FaceY1', 'I.Dt', 'I.Drain1', 'I.Update1',
+          'I.Level2', 'I.FaceX2', 'I.FaceY2', 'I.Drain2', 'I.Update2', 'I.CopyU',
+          'I.BoreTke', 'I.SedQ', 'I.Sus', 'I.SedBed', 'I.SedApply', 'I.SedCell', 'I.GwFlux', 'I.GwApply']
+IN_POST = ['I.Export', 'I.RbCopy']
+
+def mapseq(n):
+    for pre, sub, post in ((OUT_PRE, OUT_SUB, OUT_POST), (IN_PRE, IN_SUB, IN_POST)):
+        k, r = divmod(n - len(pre) - len(post), len(sub))
+        if r == 0 and k > 0:
+            return pre + sub * k + post, k, pre is OUT_PRE
+    return None, 0, None
+
+rows = sorted(csv.DictReader(open(sys.argv[1], encoding='utf-8')), key=lambda r: (float(r['StartTime']), int(r['Depth'])))
+rge = [r for r in rows if r['Depth'] == '1' and r['TimerName'] == 'RenderGraphExecute']
+d2 = [r for r in rows if r['Depth'] == '2']; st = [float(r['StartTime']) for r in d2]
+S = collections.defaultdict(float); N = collections.Counter(); sub = {True: [], False: []}; tot = {True: 0.0, False: 0.0}; skipped = 0
+for g in rge:
+    gs, ge = float(g['StartTime']), float(g['EndTime'])
+    ch = [r for r in d2[bisect.bisect_left(st, gs):bisect.bisect_left(st, ge)] if r['TimerName'] == 'RDGEvent']
+    if len(ch) < 10:
+        continue
+    names, k, outer = mapseq(len(ch))
+    if names is None:
+        skipped += 1; continue
+    sub[outer].append(k); tot[outer] += ge - gs
+    for nm, r in zip(names, ch):
+        S[nm] += float(r['Duration']); N[nm] += 1
+nf = len(sub[False])
+print(f'그래프 {sum(len(v) for v in sub.values())} 개 (안 맞아 건너뜀 {skipped}) · 프레임 {nf}')
+for o in (True, False):
+    print(f"{'바깥' if o else '안쪽'}: 서브스텝 평균 {sum(sub[o])/max(1,len(sub[o])):.2f} · 그래프 {1000*tot[o]/nf:.2f} ms/프레임")
+agg = collections.defaultdict(float)
+for k, v in S.items():
+    base = k.rstrip('12').replace('_a', '').replace('_b', '')
+    agg[base] += v
+print('--- 패스 (단계 합침) ms/프레임 · 호출당 µs')
+for k, v in sorted(agg.items(), key=lambda x: -x[1]):
+    n = sum(N[x] for x in S if x.rstrip('12').replace('_a', '').replace('_b', '') == k)
+    print(f'{1000*v/nf:7.3f}  {1e6*v/n:7.1f} µs  {k}')
