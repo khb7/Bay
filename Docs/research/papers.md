@@ -4885,3 +4885,20 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   - 블록 하나가 자기 칸 + 가장자리(apron)를 공유 메모리에 한 번 올려 이웃 읽기를 나눠 쓴다 — 큰 블록이면 스레드당 읽기가 한 개 남짓 (없으면 여덟 개). 블록 크기는 공유 메모리 크기에 묶이고, 최적값은 정하기 어렵다고 함.
   - **마른 블록 건너뛰기 (sparse simulation)**: 블록마다 물이 있는지 기록해 젖은 블록 + 그 이웃만 커널을 띄운다 — 계산과 대역폭을 둘 다 아낀다 (그림 2 댐 붕괴).
 - 우리 적용 (perf-01 c5): Face 패스에서 칸 재구성을 타일로 한 번만 — **효과 없음** (결과 → perf-01 "c5 · c6"). 2012 GPU 는 L1 캐시가 작아 타일이 컸지만, 4060 Ti 는 L1/L2 가 이웃 재읽기를 이미 흡수하는 것으로 보임. 남는 후보는 대역폭 자체를 줄이는 쪽 (마른 블록 건너뛰기 · 패스 사이 버퍼 줄이기).
+
+### D-P2. GPU 삼중대각 풀이 — 워프 셔플 · Thomas-PCR 혼합 (2026-12-02, perf-01 ng1 뒤)
+측정 근거: ng1 (Nsight) 에서 Solve · Eddy 의 1 · 2 위 정지가 `mio_throttle` (groupshared 명령 대기열) · `barrier`, DRAM 2–12 %. 줄 길이 — 바깥 x 835 (그룹 1024) · y 340 (512, 주기 → Sherman–Morrison 로 RHS 2 개), 안쪽 x 672 · y 256.
+- **László, Giles & Appleyard (2016)**, "Manycore Algorithms for Batch Scalar and Block Tridiagonal Solvers", ACM TOMS 42(4) 31, doi 10.1145/2830568 ✓ (원문 PDF, §2.3 · §6.3 · §7)
+  - **Thomas-PCR 혼합**: 줄을 스레드마다 길이 M 조각으로 나눔. ① 스레드마다 자기 조각 안을 수정 Thomas 로 "양 끝 2 값으로 표현" (레지스터) ② 남은 2×32 = 64 미지수를 워프 안 PCR (`__shfl`) ③ 경계값으로 조각 안 뒤대입. 입력 한 번 읽고 출력 한 번 씀, 중간값은 전부 레지스터.
+  - 예: N 256 → M 8, 스레드마다 a·b·c·d·x 8 개씩. **레지스터가 한계**: Kepler 에서 단정도 N 320 (배정도 384) 넘으면 spill → 50 % 넘게 느려지고 이점 사라짐. 그 위는 단순 Thomas 가 이김.
+  - X (연속) 방향은 읽은 뒤 조각 단위로 전치 필요 — 공유 메모리 전치보다 **레지스터 셔플 전치가 단정도에서 2 배** 빠름.
+  - Y 이상 (띄엄 방향, Alg. 11): 워프가 이웃 줄 G 개를 같이 맡아 옆 스레드 = 옆 줄로 읽기 (coalesced), 줄별 축소계를 공유 메모리로 모아 워프 PCR. 같은 조건에서 혼합이 단순 GPU 풀이보다 1.5 배 (배정도 1.8 배).
+- **Giles, László, Reguly, Appleyard & Demouth (2014)**, "GPU Implementation of Finite Difference Solvers", WHPCF 2014, doi 10.1109/WHPCF.2014.10 (초록 · 슬라이드) — 같은 혼합을 금융 PDE 에, 명시적 풀이는 셔플로 이웃 교환.
+- **Kim, Wu, Chang & Hwu (2011)**, "A Scalable Tridiagonal Solver for GPUs", ICPP 2011 (초록) — tiled PCR 로 큰 계를 독립 부분계로 쪼갠 뒤 스레드마다 Thomas (p-Thomas). 전환점은 계 크기 · 하드웨어에 따라. PCR 만 쓰면 계 전체가 공유 메모리에 들어가야 하는 한계를 지적.
+- **Zhang, Cohen & Owens (2010)** (위 항목, PPoPP) — 시간은 일량보다 단계 수, CR 은 bank conflict.
+- UE 5.8: `CFLAG_WaveOperations` (DXC · SM6, 예 `Nanite/Voxel.cpp`) + `RHISupportsWaveOperations(Platform)` 로 컴파일, 런타임 `GRHISupportsWaveOperations`. NVIDIA 워프 32.
+- **우리 적용 검토** (미착수):
+  - 워프 하나 = 줄 하나는 M = 835/32 ≈ 27 (Sherman–Morrison 이면 RHS 2 개) → 논문 기준 spill 영역. → **줄 하나에 워프 여러 개** (예 x 835: 128 스레드 × M 7, y 340: 64 스레드 × M 6): ①② 조각 축소는 레지스터, 축소계 2T (256 · 128) 만 groupshared PCR (8 · 7 단계) — 지금 (1024 원소 × 10 단계, 배열 5 개) 보다 groupshared 일량 ~1/5, 그룹 크기 1024 → 128 로 상주도 좋아짐. 축소계의 첫 5 단계는 셔플로 바꿀 여지.
+  - 주기 y: 축소계가 주기 꼴이 됨 — 우선 지금처럼 Sherman–Morrison (RHS 2 개) 유지.
+  - 안정성: Thomas · PCR 모두 피벗 없음 → 대각 우세 가정 (지금 PCR 과 같음). 결과는 커널 안 1e-5 비교 (c5 방식) + 900 s 물리 확인.
+  - 이 문서 4633 줄 후보 ① (지형 고정 동안 계수 미리 분해) 은 별개로 겹쳐 쓸 수 있음.
