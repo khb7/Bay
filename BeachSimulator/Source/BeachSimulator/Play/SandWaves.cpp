@@ -1311,6 +1311,7 @@ int32 RunWaveMeasure(const FString& Params)
 	// 물가 판정 수심 (기본 2cm) — 침투가 없어 되돌림 뒤 얇은 막이 남는다 (m3-log #7). Stockdon 은 비디오로 본 물가
 	float RunH = 0.02f; FParse::Value(*Params, TEXT("runh="), RunH);
 	float T = 0.f, NextRec = 0.f, FricX = Sc.G.FricX;
+	double SubSumI = 0.0;
 	FSwashZone Zone;
 	const double T0 = FPlatformTime::Seconds();
 	if (FParse::Param(*Params, TEXT("puretime")))
@@ -1333,7 +1334,7 @@ int32 RunWaveMeasure(const FString& Params)
 	while (T < Secs)
 	{
 		if (Sc.bNest) { Outer.Advance(1.f / 60.f, 64); }
-		Grid.Advance(1.f / 60.f, 64);
+		Grid.Advance(1.f / 60.f, 64); SubSumI += Grid.GetLastSubsteps();   // 서브스텝 합 (readback 1–3 프레임 늦음 — 평균엔 충분, perf-01)
 		Grid.Download(W, HU, HV, &T);   // 동기 — 측정용
 		if (T + 1e-4f < NextRec) { continue; }
 		NextRec += 0.1f;
@@ -1517,6 +1518,27 @@ int32 RunWaveMeasure(const FString& Params)
 			Bf += FString::Printf(TEXT("%.3f,%.5f,%.5f,%.6f,%.6f,%.6f\n"), i * Sc.Dx, M0 / NY, M1 / NY, (M1 - M0) / NY, Mn, Mx);
 		}
 		FFileHelper::SaveStringToFile(Bf, *Path.Replace(TEXT(".csv"), TEXT("_bed.csv")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		if (Sc.G.bSedDiag)
+		{
+			// perf-01: SedCellCS 칸별 횟수 — x 열마다 (처음 바닥, Δb ≠ 0 호출 합, BSort 재정렬 합) · 로그 요약
+			TArray<FUintVector2> Sc2; Grid.DownloadSortCnt(Sc2);
+			double CallAll = 0, SortAll = 0; int32 CellsSorted = 0;
+			FString Sf = TEXT("x,b0,calls,sorts\n");
+			for (int32 i = 0; i < NX; ++i)
+			{
+				double Ca = 0, So = 0, B0m = 0;
+				for (int32 j = 0; j < NY; ++j)
+				{
+					const FUintVector2 V = Sc2[j * NX + i]; Ca += V.X; So += V.Y; if (V.Y > 0) { ++CellsSorted; }
+					const int32 c = j * (NX + 1) + i; B0m += 0.25 * (Bed0[c] + Bed0[c + 1] + Bed0[c + NX + 1] + Bed0[c + NX + 2]);
+				}
+				CallAll += Ca; SortAll += So;
+				Sf += FString::Printf(TEXT("%.3f,%.5f,%.0f,%.0f\n"), (i + 0.5f) * Sc.Dx, B0m / NY, Ca, So);
+			}
+			FFileHelper::SaveStringToFile(Sf, *Path.Replace(TEXT(".csv"), TEXT("_sortcnt.csv")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+			const double Sub = FMath::Max(SubSumI, 1.0);
+			UE_LOG(LogSandWaves, Display, TEXT("perf-01 SedCell: 서브스텝 합 %.0f · 서브스텝당 Δb≠0 칸 %.0f · 재정렬 칸 %.0f (칸 %d 중) · 한 번이라도 재정렬한 칸 %d"), Sub, CallAll / Sub, SortAll / Sub, NX * NY, CellsSorted);
+		}
 		if (Sc.G.bSedDiag)
 		{
 			// 수송 분해 (m3-log #46): y 평균 시간 적분 — x+ = 바다쪽. 소류 · 부유 m² (= ∫q dt), k_b 시간 평균 (흐름 방향별), 젖은 시간 s

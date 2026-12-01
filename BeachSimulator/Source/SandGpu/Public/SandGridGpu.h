@@ -125,6 +125,7 @@ public:
 	/** 진단: 환원 누적 (꼭짓점 uint, 1/65536 입자) — 처음부터 되돌린 양 */
 	void DownloadReturnTot(TArray<uint32>& Out) const;
 	void DownloadLoad(TArray<FVector2f>& Out) const;   // 동기 (시험용)
+	void DownloadSortCnt(TArray<FUintVector2>& Out) const;   // 동기. 칸별 (SedCellCS 에서 Δb ≠ 0 이었던 횟수, BSort 재정렬 횟수) — -seddiag 일 때만 셈 (perf-01)
 	/** M4 T2: 꼭짓점 b_struct 버퍼 (m) — 입자 지면은 Bed − Struct */
 	TRefCountPtr<FRDGPooledBuffer> GetStructBuffer() const;
 	/** M4 T2 장애물 마스크: 매 Advance 맨 앞에 입자 위치 (지난 프레임) → b_struct. Sim 은 SetStructSource(nullptr) 전까지 살아 있어야 한다.

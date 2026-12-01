@@ -1132,6 +1132,7 @@ RWStructuredBuffer<float>  BCornerRW;
 StructuredBuffer<float>    B0RO;     // 처음 바닥 (고정)
 RWStructuredBuffer<float>  BDelRW;   // 누적 Δb — b ~ 0.5 m 에 서브스텝 Δb (~1e-7) 를 바로 더하면 반 ulp 아래가 사라져 질량이 샌다 (m3-log #36)
 RWStructuredBuffer<float>  BSortRW;
+RWStructuredBuffer<uint2>  SortCntRW;   // perf-01: (Δb ≠ 0 호출, 재정렬) 칸별 횟수 — bSedDiag 일 때만
 RWStructuredBuffer<float>  SedAccRW;  // 칸마다 지난 정렬 뒤 쌓인 |Δb| — 0.1 mm 넘을 때만 BSort 다시 (부유사는 거의 모든 칸이 매 서브스텝 조금씩 바뀐다, m3-log #38)
 uint  bSus;              // T4b 부유사
 float SusAss;            // A_ss (식 101, CPU 계산)
@@ -1480,6 +1481,7 @@ void SedCellCS(uint3 Tid : SV_DispatchThreadID)
 	const float d00 = DBRO[j * (NX + 1) + i], d10 = DBRO[j * (NX + 1) + i + 1], d01 = DBRO[(j + 1) * (NX + 1) + i], d11 = DBRO[(j + 1) * (NX + 1) + i + 1];
 	if (d00 == 0.f && d10 == 0.f && d01 == 0.f && d11 == 0.f) { return; }
 	const uint k = Idx(i, j);
+	if (bSedDiag != 0u) { SortCntRW[k].x += 1u; }
 	float4 U = UOutRW[k];
 	U.x += 0.25f * (d00 + d10 + d01 + d11);
 	UOutRW[k] = U;
@@ -1487,6 +1489,7 @@ void SedCellCS(uint3 Tid : SV_DispatchThreadID)
 	const float Ac = SedAccRW[k] + 0.25f * (abs(d00) + abs(d10) + abs(d01) + abs(d11));
 	if (Ac < 1e-4f) { SedAccRW[k] = Ac; return; }
 	SedAccRW[k] = 0.f;
+	if (bSedDiag != 0u) { SortCntRW[k].y += 1u; }
 	const float b00 = BCornerRW[j * (NX + 1) + i], b10 = BCornerRW[j * (NX + 1) + i + 1], b01 = BCornerRW[(j + 1) * (NX + 1) + i], b11 = BCornerRW[(j + 1) * (NX + 1) + i + 1];
 	const uint k0 = k * 64u;
 	for (uint n = 0; n < 64u; ++n)

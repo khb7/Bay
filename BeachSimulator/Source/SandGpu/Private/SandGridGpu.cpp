@@ -91,6 +91,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER(float, SedAccTau)
 	SHADER_PARAMETER(float, SedAccHMin)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float>, SedAccRW)
+	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FUintVector2>, SortCntRW)   // perf-01: SedCellCS 칸별 (Δb ≠ 0 호출 수, BSort 재정렬 수) — bSedDiag 일 때만 셈
 	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ExportRW)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float>, WetRW)
 	SHADER_PARAMETER(float, ExportDryRate)
@@ -244,7 +245,7 @@ GRID_SHADER(FSandGridLoadCS, "LoadCS")
 
 struct FSandGridGpu::FState
 {
-	TRefCountPtr<FRDGPooledBuffer> SusC, SusC2, SusE, SedAcc, Wet;
+	TRefCountPtr<FRDGPooledBuffer> SusC, SusC2, SusE, SedAcc, Wet, SortCnt;
 	TRefCountPtr<FRDGPooledBuffer> SCorner, Occ, StructPos, Load, ReturnAcc, ReturnTot;   // M4 T2 — b_struct · 점유 비트 · 시험용 고정 위치
 	FTextureRenderTargetResource* ExportRt = nullptr; float ExportDry = 0.f;   // T5
 	TUniquePtr<FRHIGPUBufferReadback> RbW; bool bRbWBusy = false;              // 비동기 수면 (렌더 스레드)
@@ -487,6 +488,7 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 		S->SedB0 = MakeBuffer(GraphBuilder, sizeof(float), BC.Num(), TEXT("SandGrid.SedB0"), BC.GetData());
 		{ TArray<float> Z; Z.Init(0.f, BC.Num()); S->SedDel = MakeBuffer(GraphBuilder, sizeof(float), BC.Num(), TEXT("SandGrid.SedDel"), Z.GetData()); S->SCorner = MakeBuffer(GraphBuilder, sizeof(float), BC.Num(), TEXT("SandGrid.SCorner"), Z.GetData()); }
 		{ TArray<FVector2f> Z; Z.Init(FVector2f::ZeroVector, N); S->Load = MakeBuffer(GraphBuilder, sizeof(FVector2f), N, TEXT("SandGrid.Load"), Z.GetData()); }
+		{ TArray<FUintVector2> Z; Z.Init(FUintVector2(0, 0), N); S->SortCnt = MakeBuffer(GraphBuilder, sizeof(FUintVector2), N, TEXT("SandGrid.SortCnt"), Z.GetData()); }
 		{ TArray<uint32> Z; Z.Init(0u, BC.Num()); S->ReturnAcc = MakeBuffer(GraphBuilder, sizeof(uint32), Z.Num(), TEXT("SandGrid.ReturnAcc"), Z.GetData()); S->ReturnTot = MakeBuffer(GraphBuilder, sizeof(uint32), Z.Num(), TEXT("SandGrid.ReturnTot"), Z.GetData()); }
 		{ TArray<uint32> Z; Z.Init(0u, 2 * BC.Num()); S->Occ = MakeBuffer(GraphBuilder, sizeof(uint32), Z.Num(), TEXT("SandGrid.Occ"), Z.GetData()); }
 		S->U0 = MakeBuffer(GraphBuilder, sizeof(FVector4f), N, TEXT("SandGrid.U0"), U.GetData());
@@ -559,6 +561,25 @@ void FSandGridGpu::DownloadReturnTot(TArray<uint32>& Out) const
 		}
 		RHICmdList.SubmitAndBlockUntilGPUIdle();
 		if (const void* Src = Rb.Lock(N * sizeof(uint32))) { FMemory::Memcpy(Out.GetData(), Src, N * sizeof(uint32)); }
+		Rb.Unlock();
+	});
+	FlushRenderingCommands();
+}
+void FSandGridGpu::DownloadSortCnt(TArray<FUintVector2>& Out) const
+{
+	const int32 N = Params.NX * Params.NY;
+	Out.SetNum(N);
+	FState* S = State;
+	ENQUEUE_RENDER_COMMAND(SandGridDownloadSortCnt)([S, N, &Out](FRHICommandListImmediate& RHICmdList)
+	{
+		FRHIGPUBufferReadback Rb(TEXT("SandGrid.DlSortCnt"));
+		{
+			FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("SandGridDownloadSortCnt"));
+			AddEnqueueCopyPass(GraphBuilder, &Rb, GraphBuilder.RegisterExternalBuffer(S->SortCnt), N * sizeof(FUintVector2));
+			GraphBuilder.Execute();
+		}
+		RHICmdList.SubmitAndBlockUntilGPUIdle();
+		if (const void* Src = Rb.Lock(N * sizeof(FUintVector2))) { FMemory::Memcpy(Out.GetData(), Src, N * sizeof(FUintVector2)); }
 		Rb.Unlock();
 	});
 	FlushRenderingCommands();
@@ -783,7 +804,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 				AddGridPass<FSandGridStampBedCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStampBed"), ShaderMap, X, GK);
 				FSandGridParams Z = B; Z.BCorner = nullptr; Z.DBRO = GraphBuilder.CreateSRV(Db); Z.BCornerRW = GraphBuilder.CreateUAV(BC); Z.B0RO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SedB0)); Z.BDelRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDel));
 				AddGridPass<FSandGridSedApplyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStampApply"), ShaderMap, Z, GK);
-				FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc));
+				FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc)); C.SortCntRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SortCnt));
 				AddGridPass<FSandGridSedCellCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStampCell"), ShaderMap, C, GC);
 				FSandGridParams W = B; W.NumStamps = Stamps.Num() / 2; W.StampsRO = GraphBuilder.CreateSRV(Sb); W.UOutRW = GraphBuilder.CreateUAV(U0);
 				AddGridPass<FSandGridStampWaterCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStampWater"), ShaderMap, W, GC);
@@ -812,7 +833,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 				}
 				FSandGridParams Z = B; Z.BCorner = nullptr; Z.DBRO = GraphBuilder.CreateSRV(Db); Z.BCornerRW = GraphBuilder.CreateUAV(BC); Z.B0RO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SedB0)); Z.BDelRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDel));
 				AddGridPass<FSandGridSedApplyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStructApply"), ShaderMap, Z, GK);
-				FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc));
+				FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc)); C.SortCntRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SortCnt));
 				AddGridPass<FSandGridSedCellCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStructCell"), ShaderMap, C, GC);
 			}
 			for (int32 n = 0; n < NumSub; ++n)
@@ -950,7 +971,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					AddGridPass<FSandGridSedBedCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedBed"), ShaderMap, Y, GK);
 					FSandGridParams Z = B; Z.BCorner = nullptr; Z.DBRO = GraphBuilder.CreateSRV(Db); Z.BCornerRW = GraphBuilder.CreateUAV(BC); Z.B0RO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SedB0)); Z.BDelRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDel));
 					AddGridPass<FSandGridSedApplyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedApply"), ShaderMap, Z, GK);
-					FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc));
+					FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc)); C.SortCntRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SortCnt));
 					AddGridPass<FSandGridSedCellCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedCell"), ShaderMap, C, GC);
 				}
 				if (P.bGround)
