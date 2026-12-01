@@ -721,7 +721,7 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 		Z = BCorner[FMath::RoundToInt(XY.Y / Dx) * (NX + 1) + FMath::RoundToInt(XY.X / Dx)];
 		bHit = true;
 	}
-	else
+	else if (ShotPath.IsEmpty())   // 자동 측정 (스크린샷 실행) 은 마우스를 안 봄 — 커서 원 (CompositeDebugPrimitives ~0.2 ms) · 클릭이 측정을 흔들었다 (perf-01 p9)
 	{
 		FVector O, Dir;
 		if (PC->DeprojectMousePositionToWorld(O, Dir)) { bHit = PickBed(O, Dir, XY, Z); }
