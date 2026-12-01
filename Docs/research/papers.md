@@ -4879,3 +4879,9 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   1. y 재구성만 θ_y (`-thetay=`) — 1.3 / 1.5 / 2.0. 물가 보호: 세 칸 중 반쯤 젖은 칸이 있거나 h < 1 cm 면 θ_y = 1 (Celeris-WebGPU · Ayog · Bollermann 식). x 는 1.3 그대로 (쇄파 bore · 소산 보정이 이 값에 맞춰져 있음).
   2. 판정: 51.2 m 풍파 dy 0.5 의 와도가 vB0.05 cg10 대비 −10 % 안 · 처오름 / setup / 쇄파 통계 · V(x) 변화 < 5 % · 진동 · NaN 없음.
   3. θ_y 2 로도 −10 % 에 못 미치면 (극값 clipping · flux 확산이 주원인) → flux 쪽: y 면의 접선 운동량 확산을 줄이는 Kurganov–Lin / LDCU 형 수정 또는 Thornber 형 저 Froude 보정을 다음 문헌 조사 후 시험. 그래도 안 되면 dy 0.25 (aspect 5).
+
+### D-P1. GPU 스텐실 — 공유 메모리 타일 · 마른 블록 건너뛰기 (2026-12-01, perf-01 c5)
+- **Brodtkorb & Sætra (2012)**, "Explicit Shallow Water Simulations on GPUs: Guidelines and Best Practices", CMWR 2012 (Urbana-Champaign) ✓ (원문 PDF)
+  - 블록 하나가 자기 칸 + 가장자리(apron)를 공유 메모리에 한 번 올려 이웃 읽기를 나눠 쓴다 — 큰 블록이면 스레드당 읽기가 한 개 남짓 (없으면 여덟 개). 블록 크기는 공유 메모리 크기에 묶이고, 최적값은 정하기 어렵다고 함.
+  - **마른 블록 건너뛰기 (sparse simulation)**: 블록마다 물이 있는지 기록해 젖은 블록 + 그 이웃만 커널을 띄운다 — 계산과 대역폭을 둘 다 아낀다 (그림 2 댐 붕괴).
+- 우리 적용 (perf-01 c5): Face 패스에서 칸 재구성을 타일로 한 번만 — **효과 없음** (결과 → perf-01 "c5 · c6"). 2012 GPU 는 L1 캐시가 작아 타일이 컸지만, 4060 Ti 는 L1/L2 가 이웃 재읽기를 이미 흡수하는 것으로 보임. 남는 후보는 대역폭 자체를 줄이는 쪽 (마른 블록 건너뛰기 · 패스 사이 버퍼 줄이기).

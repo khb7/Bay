@@ -1,7 +1,7 @@
 """perf-01 p4: Insights GPU CSV (r.RDG.Events=3, 이름이 'RDGEvent' 로만 나옴) 의 격자 패스를 코드 순서로 대응해 집계.
 게임 화면 기본 조건 (-sandwaves -nest -morph -sus, 바깥 분산 · BreakMode 3 · 형태변화/지하수 없음, 안쪽 NSWE · morph · sus · borekb · 지하수).
 SandGridGpu.cpp Run() 의 AddPass 순서 (Ts0/Ts1 람다는 GPU 이벤트 없음). 조건이 바뀌면 이 목록도 바꿔야 한다.
-사용: python tools_passmap.py <gpu.csv> [--c3]   (--c3: SedCell 순위 정렬 뒤 안쪽 서브스텝 24 패스)
+사용: python tools_passmap.py <gpu.csv> [--c3] [--fuse]   (--c3: SedCell 순위 정렬 뒤 안쪽 서브스텝 24 패스 · --fuse: FaceXY 한 패스)
 """
 import bisect, collections, csv, sys
 OUT_PRE = ['O.TimeCopy', 'O.TimeCopy']
@@ -16,6 +16,11 @@ IN_SUB = ['I.Level1', 'I.ClearAMax', 'I.FaceX1', 'I.FaceY1', 'I.Dt', 'I.Drain1',
 IN_POST = ['I.Export', 'I.RbCopy']
 # perf-01 c3 뒤: SedCell 앞 개수 지우기 · 뒤 간접 인자 · SortRank
 IN_SUB_C3 = IN_SUB[:IN_SUB.index('I.SedCell')] + ['I.SortNumClear', 'I.SedCell', 'I.SortArgs', 'I.SortRank'] + IN_SUB[IN_SUB.index('I.SedCell') + 1:]
+# perf-01 c4/c5 뒤 (r.SandGrid.FaceFuse 1·2): FaceX + FaceY 가 한 패스 FaceXY — 바깥 25 · 안쪽 (c3) 23
+def fuse(sub):
+    return [n.replace('FaceX', 'FaceXY') for n in sub if 'FaceY' not in n]
+if '--fuse' in sys.argv:
+    OUT_SUB = fuse(OUT_SUB); IN_SUB = fuse(IN_SUB); IN_SUB_C3 = fuse(IN_SUB_C3)
 
 def mapseq(n):
     for pre, sub, post in ((OUT_PRE, OUT_SUB, OUT_POST), (IN_PRE, IN_SUB_C3 if C3 else IN_SUB, IN_POST)):
