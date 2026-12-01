@@ -653,7 +653,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 		// 지난 Run 들의 readback 중 준비된 것 (오래된 순) 만 읽는다 — GPU 를 기다리지 않음 (m3-plan p1).
 		// 다만 링이 차면 (GPU 가 NumRb 프레임 뒤처짐) 가장 오래된 것이 끝날 때까지 기다린다 — 프레임 속도 제한. 안 그러면 CPU 가
 		// 수백 프레임 앞서 나가 임시 버퍼가 쌓여 GPU 메모리가 바닥난다 (p8, E_OUTOFMEMORY)
-		if (S->RbCount == FState::NumRb) { RHICmdList.SubmitCommandsHint(); while (!S->Rb[S->RbHead]->IsReady()) { FPlatformProcess::SleepNoStats(0.f); } }
+		if (S->RbCount == FState::NumRb) { TRACE_CPUPROFILER_EVENT_SCOPE(SandGridWaitRb); RHICmdList.SubmitCommandsHint(); while (!S->Rb[S->RbHead]->IsReady()) { FPlatformProcess::SleepNoStats(0.f); } }
 		while (S->RbCount > 0 && S->Rb[S->RbHead]->IsReady())
 		{
 			const int32 h = S->RbHead;
