@@ -95,6 +95,18 @@ SandGridRun 호출 하나당 중앙값 3.1–3.8 ms, 2878 호출 중 1849 개가
    - 트레이스 없는 실행으로 g96 숫자 재현 (17.16 / 16.91)
 3. 부하 실험으로 확정: 바깥 340 → 12.8 m · `r.ScreenPercentage 50`.
 4. 판정 뒤 — GPU 병목이면 Nsight Graphics GPU Trace 로 격자 셰이더 (occupancy · 메모리 대역폭) 와 장면 비용 (그림자 · 포스트프로세스 · 볼륨 구름).
+5. 격자 셰이더 메모리 접근 후보 (코드 읽기로 찾음, 미측정 — 4 에서 패스별 메모리 처리량 · 캐시 적중률로 확인):
+
+| 위치 | 의심 |
+|---|---|
+| y 방향 줄 풀이 (`SolveCS` · `EddyCS`, `LineAxis=1`) | 스레드 t 가 `Idx(Line, t)` → 옆 스레드끼리 NX 칸 간격 (strided) |
+| `LevelCS` 의 `BSort` (`SandGrid.usf:174`) | 칸마다 표본 64 개 연속 → 반복 한 번에 옆 스레드끼리 256 B 간격. 안쪽 표 44 MB |
+| `float4` 상태 (AoS) | `DrainCS` 처럼 `.x` 만 쓰는 패스도 16 B 를 읽음 |
+| `BCell` 반복 계산 | 칸 하나에 `BCorner` 8 번, 여러 패스가 칸마다 다시 |
+| 스텐실 패스 | groupshared 타일 없이 이웃을 매번 L1/L2 에서 |
+| 패스 수 | 서브스텝마다 십여 개 패스가 각자 격자 전체를 읽고 씀 (fusion 후보) |
+
+이미 하고 있는 것: 행 우선 `Idx = j·NX + i` + 8×8 그룹 (2D 패스 coalesced) · PCR 은 groupshared · `IncTab` half 압축 · 입사파 줄마다 한 번 (`IncCS`).
 
 ## 실행 기록 · 파일
 
