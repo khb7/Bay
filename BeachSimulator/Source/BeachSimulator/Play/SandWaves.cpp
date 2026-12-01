@@ -163,7 +163,10 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 {
 	const float Dx = 0.05f;
 	int32 NX = 512; FParse::Value(Cmd, TEXT("wavecells="), NX);
-	const int32 NY = NX / 2;
+	// 안쪽 해안 방향 폭 · 칸 (papers D-M7-54 수렴 시험): `-inwidth=` (m, 기본 NX/2 · 5 cm = 12.8 m) · `-indy=` (m, 기본 5 cm). 커맨드릿 분석용 — 게임 메시는 아직 dx = dy 가정
+	double InW = (NX / 2) * Dx, DyIn = Dx; FParse::Value(Cmd, TEXT("inwidth="), InW); FParse::Value(Cmd, TEXT("indy="), DyIn);
+	const int32 NY = FMath::Max(4, FMath::RoundToInt(InW / DyIn));
+	const float Dy = (float)(InW / NY);
 	// 땅 쪽 추가 폭 (m3-log #16: 처오름 최대 ~1.06 m 가 뒷벽 바닥 0.77 m 를 넘음) — 기본 8 m → 뒷벽 1:15 에서 1.30 m. 바다 쪽 · NY 는 그대로
 	float LandM = 8.f; FParse::Value(Cmd, TEXT("landm="), LandM);
 	const int32 LandCells = FMath::Max(0, FMath::RoundToInt(LandM / Dx));
@@ -179,9 +182,9 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	for (int32 j = 0; j <= NY; ++j)
 	for (int32 i = 0; i <= NX; ++i)
 	{
-		const double x = i * Dx, y = j * Dx;
+		const double x = i * Dx, y = j * Dy;
 		double B = x >= Xs ? -A * FMath::Pow(x - Xs, 2.0 / 3.0) : (Xs - x) * Slope;
-		const double Ky = UE_TWO_PI / (NY * Dx);   // 해안선 방향 주기 경계와 맞는 파수
+		const double Ky = UE_TWO_PI / (NY * Dy);   // 해안선 방향 주기 경계와 맞는 파수
 		B += 0.01 * FMath::Sin(2.0 * Ky * y + 0.4 * x) + 0.006 * FMath::Sin(6.0 * Ky * y - 1.7 * x);   // 1cm 남짓 굴곡
 		BCorner[j * (NX + 1) + i] = (float)B;
 	}
@@ -196,7 +199,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	double D50 = 0.3e-3; { double Mm = 0; if (FParse::Value(Cmd, TEXT("d50="), Mm) && Mm > 0) { D50 = Mm * 1e-3; } }   // -d50= (mm)
 	float Manning = (float)(FMath::Pow(D50, 1.0 / 6.0) / 21.1); FParse::Value(Cmd, TEXT("manning="), Manning);
 	FSandGridGpuInit& G = Out.G;
-	G.NX = NX; G.NY = NY; G.Dx = Dx; G.Dy = Dx; G.Manning = Manning;
+	G.NX = NX; G.NY = NY; G.Dx = Dx; G.Dy = Dy; G.Manning = Manning;
 	G.ManningSwash = 0.025f; FParse::Value(Cmd, TEXT("manswash="), G.ManningSwash);
 	G.FricX = (float)Xs;   // 시작 물가선 — 실행 중 FSwashZone 이 되밀림 한계로 옮긴다
 	if (FParse::Param(Cmd, TEXT("onefric"))) { G.ManningSwash = Manning; G.FricX = 0.f; }   // 구역 없이 한 값
@@ -255,8 +258,8 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	{ double WaveTcIn = 0; if (FParse::Value(Cmd, TEXT("wavetc="), WaveTcIn) && WaveTcIn > 0) { WaveComp = FMath::Max(8, FMath::RoundToInt(0.36 * WaveTcIn)); } }   // F4 (D-M7-53): 반복 주기 T_c → N = 0.36 Hz × T_c
 	// F4: 1 = MakeWaves2 (D-M7-47 · 50), 0 = 이전 32 성분
 	FString SynInfo, SynInfoO;
-	G.Waves = WaveSyn == 1 && !bEq ? MakeWaves2(Hs, SwellFrac, SwellTp, WindTp, Seed, H0, NY * Dx, MeanDeg, SwellSpread, WindSpread, false, WaveComp, &SynInfo)
-		: MakeWaves(Hs, SwellFrac, SwellTp, WindTp, Seed, H0, NY * Dx, MeanDeg, SwellSpread, WindSpread, false, bEq);
+	G.Waves = WaveSyn == 1 && !bEq ? MakeWaves2(Hs, SwellFrac, SwellTp, WindTp, Seed, H0, NY * Dy, MeanDeg, SwellSpread, WindSpread, false, WaveComp, &SynInfo)
+		: MakeWaves(Hs, SwellFrac, SwellTp, WindTp, Seed, H0, NY * Dy, MeanDeg, SwellSpread, WindSpread, false, bEq);
 	if (!SynInfo.IsEmpty()) { UE_LOG(LogSandWaves, Display, TEXT("안쪽 %s"), *SynInfo); }
 	// T3b 장주기파 (B 안, m3-plan): 경계 IG 유의파고 = IgCoef · H₀(먼바다). 이론 식(LH&S 1962)은 쇄파 수심에선 발산 · 깊은 곳 + Green 법칙은
 	// 관측의 수십 분의 1 이라 (m3-log #7) 관측(Stockdon IG swash)에 맞춰 계수 하나를 정한다. 부호 = 파군 밑 수위 하강이 풀려 들어온다
@@ -286,7 +289,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 		// T2 (papers D-M7-28, Deltares 2021 4.4): Dean 단면 끝 (NestDepth) 에서 인공 경사로 -nestext= 수심까지 — 경계 ≈ 3·Hs · n < 0.9. 경사 -nestextslope= (1:10, n > 0.9 · Hm0/d > 0.3 이면 1:50)
 		double ExtDepth = 10.0, ExtSlope = 0.1; FParse::Value(Cmd, TEXT("nestext="), ExtDepth); FParse::Value(Cmd, TEXT("nestextslope="), ExtSlope);
 		const double XDean = Xs + FMath::Pow(NestDepth / A, 1.5);
-		const double Ly = NY * Dx, XEnd = XDean + (ExtDepth > NestDepth ? (ExtDepth - NestDepth) / ExtSlope : 0.0);
+		const double Ly = NY * Dy, XEnd = XDean + (ExtDepth > NestDepth ? (ExtDepth - NestDepth) / ExtSlope : 0.0);
 		// F4 (papers D-M7-47 · 48): 바깥 격자만 해안 방향으로 넓힘 -outly= (m, 기본 = 안쪽 폭) · 칸 -outdy= (m, 기본 = NestDx). 안쪽은 바깥의 y ∈ [0, 안쪽 폭) 를 읽음 (NestWave)
 		double LyO = Ly, DyT = NestDx; FParse::Value(Cmd, TEXT("outly="), LyO); FParse::Value(Cmd, TEXT("outdy="), DyT); LyO = FMath::Max(LyO, Ly);
 		const int32 NXo = FMath::CeilToInt(XEnd / NestDx), NYo = FMath::Max(8, FMath::RoundToInt(LyO / DyT));
@@ -336,7 +339,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 		G.W[j * NX + i] = (float)(Bm + FSandGridCpu::CellVolume(Bc, 0.0));   // 정지 수면 0 (이산 평형)
 	}
 	G.BCorner = BCorner;
-	Out.NX = NX; Out.NY = NY; Out.Dx = Dx; Out.H0 = H0; Out.Hs = Hs; Out.Xs = Xs; Out.Slope = Slope; Out.DeepH0 = DeepH0;
+	Out.NX = NX; Out.NY = NY; Out.Dx = Dx; Out.Dy = Dy; Out.H0 = H0; Out.Hs = Hs; Out.Xs = Xs; Out.Slope = Slope; Out.DeepH0 = DeepH0;
 	Out.Tp = SwellFrac >= 0.5 ? SwellTp : WindTp;
 	// A ① (papers D-M6-1): -nielsen 이면 MPM 전단에 위상 앞섬 φτ 51° (Nielsen 2006) · ω_p = 2π/T_p. -nielsenphi= 로 각 바꿈
 	G.bSedClosed = FParse::Param(Cmd, TEXT("sedclosed"));
@@ -359,7 +362,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	const FString NestInfo = Out.bNest ? FString::Printf(TEXT(" · nesting 바깥 %d×%d (칸 %.0fcm, %.0fm, 경계 수심 %.2fm, Hs %.2fm, 묶인 IG %s)"),
 		Out.GO.NX, Out.GO.NY, Out.GO.Dx * 100, Out.GO.NX * Out.GO.Dx, Out.GO.BoundaryDepth, DeepH0, Out.GO.bBoundIg ? TEXT("켬") : TEXT("끔")) : FString();
 	Out.Info = FString::Printf(TEXT("T3 파도 — 격자 %d×%d (칸 %.0fcm, %.1f×%.1fm) · 해변 1:%.0f · 경계 수심 %.2fm · 경계 Hs %.2fm%s · 먼바다 H0 %.2fm · 너울 %.0f%% Tp %.0fs · 풍파 Tp %.0fs · Manning %.3f · IG 계수 %.2f (이득 %.2f)"),
-		NX, NY, Dx * 100, NX * Dx, NY * Dx, 1.0 / Slope, H0, Hs, Out.bNest ? TEXT(" (포화 가정값 — nesting 이면 안 씀)") : TEXT(""), DeepH0, SwellFrac * 100, SwellTp, WindTp, Manning, IgCoef, G.IgGain) + NestInfo
+		NX, NY, Dx * 100, NX * Dx, NY * Dy, 1.0 / Slope, H0, Hs, Out.bNest ? TEXT(" (포화 가정값 — nesting 이면 안 씀)") : TEXT(""), DeepH0, SwellFrac * 100, SwellTp, WindTp, Manning, IgCoef, G.IgGain) + NestInfo
 		+ (G.bGround ? FString::Printf(TEXT(" · 지하수 K %.1e m/s"), G.GwK) : FString());
 }
 
@@ -1284,7 +1287,7 @@ int32 RunWaveMeasure(const FString& Params)
 	const int32 Jb = NY / 2, Ib = NX - 2;
 	FString Csv = FString::Printf(TEXT("# %s\n# beta %.4f deepH0 %.3f Tp %.2f boundary_h0 %.3f\n"), *Sc.Info, Sc.Slope, Sc.DeepH0, Sc.Tp, Sc.H0);
 	// -nest: 바깥 격자 경계 근처 (NXo − 12) · 안쪽 경계 위치 수면, 성분 표 (분석에서 묶인 IG 이론값)
-	const int32 NXo = Sc.GO.NX, Jo = Sc.bNest ? FMath::Clamp(FMath::FloorToInt((Jb + 0.5f) * Sc.Dx / Sc.GO.Dy), 0, Sc.GO.NY - 1) : 0;
+	const int32 NXo = Sc.GO.NX, Jo = Sc.bNest ? FMath::Clamp(FMath::FloorToInt((Jb + 0.5f) * Sc.Dy / Sc.GO.Dy), 0, Sc.GO.NY - 1) : 0;
 	const int32 Io = Sc.bNest ? FMath::Clamp(FMath::FloorToInt(NX * Sc.Dx / Sc.GO.Dx - 0.5f), 0, NXo - 2) : 0, IoB = FMath::Max(0, NXo - 12);
 	const float FoX = Sc.bNest ? NX * Sc.Dx / Sc.GO.Dx - 0.5f - Io : 0.f;
 	if (Sc.bNest)
@@ -1293,6 +1296,8 @@ int32 RunWaveMeasure(const FString& Params)
 		for (const FVector4f& Wv : Sc.GO.Waves) { Csv += FString::Printf(TEXT("# wave %.6f %.6f %.6f %.6f\n"), Wv.X, Wv.Y, Wv.Z, Wv.W); }
 	}
 	Csv += Sc.bNest ? TEXT("t,R0,R1,R2,R3,eta_b,u_b,A2,Rlo,Rhi,eta_nest,eta_ob\n") : TEXT("t,R0,R1,R2,R3,eta_b,u_b,A2,Rlo,Rhi\n");
+	TArray<double> ProfV, ProfVn, ProfVo, ProfVon; ProfV.Init(0.0, NX); ProfVn.Init(0.0, NX); ProfVo.Init(0.0, NX); ProfVon.Init(0.0, NX);   // 해안 방향 평균 흐름 V(x) · 와도² (D-M7-54 수렴 시험)
+	TArray<float> RyAll; int32 RyN = 0;   // 줄마다 처오름 (시간 × NY) — 줄별 R2% · 해안 방향 변동
 	TArray<double> ProfW, ProfW2, ProfN, ProfG; ProfW.Init(0.0, NX); ProfW2.Init(0.0, NX); ProfN.Init(0.0, NX); ProfG.Init(0.0, NX); double ProfT = 0.0, ProfGn = 0.0;
 	TArray<FVector2f> Gw;
 	TArray<float> NuO; TArray<double> NuFrac, NuMean; double NuN = 0.0; TArray<float> RowNuO;
@@ -1369,6 +1374,22 @@ int32 RunWaveMeasure(const FString& Params)
 			// 평균 수위 단면 (y 평균, 젖은 시간만) — 쇄파대 setup 기울기 (D-M3-11)
 			for (int32 j = 0; j < NY; ++j) for (int32 i = 0; i < NX; ++i) { const int32 k = j * NX + i; if (W[k] - Sc.BCellV[k] > 0.001f) { ProfW[i] += W[k]; ProfW2[i] += (double)W[k] * W[k]; ProfN[i] += 1.0; } }
 			ProfT += NY;
+			{
+				auto Vel = [&](int32 i, int32 j, float& u, float& v) { const int32 k = ((j % NY + NY) % NY) * NX + i; const float h = W[k] - Sc.BCellV[k]; if (h < 0.05f) { return false; } u = HU[k] / h; v = HV[k] / h; return true; };
+				for (int32 j = 0; j < NY; ++j) for (int32 i = 1; i < NX - 1; ++i)
+				{
+					float u0, v0, ue, ve, uw, vw, un, vn, us, vs;
+					if (!Vel(i, j, u0, v0)) { continue; }
+					ProfV[i] += v0; ProfVn[i] += 1.0;
+					if (Vel(i + 1, j, ue, ve) && Vel(i - 1, j, uw, vw) && Vel(i, j + 1, un, vn) && Vel(i, j - 1, us, vs))
+					{
+						const double Om = (ve - vw) / (2.0 * Sc.Dx) - (un - us) / (2.0 * Sc.Dy);
+						ProfVo[i] += Om * Om; ProfVon[i] += 1.0;
+					}
+				}
+				for (int32 j = 0; j < NY; ++j) { RyAll.Add(Runup(j, RunH)); }
+				++RyN;
+			}
 			if (Sc.G.bGround && FMath::FloorToInt(T) != FMath::FloorToInt(T - 0.1f))
 			{
 				// 지하수면 단면 (1 초마다, y 평균) — c6
@@ -1380,7 +1401,7 @@ int32 RunWaveMeasure(const FString& Params)
 		const int32 kb = Jb * NX + Ib;
 		const float Hb = FMath::Max(1e-4f, W[kb] - Sc.BCellV[kb]);
 		double Re = 0, Im = 0;
-		for (const FVector4f& Wv : (Sc.bNest ? Sc.GO.Waves : Sc.G.Waves)) { const double Ph = Wv.Z + Wv.W * (Jb + 0.5) * Sc.Dx - Wv.Y * T; Re += Wv.X * FMath::Cos(Ph); Im += Wv.X * FMath::Sin(Ph); }
+		for (const FVector4f& Wv : (Sc.bNest ? Sc.GO.Waves : Sc.G.Waves)) { const double Ph = Wv.Z + Wv.W * (Jb + 0.5) * Sc.Dy - Wv.Y * T; Re += Wv.X * FMath::Cos(Ph); Im += Wv.X * FMath::Sin(Ph); }
 		Csv += FString::Printf(TEXT("%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.6f"), T, R[0], R[1], R[2], R[3], W[kb], HU[kb] / Hb, Re * Re + Im * Im);
 		Csv += FString::Printf(TEXT(",%.4f,%.4f"), RLo, RHi);
 		if (Sc.bNest)
@@ -1450,6 +1471,19 @@ int32 RunWaveMeasure(const FString& Params)
 	if (RowNuO.Num() > 0) { FFileHelper::SaveArrayToFile(TArrayView<const uint8>((const uint8*)RowNuO.GetData(), RowNuO.Num() * sizeof(float)), *Path.Replace(TEXT(".csv"), TEXT("_nurowo.bin"))); }
 	if (RowTsO.Num() > 0) { FFileHelper::SaveArrayToFile(TArrayView<const uint8>((const uint8*)RowTsO.GetData(), RowTsO.Num() * sizeof(float)), *Path.Replace(TEXT(".csv"), TEXT("_rowo.bin"))); }
 	{
+		{
+			// 해안 방향 지표 (D-M7-54): V(x) · 와도 rms · 줄별 처오름 R2% / 평균
+			FString Vf = TEXT("x,v_mean,vort_rms\n");
+			for (int32 i = 0; i < NX; ++i) { Vf += FString::Printf(TEXT("%.3f,%.5f,%.5f\n"), (i + 0.5f) * Sc.Dx, ProfVn[i] > 0 ? ProfV[i] / ProfVn[i] : 0.0, ProfVon[i] > 0 ? FMath::Sqrt(ProfVo[i] / ProfVon[i]) : 0.0); }
+			FFileHelper::SaveStringToFile(Vf, *Path.Replace(TEXT(".csv"), TEXT("_vort.csv")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+			FString Rf = TEXT("y,R2,Rmean\n");
+			for (int32 j = 0; j < NY && RyN > 0; ++j)
+			{
+				TArray<float> Rs; Rs.SetNum(RyN); double Sm = 0; for (int32 s = 0; s < RyN; ++s) { Rs[s] = RyAll[s * NY + j]; Sm += Rs[s]; }
+				Rs.Sort(); Rf += FString::Printf(TEXT("%.3f,%.4f,%.4f\n"), (j + 0.5f) * Sc.Dy, Rs[FMath::Clamp(FMath::FloorToInt(0.98 * RyN), 0, RyN - 1)], Sm / RyN);
+			}
+			FFileHelper::SaveStringToFile(Rf, *Path.Replace(TEXT(".csv"), TEXT("_ry.csv")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		}
 		FString Pf = TEXT("x,B,eta_mean,wet_frac,gw_mean,eta_std\n");   // eta_std: 젖은 시간 수위 표준편차 — H_rms ≈ 2√2·σ (D-M3-16)
 		for (int32 i = 0; i < NX; ++i) { Pf += FString::Printf(TEXT("%.3f,%.4f,%.4f,%.4f,%.4f,%.4f\n"), (i + 0.5f) * Sc.Dx, Sc.BCellV[Jb * NX + i], ProfN[i] > 0 ? ProfW[i] / ProfN[i] : 0.0, ProfT > 0 ? ProfN[i] / ProfT : 0.0, ProfGn > 0 ? ProfG[i] / ProfGn : 0.0,
 			ProfN[i] > 1 ? FMath::Sqrt(FMath::Max(0.0, ProfW2[i] / ProfN[i] - FMath::Square(ProfW[i] / ProfN[i]))) : 0.0); }

@@ -25,7 +25,7 @@ struct FWaveScene
 	bool bNest = false;
 	TArray<float> BCorner, BCellV;
 	int32 NX = 0, NY = 0;
-	float Dx = 0.05f, H0 = 0.f, Hs = 0.f;
+	float Dx = 0.05f, Dy = 0.05f, H0 = 0.f, Hs = 0.f;   // Dy: 안쪽 해안 방향 칸 (`-indy=`, papers D-M7-54)
 	double Xs = 0.0, Slope = 0.0, DeepH0 = 1.0, Tp = 12.0;
 	FString Info;
 };
