@@ -313,6 +313,35 @@ SandGridRun 호출 하나당 중앙값 3.1–3.8 ms, 2878 호출 중 1849 개가
 - SolveY 가 칸마다 읽는 것: `DstAt` 3×3 (9 회, 쇄파 마스크) + `DepAt` 2 + UV + UOut 읽기 · 쓰기. y 줄에선 이 읽기가 전부 다른 행. 같은 서브스텝의 Solve 2 회 (단계 1 · 2) 가 같은 `Dst` 로 같은 계수를 다시 계산 — 후보 C (계수 재사용) 가 이 읽기를 줄이는 쪽.
 - **교훈**: c5 · c6 · c7 · p14 네 번 연속 "코드 읽기 + 어림" 으로 고른 가설이 빗나감. 패스 안이 무엇에 묶였는지 (메모리 처리량 · L1/L2 적중 · occupancy · 대기 이유) 를 재는 도구 (Nsight Graphics GPU Trace / Nsight Compute) 없이 더 가는 것은 비효율.
 
+## 측정 ng1 — Nsight Graphics GPU Trace, 패스별 하드웨어 지표 (2026-12-02)
+
+조건: 게임 화면 (p13 과 같음, HEAD = c4 FaceXY), 시작 40 s 뒤 3 프레임, Ada "Throughput Metrics" + multi-pass. Nsight Graphics **2025.3** (드라이버 576.28 — 2026.x 는 591.86+ 요구). 성능 카운터 사용자 허용 (NVIDIA 제어판) 필요, `--set-gpu-clocks base` (기본값) 는 `NVPA_STATUS_RESOURCE_UNAVAILABLE` 로 실패 → `unaltered`. 스크립트 `Docs/research/nsight_trace.ps1` · 집계 `Docs/research/tools_ngfx.py`.
+
+시간은 카운터 수집 탓에 Insights 보다 길다 (SolveX 77 vs 60 µs, Disp 82 vs 47 µs) — 순위 · 비율만 본다. %는 하드웨어 최대 대비, 패스 값은 호출들의 사이클 가중 평균.
+
+| 패스 | µs/호출 | ms/프레임 | SM % | L1 % | L2 % | DRAM % | L1 적중 | L2 적중 | 워프 % | 주된 정지 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| O.Disp | 82 | 0.82 | 67 | 42 | 25 | 25 | 83 | 96 | 79 | not_selected 21 · wait 13 · math 10 |
+| O.SolveX | 77 | 0.77 | 41 | 28 | 10 | 12 | 65 | 89 | 63 | **mio_throttle 15 · barrier 9** |
+| O.SolveY | 76 | 0.74 | 46 | 47 | 63 | 3 | 56 | 99 | 82 | **mio_throttle 19 · barrier 19** · long_sb 10 |
+| O.FaceXY | 64 | 0.64 | 63 | 39 | 41 | 39 | 66 | 97 | 81 | not_selected 22 · long_sb 13 · math 12 |
+| I.FaceXY | 39 | 0.62 | 63 | 42 | 35 | 19 | 76 | 99 | 76 | not_selected 22 · math 12 · wait 11 |
+| O.Break | 122 | 0.61 | 17 | 19 | 42 | **67** | 58 | 84 | 80 | **long_scoreboard 51** |
+| O.Update | 58 | 0.58 | 43 | 34 | 47 | 57 | 50 | 89 | 69 | long_scoreboard 31 |
+| I.Update | 24 | 0.39 | 58 | 50 | 34 | 30 | 65 | 98 | 63 | not_selected 13 · long_sb 11 |
+| O.EnqueueCopy(Time) | 342 | 0.34 | 0 | 0 | 0 | 3 | — | — | 0 | (복사 — 대기로 보임) |
+| O.EddyY | 60 | 0.30 | 28 | 40 | 58 | 2 | 55 | 98 | 79 | **mio_throttle 24 · barrier 16** |
+| O.EddyX | 56 | 0.28 | 28 | 34 | 10 | 8 | 76 | 87 | 62 | **mio_throttle 20 · barrier 9** |
+| O.ToU | 56 | 0.26 | 72 | 28 | 24 | 9 | 79 | 99 | 79 | not_selected 25 · wait 16 · math 14 |
+
+해석:
+
+1. **DRAM 에 묶인 패스는 Break · Update 뿐.** 격자 (바깥 4.5 MB 상태) 는 L2 (32 MB) 에 들어가 L2 적중 89–99 %. c5 · c6 뒤의 "Face 는 메모리 트래픽에 묶임" 추정은 **틀렸다** — FaceXY 는 DRAM 39 % · L2 41 % 에 `not_selected` (실행 준비된 워프가 남음 = 명령 발행 한계) 가 가장 크다. Disp · ToU 도 같은 꼴 (SM 67–72 %). 이 패스들은 **명령 수**를 줄여야 줄어든다 — c5 (읽기 줄이기) · c6 (원자 줄이기) 가 듣지 않은 이유.
+2. **줄 풀이 (Solve · Eddy, 합 ~2.1 ms/프레임) 는 groupshared 와 배리어에 묶임.** `mio_throttle` (공유 메모리 명령 대기열 가득) + `barrier` 가 1 · 2 위, DRAM 은 2–12 %. PCR 단계마다 배열 5 개를 groupshared 로 쓰고 읽고 배리어. → 처음 log2(32) = 5 단계를 **워프 셔플** (`WaveReadLaneAt`) 로 하면 그 단계의 groupshared · 배리어가 없어진다. B (PCR + Thomas) 는 단계 수를 줄인다. p14 (SolveY 는 PCR 을 빼도 그대로) 와는 어긋남 — SolveY 는 groupshared 와 띄엄띄엄 읽기 (L1 적중 56 %) 가 둘 다 한계에 가까운 것으로 읽는다.
+3. **Break 122 µs 는 메모리 지연** (long_scoreboard 51, DRAM 67 %, SM 17 %) — 바깥 서브스텝마다 한 번. 무엇을 얼마나 읽는지 볼 것.
+4. `EnqueueCopy(Time)` 342 µs (프레임당 한 번, SM 0) 는 복사 엔진 대기로 보임 — 실제 비용인지 트레이스 부작용인지 미확인.
+5. 워프 띄우기 정지는 레지스터 · CTA 할당 30–47 % — 상주 (occupancy) 가 레지스터에 걸린 패스가 많음 (Warps% 60–80 %).
+
 ## 남은 일
 
 1. ~~계측 스코프~~ (p2 완료) · ~~GPU 단독 재측정~~ (p2) · ~~부하 실험~~ (p3).
