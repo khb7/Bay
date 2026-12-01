@@ -19,6 +19,7 @@ float Dy;
 float Gravity;
 float Theta;
 float ThetaY;       // y 재구성 θ (papers D-M7-56)
+uint TanUp;         // 접선 운동량 contact upwind (m3-log #101)
 float ThetaYHMin;   // 그보다 얕거나 반쯤 젖은 칸이 세 칸 중 있으면 θ = 1 (Celeris-WebGPU · Ayog 2021)
 float Cfl;
 float HDry;
@@ -338,11 +339,17 @@ FRec Reconstruct(uint Axis, int c, uint m)
 	{
 		// y 만 θ_y (papers D-M7-56). 덜 소산적이면 물가 칸 · 이웃에서 θ = 1 — wet-dry 안정 (Ayog 2021 · Celeris-WebGPU)
 		const float hmin = min(min(w0 - 0.5f * (a0 + a1), w2 - 0.5f * (c0 + c1)), w1 - 0.5f * (bm + bp));
-		Th = (ThetaY > Theta && (p0 || p1 || p2 || hmin < ThetaYHMin)) ? 1.f : ThetaY;
+		const bool bShore = p0 || p1 || p2 || hmin < ThetaYHMin;
+		Th = ((ThetaY > Theta || ThetaY < 0.f) && bShore) ? 1.f : ThetaY;
 	}
-	const float sw = MinMod3(Th * (l1 - l0), 0.5f * (l2 - l0), Th * (l2 - l1));   // 기울기는 수면 L 로 (Bollermann Remark 3.1)
-	const float sq = MinMod3(Th * (q1 - q0), 0.5f * (q2 - q0), Th * (q2 - q1));
-	const float sr = MinMod3(Th * (r1 - r0), 0.5f * (r2 - r0), Th * (r2 - r1));
+	float sw, sq, sr;
+	if (Th < 0.f) { sw = 0.5f * (l2 - l0); sq = 0.5f * (q2 - q0); sr = 0.5f * (r2 - r0); }   // 진단: 무제한 중앙 기울기 (m3-log #101)
+	else
+	{
+		sw = MinMod3(Th * (l1 - l0), 0.5f * (l2 - l0), Th * (l2 - l1));   // 기울기는 수면 L 로 (Bollermann Remark 3.1)
+		sq = MinMod3(Th * (q1 - q0), 0.5f * (q2 - q0), Th * (q2 - q1));
+		sr = MinMod3(Th * (r1 - r0), 0.5f * (r2 - r0), Th * (r2 - r1));
+	}
 	FRec R;
 	R.wm = w1 - 0.5f * sw; R.wp = w1 + 0.5f * sw;
 	R.qm = q1 - 0.5f * sq; R.qp = q1 + 0.5f * sq;
@@ -378,6 +385,7 @@ float4 FaceFlux(uint Axis, int c, uint m, float D)   // 경계 c+½
 		F.y = (ap * qL * uL - am * qR * uR) * Inv;
 		F.z = (ap * 0.5f * Gravity * hL * hL - am * 0.5f * Gravity * hR * hR) * Inv + Dif * (qR - qL);
 		F.w = (ap * rL * uL - am * rR * uR) * Inv + Dif * (rR - rL);
+		if (TanUp >= 2u || (TanUp == 1u && Axis != 0u)) { F.w = F.x * (F.x >= 0.f ? vL : vR); }   // HLLC 식 접선 운동량 — 확산 √gh/2 대신 질량 flux 로 upwind (m3-log #101)
 	}
 	return F;
 }

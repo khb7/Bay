@@ -12,7 +12,8 @@ struct FSandGridGpuInit
 	float Dx = 0.05f, Dy = 0.05f;
 	float Gravity = 9.81f, Theta = 1.3f, Cfl = 0.25f, HDry = 1e-4f;
 	float ThetaY = 0.f;             // y 재구성 θ (papers D-M7-56) — 0 이면 Theta. Theta 보다 크면 물가 (반쯤 젖은 칸 · h < ThetaYHMin) 에서 1
-	float ThetaYHMin = 0.01f;
+	float ThetaYHMin = 0.01f;       // ThetaY < 0 이면 y 기울기 무제한 중앙 차분 (진단용, m3-log #101)
+	int32 TanUp = 0;                // 접선 운동량을 질량 flux 부호로 upwind (HLLC 식, m3-log #101): 0 끔 · 1 y 면만 · 2 x · y 면 모두
 	float EpsDesing = 0.f;          // 0 이면 max(Dx, Dy)⁴
 	bool  bWetDry = true;
 	float Manning = 0.f;            // 바닥 마찰 n. 실험 유리 수조 0.01 (m3-log #4), 모래 0.02~0.03

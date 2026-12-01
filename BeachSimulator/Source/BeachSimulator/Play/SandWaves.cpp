@@ -201,7 +201,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	float Manning = (float)(FMath::Pow(D50, 1.0 / 6.0) / 21.1); FParse::Value(Cmd, TEXT("manning="), Manning);
 	FSandGridGpuInit& G = Out.G;
 	G.NX = NX; G.NY = NY; G.Dx = Dx; G.Dy = Dy; G.Manning = Manning;
-	FParse::Value(Cmd, TEXT("thetay="), G.ThetaY); FParse::Value(Cmd, TEXT("thetayh="), G.ThetaYHMin);   // 안쪽 y 재구성 θ (papers D-M7-56)
+	FParse::Value(Cmd, TEXT("thetay="), G.ThetaY); FParse::Value(Cmd, TEXT("thetayh="), G.ThetaYHMin); FParse::Value(Cmd, TEXT("tanup="), G.TanUp);   // 안쪽 y 재구성 θ (papers D-M7-56)
 	G.ManningSwash = 0.025f; FParse::Value(Cmd, TEXT("manswash="), G.ManningSwash);
 	G.FricX = (float)Xs;   // 시작 물가선 — 실행 중 FSwashZone 이 되밀림 한계로 옮긴다
 	if (FParse::Param(Cmd, TEXT("onefric"))) { G.ManningSwash = Manning; G.FricX = 0.f; }   // 구역 없이 한 값
@@ -1299,7 +1299,7 @@ int32 RunWaveMeasure(const FString& Params)
 	}
 	Csv += Sc.bNest ? TEXT("t,R0,R1,R2,R3,eta_b,u_b,A2,Rlo,Rhi,eta_nest,eta_ob\n") : TEXT("t,R0,R1,R2,R3,eta_b,u_b,A2,Rlo,Rhi\n");
 	TArray<double> ProfV, ProfVn, ProfVo, ProfVon; ProfV.Init(0.0, NX); ProfVn.Init(0.0, NX); ProfVo.Init(0.0, NX); ProfVon.Init(0.0, NX);   // 해안 방향 평균 흐름 V(x) · 와도² (D-M7-54 수렴 시험)
-	TArray<double> ProfVoC[2], ProfVoCn[2]; const int32 CgK[2] = { 10, 20 }; for (int32 c = 0; c < 2; ++c) { ProfVoC[c].Init(0.0, NX); ProfVoCn[c].Init(0.0, NX); }   // 굵게 평균한 장의 와도 (m3-log #99 공정 비교)
+	TArray<double> ProfVoC[2], ProfVoCn[2]; const int32 CgK[2] = { FMath::Max(1, FMath::RoundToInt(0.5f / Sc.Dy)), FMath::Max(1, FMath::RoundToInt(1.f / Sc.Dy)) }; for (int32 c = 0; c < 2; ++c) { ProfVoC[c].Init(0.0, NX); ProfVoCn[c].Init(0.0, NX); }   // 굵게 평균한 장의 와도 — 0.5 m · 1 m 줄 묶음 (m3-log #99 공정 비교, #102 에서 미터 기준으로)
 	TArray<float> RyAll; int32 RyN = 0;   // 줄마다 처오름 (시간 × NY) — 줄별 R2% · 해안 방향 변동
 	TArray<double> ProfW, ProfW2, ProfN, ProfG; ProfW.Init(0.0, NX); ProfW2.Init(0.0, NX); ProfN.Init(0.0, NX); ProfG.Init(0.0, NX); double ProfT = 0.0, ProfGn = 0.0;
 	TArray<FVector2f> Gw;
@@ -1494,7 +1494,7 @@ int32 RunWaveMeasure(const FString& Params)
 	{
 		{
 			// 해안 방향 지표 (D-M7-54): V(x) · 와도 rms · 줄별 처오름 R2% / 평균
-			FString Vf = TEXT("x,v_mean,vort_rms,vort_cg10,vort_cg20\n");   // cg K: K 줄 평균한 장의 와도 rms (m3-log #99)
+			FString Vf = TEXT("x,v_mean,vort_rms,vort_c050,vort_c100\n");   // c050 · c100: y 0.5 m · 1 m 로 평균한 장의 와도 rms (m3-log #99 · #102)
 			auto Rms = [](const TArray<double>& S, const TArray<double>& N, int32 i) { return N[i] > 0 ? FMath::Sqrt(S[i] / N[i]) : 0.0; };
 			for (int32 i = 0; i < NX; ++i) { Vf += FString::Printf(TEXT("%.3f,%.5f,%.5f,%.5f,%.5f\n"), (i + 0.5f) * Sc.Dx, ProfVn[i] > 0 ? ProfV[i] / ProfVn[i] : 0.0, Rms(ProfVo, ProfVon, i), Rms(ProfVoC[0], ProfVoCn[0], i), Rms(ProfVoC[1], ProfVoCn[1], i)); }
 			FFileHelper::SaveStringToFile(Vf, *Path.Replace(TEXT(".csv"), TEXT("_vort.csv")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
