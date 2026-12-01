@@ -1,0 +1,103 @@
+# perf-01 게임 화면 프레임 — 렌더 스레드인가 GPU 인가 (2026-12-01, 진행 중)
+
+> **결론 (잠정):** #96 의 "렌더 스레드 16.9 ms 병목" 은 GPU 대기가 섞인 숫자일 가능성이 크다. 첫 트레이스에서 렌더 스레드 시간의 ~8 ms 는 계측 안 된 구간 (readback 링이 찼을 때 GPU 를 스핀으로 기다리는 곳으로 추정) 이었고, GPU Graphics 큐는 프레임의 ~92 % 가 차 있었다. **단 이 트레이스는 다른 세션의 스윕 커맨드릿과 GPU 를 나눠 쓴 상태라 절댓값은 무효** — GPU 를 혼자 쓸 때 재측정해야 확정된다.
+
+## 왜 하나
+
+로우 레벨 최적화를 시작하기 전에 지금 게임 화면 프레임을 무엇이 정하는지부터 확인한다. 병목이 어디냐에 따라 손댈 곳이 완전히 달라진다.
+
+| 병목 | 손댈 곳 |
+|---|---|
+| GPU | 격자 셰이더 (`SandGrid.usf`) · 렌더 설정 (그림자 · 포스트프로세스 · 볼륨 구름) |
+| 렌더 스레드 (CPU) | RDG 패스 구성 · CPU 쪽 계산 |
+
+출발점: m3-log #96 게임 화면 (g96, 340 m 바깥 격자) — 평균 프레임 17.16 ms · 렌더 스레드 16.91 · 게임 스레드 1.45 · 격자 GPU 3.33 · "GPU 프레임" 0.03 ms.
+
+## 배경 개념
+
+### 스레드 구조
+
+```
+Game Thread  →  Render Thread  →  RHI Thread  →  GPU
+(게임 로직)      (그릴 것 정리 · 명령 생성)  (D3D12 API 호출)   (실제 계산 · 그리기)
+```
+
+- **Game Thread** — 액터 Tick · 물리 · 입력. Unity 메인 스레드 (`Update`) 에 해당.
+- **Render Thread** — 무엇을 어떤 순서로 그릴지 정리하고 GPU 명령을 만든다. 격자 계산 패스를 짜는 `SandGridRun` (`ENQUEUE_RENDER_COMMAND`) 도 여기서 돈다. Unity multithreaded rendering 의 렌더 스레드와 같은 개념.
+- **GPU** — 셰이더 실행.
+
+셋이 한 프레임씩 엇갈려 동시에 돌고, **가장 느린 단계가 프레임 시간을 정한다.** GPU 가 느리면 렌더 스레드는 기다린다.
+
+### `stat unit` 의 값
+
+| 표시 | 뜻 |
+|---|---|
+| Frame | 프레임 전체 벽시계 |
+| Game | 게임 스레드가 일한 시간 (`GGameThreadTime`) |
+| **Draw** | **렌더 스레드가 일한 시간** (`GRenderThreadTime`). 이름은 옛 "draw thread" 에서 왔다. 엔진이 아는 대기 (게임 스레드 기다림, GPU · present 기다림 등) 는 빼고 집계한다 |
+| RHIT | RHI 스레드가 일한 시간 |
+| GPU | GPU 가 한 프레임에 쓴 시간 (`RHIGetGPUFrameCycles`) |
+
+Frame 과 가장 가까운 값이 병목이다. **Draw 는 엔진이 대기라고 아는 시간만 뺀다** — 우리 코드가 직접 돌리는 스핀 대기 (`FPlatformProcess::SleepNoStats`) 는 일한 시간으로 들어간다. 우리 로그의 "렌더 스레드" 는 이 Draw 값과 같은 `GRenderThreadTime` 이다 (`SandWaves.cpp` 의 T5 프레임 로그).
+
+### 병목을 가려내는 순서
+
+1. **`stat unit` 숫자 비교** — 대략 판단.
+2. **부하 바꾸기 실험** — 확정. GPU 만 가볍게 (`r.ScreenPercentage 50`, 그림자 끔, 바깥 격자 340 → 12.8 m) 해서 프레임이 줄면 GPU 병목, CPU 만 가볍게 해서 줄면 CPU 병목.
+3. **Insights 타임라인** — 무엇이 오래 걸리는지. GPU 큐가 빈틈없이 차 있고 CPU 스레드에 대기가 있으면 GPU 병목, GPU 큐에 빈틈이 있으면 CPU 가 일을 늦게 넘기는 것. 대기 구간에 이름 (계측 스코프) 이 있어야 읽힌다.
+
+이 프로젝트에선 1 이 두 군데 어긋나 있다 (아래 "GPU 프레임" 값 · 스핀 대기) — 그래서 "렌더 스레드 병목" 처럼 보였다.
+
+## "GPU 프레임" 0.02–0.03 ms 는 틀린 값
+
+같은 실행 · 같은 프레임에서 우리 코드가 GPU 타임스탬프 쿼리 (`Ts0` → `Ts1`) 로 직접 잰 **안쪽 격자 하나만 3.33 ms**. 프레임 전체 GPU 시간이 그보다 짧을 수 없다 → `RHIGetGPUFrameCycles()` 값은 물리적으로 맞지 않는다.
+
+원인은 미확인. 후보: (a) GPU 프레임 타이밍이 꺼진 `-game` 실행이라 갱신 안 됨, (b) UE 5.8 GPU 프로파일러 구조 변경으로 이 함수가 값을 안 줌. 확인: `-dpcvars=r.GPUStatsEnabled=1` 또는 `stat unit` 을 켜고 같은 값이 수 ms 로 나오는지.
+
+## 측정 p1 (2026-12-01 12:51, **오염됨**)
+
+- 명령: g96 조건 그대로 + 트레이스
+  `-game -windowed -resx=1600 -resy=900 -sandwaves -nest -morph -sus -outly=340 -outdy=1 -wavesyn=1 -wavetc=3600 -trace=cpu,gpu,frame,bookmark -statnamedevents -tracefile=Saved/Traces/p1.utrace`
+- T5 로그: 평균 20.80 ms · 렌더 스레드 20.49 · 게임 스레드 1.63 · 격자 GPU 3.89 (g96 의 17.16 · 16.91 보다 큼 — 트레이스 부하 + GPU 공유)
+- 집계 구간: 트레이스 40–70 s (1439 프레임). 도구 [tools_insights.py](../research/tools_insights.py).
+
+### 렌더 스레드 (ms/프레임)
+
+| 항목 | 시간 | 비고 |
+|---|---|---|
+| SceneRenderBuilder_Render (장면) | 11.75 | |
+| **SandGridRun** (×2, 바깥 · 안쪽) | **8.73** | 계측된 하위 (RDG 실행 · 컴파일 · 배리어) 는 **0.48 뿐** |
+| 나머지 | < 0.4 | |
+
+SandGridRun 호출 하나당 중앙값 3.1–3.8 ms, 2878 호출 중 1849 개가 3 ms 넘음. 계측 안 된 ~8.2 ms 의 후보는 [SandGridGpu.cpp:656](../../BeachSimulator/Source/SandGpu/Private/SandGridGpu.cpp) — readback 링 (3 칸) 이 차면 가장 오래된 것이 끝날 때까지 `SleepNoStats(0)` 로 스핀. 이 대기는 엔진이 대기로 모르므로 Draw (`GRenderThreadTime`) 에 들어간다.
+
+### GPU Graphics 큐 (ms/프레임)
+
+| 항목 | 시간 |
+|---|---|
+| 격자 계산 (SceneRender 밖 RenderGraphExecute) | ~10.0 (바깥 340 m ≈ 6.3 + 안쪽 ≈ 3.9 와 일치) |
+| 장면 (Scene) | 7.22 — ShadowDepths 1.96 · PostProcessing 1.76 · VolumetricCloud 0.87 · BasePass 0.52 · DeferredLighting 0.46 · Translucency 0.43 · Velocities 0.25 · 기타 |
+| EndDrawingViewport | 평균 1.57 (중앙값 0.19 — 스크린샷 프레임 튐) |
+
+합 ~18.8 / 20.8 ms → Graphics 큐가 프레임의 ~92 % 를 씀. 격자 패스 개별 이름은 GPU 쪽에 없음 (`r.RDG.Events` 꺼짐).
+
+### 왜 무효인가
+
+트레이스 시작 2 분 전 (12:49) 부터 다른 세션 ([해변 추세 분석 및 검증]) 의 `SpikeSweep` 커맨드릿 (`-indy=0.05 -wavetag=cW0.05`, 900 s) 이 같은 GPU 를 쓰고 있었다. 그 실행도 트레이스 구간에서 시뮬 100 s 당 벽시계 68 → 124 s 로 느려짐 — 서로 GPU 를 다퉜다. 비율 · 구조는 참고, 절댓값은 버린다. 13:00 부터 다음 값 (`-indy=0.5`) 이 이어서 돌고 있다.
+
+## 남은 일
+
+1. **계측 스코프** `TRACE_CPUPROFILER_EVENT_SCOPE(SandGridWaitRb)` 를 스핀 대기에 추가 (코드 수정함, 미커밋). 스윕 커맨드릿이 `UnrealEditor-SandGpu.dll` 을 잡고 있어 **빌드 미반영** (LNK1104).
+2. GPU 를 혼자 쓸 때 p2 재측정 — 확인할 값:
+   - `SandGridWaitRb` ms/프레임 (대기가 ~8 ms 인가)
+   - GPU 프레임 구성 (격자 vs 장면)
+   - `r.GPUStatsEnabled=1` 에서 "GPU 프레임" 값이 정상인지
+   - 트레이스 없는 실행으로 g96 숫자 재현 (17.16 / 16.91)
+3. 부하 실험으로 확정: 바깥 340 → 12.8 m · `r.ScreenPercentage 50`.
+4. 판정 뒤 — GPU 병목이면 Nsight Graphics GPU Trace 로 격자 셰이더 (occupancy · 메모리 대역폭) 와 장면 비용 (그림자 · 포스트프로세스 · 볼륨 구름).
+
+## 실행 기록 · 파일
+
+- 트레이스: `BeachSimulator/Saved/Traces/p1.utrace` (92 MB) · 내보낸 CSV `p1_rt.csv` · `p1_rhi.csv` · `p1_gpu.csv` · `p1_gt.csv` · `p1_threads.csv` (Saved, git 밖)
+- 로그: `BeachSimulator/Saved/Logs/p1.log`
+- Insights 내보내기는 bash 에서 직접 부르면 명령이 실행되지 않음 — PowerShell `Start-Process -Wait` 로 불러야 파일이 생김.
