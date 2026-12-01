@@ -167,6 +167,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	double InW = (NX / 2) * Dx, DyIn = Dx; FParse::Value(Cmd, TEXT("inwidth="), InW); FParse::Value(Cmd, TEXT("indy="), DyIn);
 	const int32 NY = FMath::Max(4, FMath::RoundToInt(InW / DyIn));
 	const float Dy = (float)(InW / NY);
+	const bool bNoBump = FParse::Param(Cmd, TEXT("nobump"));
 	// 땅 쪽 추가 폭 (m3-log #16: 처오름 최대 ~1.06 m 가 뒷벽 바닥 0.77 m 를 넘음) — 기본 8 m → 뒷벽 1:15 에서 1.30 m. 바다 쪽 · NY 는 그대로
 	float LandM = 8.f; FParse::Value(Cmd, TEXT("landm="), LandM);
 	const int32 LandCells = FMath::Max(0, FMath::RoundToInt(LandM / Dx));
@@ -185,7 +186,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 		const double x = i * Dx, y = j * Dy;
 		double B = x >= Xs ? -A * FMath::Pow(x - Xs, 2.0 / 3.0) : (Xs - x) * Slope;
 		const double Ky = UE_TWO_PI / (NY * Dy);   // 해안선 방향 주기 경계와 맞는 파수
-		B += 0.01 * FMath::Sin(2.0 * Ky * y + 0.4 * x) + 0.006 * FMath::Sin(6.0 * Ky * y - 1.7 * x);   // 1cm 남짓 굴곡
+		if (!bNoBump) { B += 0.01 * FMath::Sin(2.0 * Ky * y + 0.4 * x) + 0.006 * FMath::Sin(6.0 * Ky * y - 1.7 * x); }   // 1cm 남짓 굴곡 (`-nobump` 로 끔 — m3-log #99 T1 dy 치우침 시험)
 		BCorner[j * (NX + 1) + i] = (float)B;
 	}
 	const float H0 = -BCorner[NX];   // 경계 정지 수심
@@ -1297,6 +1298,7 @@ int32 RunWaveMeasure(const FString& Params)
 	}
 	Csv += Sc.bNest ? TEXT("t,R0,R1,R2,R3,eta_b,u_b,A2,Rlo,Rhi,eta_nest,eta_ob\n") : TEXT("t,R0,R1,R2,R3,eta_b,u_b,A2,Rlo,Rhi\n");
 	TArray<double> ProfV, ProfVn, ProfVo, ProfVon; ProfV.Init(0.0, NX); ProfVn.Init(0.0, NX); ProfVo.Init(0.0, NX); ProfVon.Init(0.0, NX);   // 해안 방향 평균 흐름 V(x) · 와도² (D-M7-54 수렴 시험)
+	TArray<double> ProfVoC[2], ProfVoCn[2]; const int32 CgK[2] = { 10, 20 }; for (int32 c = 0; c < 2; ++c) { ProfVoC[c].Init(0.0, NX); ProfVoCn[c].Init(0.0, NX); }   // 굵게 평균한 장의 와도 (m3-log #99 공정 비교)
 	TArray<float> RyAll; int32 RyN = 0;   // 줄마다 처오름 (시간 × NY) — 줄별 R2% · 해안 방향 변동
 	TArray<double> ProfW, ProfW2, ProfN, ProfG; ProfW.Init(0.0, NX); ProfW2.Init(0.0, NX); ProfN.Init(0.0, NX); ProfG.Init(0.0, NX); double ProfT = 0.0, ProfGn = 0.0;
 	TArray<FVector2f> Gw;
@@ -1388,6 +1390,23 @@ int32 RunWaveMeasure(const FString& Params)
 						ProfVo[i] += Om * Om; ProfVon[i] += 1.0;
 					}
 				}
+				for (int32 c = 0; c < 2; ++c)
+				{
+					// K 줄씩 h · hu · hv 를 평균 (굵은 격자의 칸 평균과 같은 뜻) → 그 장에서 같은 중앙 차분. 남는 줄 (NY mod K) 은 버림
+					const int32 K = CgK[c], Nb = NY / K; if (Nb < 3) { continue; }
+					TArray<float> Hb, Ub, Vb; Hb.Init(0.f, Nb * NX); Ub.Init(0.f, Nb * NX); Vb.Init(0.f, Nb * NX);
+					for (int32 b = 0; b < Nb; ++b) for (int32 jj = 0; jj < K; ++jj) for (int32 i = 0; i < NX; ++i) { const int32 k = (b * K + jj) * NX + i; const float h = FMath::Max(0.f, W[k] - Sc.BCellV[k]); Hb[b * NX + i] += h / K; Ub[b * NX + i] += HU[k] / K; Vb[b * NX + i] += HV[k] / K; }
+					auto VelC = [&](int32 i, int32 b, float& u, float& v) { const int32 k = ((b % Nb + Nb) % Nb) * NX + i; if (Hb[k] < 0.05f) { return false; } u = Ub[k] / Hb[k]; v = Vb[k] / Hb[k]; return true; };
+					for (int32 b = 0; b < Nb; ++b) for (int32 i = 1; i < NX - 1; ++i)
+					{
+						float u0, v0, ue, ve, uw, vw, un, vn, us, vs;
+						if (VelC(i, b, u0, v0) && VelC(i + 1, b, ue, ve) && VelC(i - 1, b, uw, vw) && VelC(i, b + 1, un, vn) && VelC(i, b - 1, us, vs))
+						{
+							const double Om = (ve - vw) / (2.0 * Sc.Dx) - (un - us) / (2.0 * K * Sc.Dy);
+							ProfVoC[c][i] += Om * Om; ProfVoCn[c][i] += 1.0;
+						}
+					}
+				}
 				for (int32 j = 0; j < NY; ++j) { RyAll.Add(Runup(j, RunH)); }
 				++RyN;
 			}
@@ -1474,8 +1493,9 @@ int32 RunWaveMeasure(const FString& Params)
 	{
 		{
 			// 해안 방향 지표 (D-M7-54): V(x) · 와도 rms · 줄별 처오름 R2% / 평균
-			FString Vf = TEXT("x,v_mean,vort_rms\n");
-			for (int32 i = 0; i < NX; ++i) { Vf += FString::Printf(TEXT("%.3f,%.5f,%.5f\n"), (i + 0.5f) * Sc.Dx, ProfVn[i] > 0 ? ProfV[i] / ProfVn[i] : 0.0, ProfVon[i] > 0 ? FMath::Sqrt(ProfVo[i] / ProfVon[i]) : 0.0); }
+			FString Vf = TEXT("x,v_mean,vort_rms,vort_cg10,vort_cg20\n");   // cg K: K 줄 평균한 장의 와도 rms (m3-log #99)
+			auto Rms = [](const TArray<double>& S, const TArray<double>& N, int32 i) { return N[i] > 0 ? FMath::Sqrt(S[i] / N[i]) : 0.0; };
+			for (int32 i = 0; i < NX; ++i) { Vf += FString::Printf(TEXT("%.3f,%.5f,%.5f,%.5f,%.5f\n"), (i + 0.5f) * Sc.Dx, ProfVn[i] > 0 ? ProfV[i] / ProfVn[i] : 0.0, Rms(ProfVo, ProfVon, i), Rms(ProfVoC[0], ProfVoCn[0], i), Rms(ProfVoC[1], ProfVoCn[1], i)); }
 			FFileHelper::SaveStringToFile(Vf, *Path.Replace(TEXT(".csv"), TEXT("_vort.csv")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 			FString Rf = TEXT("y,R2,Rmean\n");
 			for (int32 j = 0; j < NY && RyN > 0; ++j)
