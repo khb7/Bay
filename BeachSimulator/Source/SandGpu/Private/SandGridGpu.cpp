@@ -91,6 +91,10 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER(float, SedAccTau)
 	SHADER_PARAMETER(float, SedAccHMin)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float>, SedAccRW)
+	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint32>, SortListRW)   // perf-01 c3: 재정렬할 칸 목록 · 개수 → SortRankCS (간접)
+	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint32>, SortNumRW)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint32>, SortListRO)
+	RDG_BUFFER_ACCESS(SortArgs, ERHIAccess::IndirectArgs)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FUintVector2>, SortCntRW)   // perf-01: SedCellCS 칸별 (Δb ≠ 0 호출 수, BSort 재정렬 수) — bSedDiag 일 때만 셈
 	SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, ExportRW)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float>, WetRW)
@@ -220,6 +224,7 @@ GRID_SHADER(FSandGridBoreTkeCS, "BoreTkeCS")
 GRID_SHADER(FSandGridToUCS,    "ToUCS")
 GRID_SHADER(FSandGridDispCS,   "DispCS")
 GRID_SHADER(FSandGridSolveCS,  "SolveCS")
+GRID_SHADER(FSandGridSortRankCS, "SortRankCS")
 GRID_SHADER_LM(FSandGridSolve64CS, "SolveCS", 64)
 GRID_SHADER_LM(FSandGridEddy64CS, "EddyCS", 64)
 GRID_SHADER_LM(FSandGridSolve512CS, "SolveCS", 512)
@@ -793,6 +798,20 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			const FIntVector GC(FMath::DivideAndRoundUp(P.NX, 8), FMath::DivideAndRoundUp(P.NY, 8), 1);
 			const FIntVector GX(FMath::DivideAndRoundUp(P.NX + 1, 8), FMath::DivideAndRoundUp(P.NY, 8), 1);
 			const FIntVector GY(FMath::DivideAndRoundUp(P.NX, 8), FMath::DivideAndRoundUp(P.NY + 1, 8), 1);
+			// 바닥 적용 · BSort 재정렬 (perf-01 c3): SedCellCS 가 재정렬할 칸을 목록에 올리고 → 간접 인자 → SortRankCS (칸 하나 = 64 스레드)
+			auto AddSedCell = [&](FSandGridParams C, FRDGEventName&& Name)
+			{
+				FRDGBufferRef Num = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), 1), TEXT("SandGrid.SortNum"));
+				FRDGBufferRef List = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), P.NX * P.NY), TEXT("SandGrid.SortList"));
+				AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(Num), 0u);
+				C.SortNumRW = GraphBuilder.CreateUAV(Num); C.SortListRW = GraphBuilder.CreateUAV(List);
+				AddGridPass<FSandGridSedCellCS>(GraphBuilder, MoveTemp(Name), ShaderMap, C, GC);
+				FRDGBufferRef Args = FComputeShaderUtils::AddIndirectArgsSetupCsPass1D(GraphBuilder, GMaxRHIFeatureLevel, Num, TEXT("SandGrid.SortArgs"), 1u);
+				FSandGridParams* R = GraphBuilder.AllocParameters<FSandGridParams>();
+				*R = B; R->BSort = nullptr; R->SortListRO = GraphBuilder.CreateSRV(List); R->SortArgs = Args;
+				R->BSortRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->BSort));
+				FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("SandGridSortRank"), TShaderMapRef<FSandGridSortRankCS>(ShaderMap), R, Args, 0);
+			};
 			if (Stamps.Num() > 0)
 			{
 				// T6 도구 (패스 0): 바닥 = 스탬프 → DB → 모래 패스와 같은 적용 · 물 = 칸 w
@@ -805,7 +824,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 				FSandGridParams Z = B; Z.BCorner = nullptr; Z.DBRO = GraphBuilder.CreateSRV(Db); Z.BCornerRW = GraphBuilder.CreateUAV(BC); Z.B0RO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SedB0)); Z.BDelRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDel));
 				AddGridPass<FSandGridSedApplyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStampApply"), ShaderMap, Z, GK);
 				FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc)); C.SortCntRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SortCnt));
-				AddGridPass<FSandGridSedCellCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStampCell"), ShaderMap, C, GC);
+				AddSedCell(C, RDG_EVENT_NAME("SandGridStampCell"));
 				FSandGridParams W = B; W.NumStamps = Stamps.Num() / 2; W.StampsRO = GraphBuilder.CreateSRV(Sb); W.UOutRW = GraphBuilder.CreateUAV(U0);
 				AddGridPass<FSandGridStampWaterCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStampWater"), ShaderMap, W, GC);
 			}
@@ -834,7 +853,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 				FSandGridParams Z = B; Z.BCorner = nullptr; Z.DBRO = GraphBuilder.CreateSRV(Db); Z.BCornerRW = GraphBuilder.CreateUAV(BC); Z.B0RO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SedB0)); Z.BDelRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDel));
 				AddGridPass<FSandGridSedApplyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStructApply"), ShaderMap, Z, GK);
 				FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc)); C.SortCntRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SortCnt));
-				AddGridPass<FSandGridSedCellCS>(GraphBuilder, RDG_EVENT_NAME("SandGridStructCell"), ShaderMap, C, GC);
+				AddSedCell(C, RDG_EVENT_NAME("SandGridStructCell"));
 			}
 			for (int32 n = 0; n < NumSub; ++n)
 			{
@@ -972,7 +991,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					FSandGridParams Z = B; Z.BCorner = nullptr; Z.DBRO = GraphBuilder.CreateSRV(Db); Z.BCornerRW = GraphBuilder.CreateUAV(BC); Z.B0RO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SedB0)); Z.BDelRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDel));
 					AddGridPass<FSandGridSedApplyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedApply"), ShaderMap, Z, GK);
 					FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc)); C.SortCntRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SortCnt));
-					AddGridPass<FSandGridSedCellCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedCell"), ShaderMap, C, GC);
+					AddSedCell(C, RDG_EVENT_NAME("SandGridSedCell"));
 				}
 				if (P.bGround)
 				{

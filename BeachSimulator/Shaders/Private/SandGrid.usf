@@ -1472,11 +1472,13 @@ void SedApplyCS(uint3 Tid : SV_DispatchThreadID)
 	BCornerRW[c] = B0RO[c] + Dl;
 }
 
-// 재정렬 작업 공간 — 스레드 t 의 표본 n 은 SortS[n * 64 + t] (스레드끼리 다른 뱅크). 그룹 8×8 = 64 스레드 × 64 표본 = 16 KB.
-// 예전엔 BSortRW (GPU 메모리) 위에서 바로 삽입 정렬 — 의존된 전역 접근 ~1000 번이 줄줄이 이어져 재정렬 한 칸이 패스를 ~140 µs 로 붙잡음 (perf-01 p6)
-groupshared float SortS[64 * 64];
+// 재정렬은 여기서 하지 않고 칸 번호를 목록 (SortListRW, 개수 SortNumRW[0]) 에 올린다 → SortRankCS 가 칸 하나를 64 스레드로 순위 정렬 (perf-01 c3).
+// 예전: 스레드 하나가 64 표본을 삽입 정렬 — 재정렬 한 칸이 패스를 ~140 µs (GPU 메모리 위) · ~77 µs (groupshared, c2) 로 붙잡음 (perf-01 p6)
+RWStructuredBuffer<uint>  SortListRW;
+RWStructuredBuffer<uint>  SortNumRW;
+StructuredBuffer<uint>    SortListRO;
 [numthreads(8, 8, 1)]
-void SedCellCS(uint3 Tid : SV_DispatchThreadID, uint3 Gt : SV_GroupThreadID)
+void SedCellCS(uint3 Tid : SV_DispatchThreadID)
 {
 	// 칸 w 를 평균 Δb 만큼 (물 깊이 h̄ 그대로 — 물 보존). 바닥이 바뀐 칸만 BSort 다시 (LevelCS 와 같은 64 표본, 삽입 정렬)
 	const uint i = Tid.x, j = Tid.y;
@@ -1493,17 +1495,32 @@ void SedCellCS(uint3 Tid : SV_DispatchThreadID, uint3 Gt : SV_GroupThreadID)
 	if (Ac < 1e-4f) { SedAccRW[k] = Ac; return; }
 	SedAccRW[k] = 0.f;
 	if (bSedDiag != 0u) { SortCntRW[k].y += 1u; }
+	// 표본은 예전처럼 여기서 (n 이 상수로 펼쳐진 같은 식 — 비트 동일) 정렬 없이 칸 자리에 쓰고, 자리 바꾸기는 SortRankCS 가
 	const float b00 = BCornerRW[j * (NX + 1) + i], b10 = BCornerRW[j * (NX + 1) + i + 1], b01 = BCornerRW[(j + 1) * (NX + 1) + i], b11 = BCornerRW[(j + 1) * (NX + 1) + i + 1];
-	const uint k0 = k * 64u, t = Gt.y * 8u + Gt.x;
+	const uint k0 = k * 64u;
 	for (uint n = 0; n < 64u; ++n)
 	{
 		const float u = ((n & 7u) + 0.5f) / 8.f, v = ((n >> 3) + 0.5f) / 8.f;
-		const float z = (1 - u) * (1 - v) * b00 + u * (1 - v) * b10 + (1 - u) * v * b01 + u * v * b11;
-		uint m = n;
-		while (m > 0u && SortS[(m - 1u) * 64u + t] > z) { SortS[m * 64u + t] = SortS[(m - 1u) * 64u + t]; --m; }
-		SortS[m * 64u + t] = z;
+		BSortRW[k0 + n] = (1 - u) * (1 - v) * b00 + u * (1 - v) * b10 + (1 - u) * v * b01 + u * v * b11;
 	}
-	for (uint n = 0; n < 64u; ++n) { BSortRW[k0 + n] = SortS[n * 64u + t]; }
+	uint w;
+	InterlockedAdd(SortNumRW[0], 1u, w);
+	SortListRW[w] = k;
+}
+
+// 칸 하나 = 그룹 하나 (64 스레드 = 표본 64). 표본 n 의 자리 = 자기보다 작은 표본 수 + 같은 값 중 앞 번호 수 → 예전 삽입 정렬 (안정) 과 같은 배열.
+// 표본 값은 SedCellCS 가 칸 자리에 (정렬 전 순서로) 써 둔 것 — 모두 groupshared 로 읽은 뒤 장벽 다음에 덮어쓰므로 제자리 정렬. 간접 dispatch — 그룹 수 = SortNumRW[0]
+groupshared float RankZ[64];
+[numthreads(64, 1, 1)]
+void SortRankCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
+{
+	const uint k = SortListRO[Gid.x], n = Gt.x;
+	const float z = BSortRW[k * 64u + n];
+	RankZ[n] = z;
+	GroupMemoryBarrierWithGroupSync();
+	uint r = 0u;
+	for (uint m = 0; m < 64u; ++m) { const float zm = RankZ[m]; r += (zm < z || (zm == z && m < n)) ? 1u : 0u; }
+	BSortRW[k * 64u + r] = z;
 }
 
 // ---------------------------------------------------------------------------------------------
