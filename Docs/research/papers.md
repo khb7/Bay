@@ -4828,3 +4828,22 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   - 보간 오차 (직접 계산, 오차 rms / 신호 rms): 0.4 Hz 에서 Δt 0.1 s 선형 0.57 % · Catmull-Rom 0.019 %, Δt 0.2 s 선형 2.3 % · CR 0.18 %. 0.2 Hz 에서는 각각 1/4. 하드웨어 텍스처 필터는 가중치 8 비트 양자화 △ → 셰이더에서 직접 보간.
 - **결정**: T_c 3600 s (XBeach 기본 · SWASH 권장 상한 이상 · 현장 IG 기록 1–3 h 범위, N = 0.36 Hz × 3600 = 1296 > 1000), 표 = 줄 × M 2¹⁴ 샘플 (Δt 0.22 s, 최단 주기당 11.4 점 ≥ XBeach 10), half (η, u, v), Catmull-Rom. 실행 시간 > T_c (게임 장시간) 은 여전히 반복 — 1 h 넘는 실행은 별도 (두 합성 교차 페이드 등).
 - 남은 선택지: 진폭 고정 → 랜덤 계수 (RFC, Miles & Funke) — 실현마다 Hs · IG 변동이 생김. 비용 같음. 지금은 진폭 고정 유지 (해상 하나 대표 · 시드 비교 쉬움).
+
+### D-M7-54. 안쪽 격자 해안 방향 확장 — 주기 폭 · 측면 경계 · 비등방 dy (2026-12-01, fix-list F4)
+- 배경: 안쪽 NSWE 5 cm · 12.8 m 주기는 1.2 m 수심에서 Δk_y 0.49 > k (T 10 s 0.18 · T 60 s 0.03) → 정면 성분만, 바깥 340 m 신호와 이음새. 5 cm 정사각으로 340 m 는 칸 27 배.
+- **주기 폭 · 측면 경계**
+  - Chen, Kirby, Dalrymple, Shi & Thornton (2003) JGR 108(C11) 3362 ✓: Boussinesq 는 투명한 열린 측면이 없어 연안 주기 경계, 주파수 bin 마다 k_y 를 영역 길이로 양자화. DELILAH 폭 1 168 m — 넓을수록 이산 방향 분포가 좋고 상류 경계 오차 영향이 준다. 격자 1.5 × 4 m.
+  - Spydell & Feddersen (2009) JPO ✓: funwaveC 연안 2 000 m 주기, dx 1 · dy 2 m, 701 주파수 × 21 방향 (k_y 주기 맞춤).
+  - Feddersen (2014) JPO 44:600 ✓: funwaveC dx 1 · dy 1.25 m, 연안 1 500 m 주기, SandyDuck 평균각 11–37° · 확산 41–54°.
+  - SWASH 매뉴얼 ✓: `REPEATING` 주기 경계 · sponge 폭은 파장의 1–3 배 · 튜토리얼 4 (15° · 확산 12°) 남북 주기, 폭 200 m, Δy = 20 Δx. 천해 국부 해상도 파장당 15–20 칸.
+  - XBeach 매뉴얼 ✓: 측면 Neumann 은 사선 파군에서 그림자 구역 (파고보다 groupiness) → 그 구역 결과를 버림. `wavecrest` 는 굴절 과대 → 연안류 과대.
+  - Chen & Svendsen (2003) CE 48 △: 측면 경계 오차가 쇄파대 마찰 거리만큼 안으로 퍼지고 순환 셀을 만든다.
+  - van Dongeren & Svendsen (1997) JWPCOE △: 2DH NSWE 특성곡선 흡수 · 생성 경계 — 입사 성분만 넣는 것이 표준 (XBeach `abs_2d`). 우리 NestWave 는 바깥 수위 전체 (반사 포함) 를 받는다 → 점검 필요.
+  - Salatin et al. (2021) JGR Oceans △: 같은 주파수의 대칭 방향 쌍은 정상 간섭으로 연안 방향 가짜 setup · 흐름 · runup 변동 → 주파수당 방향 1 개 (우리 MakeWaves2 와 같음).
+- **비등방 dy**
+  - 위상분해 현장 연구의 aspect 는 1–4: Choi, Elgar & Kirby (2025) Appl. Ocean Res. 162:104727 ✓ FUNWAVE dx 1.5 · dy 2 m (격자를 줄이면 rip 확률 약간 증가) · Baker et al. (2021) SWASH 2 × 2 m ✓ · SWASH 매뉴얼 예 1.2 × 3 m ✓. **aspect 10–20 의 위상분해 surf/swash 선례는 찾지 못함** (wave-averaged XBeach BOI 지침만 dy ≥ 20 m · aspect ≥ 20 ✓, Delft3D 5 × 10 m ✓).
+  - 연안 균일이면 k_y 보존 (Snell) → 경계의 L_y = L/sinθ 가 swash 까지 감. h 1.2 m: T 5 s L 16.6 m · T 10 s 34 m. θ = 10° + 2σ(24°) = 58° 에서 L_y 20 / 40 m, T 5 s 묶인 2 차 조화 ~15 m → dy 0.5 m 에서 30–40 칸, dy 1 m 15–20 칸 (SWASH 15–20 경계). (서브에이전트 계산)
+  - CFL: SWASH 식 Δt ∝ (1/dx² + 1/dy²)^−½ → dx 5 cm · dy 0.5 m 는 dt −0.5 %, 차원별 min 조건이면 0. bore 법선 유효 해상도는 dx 가 지배 (θ 30° 5.8 cm).
+  - (추론, 문헌 없음) KP central-upwind y 방향 수치 확산 ~ (|v| + √(gh)) · dy — dy 를 키우면 짧은 마루 끝 · vorticity 가 소산될 수 있음 → 수렴 비교에서 따로 보고, 크면 y 만 덜 소산적인 limiter.
+- **물리 규모**: Short & Brander (1999) JCR 15:813 ✓ — Narrabeen 쇄파대 폭 130 m · rip 간격 433 m (Hino: rip 간격 ≈ 4 × 쇄파대 폭). Ruggiero, Holman & Beach (2004) JGR ✓ — 소산형 해변 IG runup 연안 결맞음 300 m–1 km+, 중간 · 반사형 (Holland & Holman 1999 △) 은 ~10 배 짧음 (수십–100 m).
+- **결정 (계획)**: 안쪽 폭 = 바깥 폭 (340 m) 주기 — 이음새 없음 · k_y 같음. dy 0.5 m 기본 (680 줄, 칸 2.66 배), 1 m 는 하한 (340 줄, 1.33 배). 먼저 12.8 m 에서 dy 0.05 / 0.5 / 1 m 수렴 비교 (평균 방향 · V(x) · rms vorticity · R2% 연안 분산 · 퇴적 플럭스). 한계: 340 m 는 Narrabeen rip 간격보다 작아 rip 규모를 주기 경계가 고정.

@@ -250,7 +250,8 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	G.bPeriodicY = true;
 	int32 Seed = 1234; FParse::Value(Cmd, TEXT("waveseed="), Seed);
 	const bool bEq = FParse::Param(Cmd, TEXT("eqenergy"));   // papers D-M7-6
-	int32 WaveSyn = 0, WaveComp = 360; FParse::Value(Cmd, TEXT("wavesyn="), WaveSyn); FParse::Value(Cmd, TEXT("wavecomp="), WaveComp);
+	int32 WaveSyn = 1, WaveComp = 1296; FParse::Value(Cmd, TEXT("wavesyn="), WaveSyn);   // 기본 = MakeWaves2 · T_c 3600 s (m3-log #97, papers D-M7-53) — 이전 합성은 -wavesyn=0
+	FParse::Value(Cmd, TEXT("wavecomp="), WaveComp);
 	{ double WaveTcIn = 0; if (FParse::Value(Cmd, TEXT("wavetc="), WaveTcIn) && WaveTcIn > 0) { WaveComp = FMath::Max(8, FMath::RoundToInt(0.36 * WaveTcIn)); } }   // F4 (D-M7-53): 반복 주기 T_c → N = 0.36 Hz × T_c
 	// F4: 1 = MakeWaves2 (D-M7-47 · 50), 0 = 이전 32 성분
 	FString SynInfo, SynInfoO;
