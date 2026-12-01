@@ -654,7 +654,7 @@ void DispCS(uint3 Tid : SV_DispatchThreadID)
 }
 
 // 삼중대각 — 행 · 열 하나를 그룹 하나가 병렬 순환 축소 (PCR, Zhang et al. 2010) 로. 줄 길이 ≤ 1024, 벽 경계 (바깥 칸 = −안쪽)
-// LINE_MAX = 그룹 크기 (C++ 이 줄 길이 ≤ 64 면 64 로 컴파일한 변형을 고른다 — 51 칸 y 줄에 1024 스레드 · 10 단계는 낭비, m3-plan p3)
+// LINE_MAX = 그룹 크기 (C++ 이 줄 길이 ≤ 64 면 64, ≤ 512 면 512 로 컴파일한 변형을 고른다 (512 는 바깥 340 m y 줄, perf-01 p4) — 51 칸 y 줄에 1024 스레드 · 10 단계는 낭비, m3-plan p3)
 #ifndef LINE_MAX
 #define LINE_MAX 1024
 #endif

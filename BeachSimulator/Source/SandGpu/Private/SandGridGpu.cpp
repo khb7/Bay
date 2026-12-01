@@ -201,8 +201,8 @@ END_SHADER_PARAMETER_STRUCT()
 	}; \
 	IMPLEMENT_GLOBAL_SHADER(ClassName, "/Project/Private/SandGrid.usf", EntryPoint, SF_Compute);
 
-// 줄 풀이 (SolveCS · EddyCS) 의 64 스레드 변형 — 줄 길이 ≤ 64 (바깥 격자 y 줄 51 칸) 에 쓴다
-#define GRID_SHADER64(ClassName, EntryPoint) 	class ClassName : public FGlobalShader 	{ 	public: 		using FParameters = FSandGridParams; 		DECLARE_GLOBAL_SHADER(ClassName); 		SHADER_USE_PARAMETER_STRUCT(ClassName, FGlobalShader); 		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) 		{ 			return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); 		} 		static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env) 		{ 			FGlobalShader::ModifyCompilationEnvironment(Parameters, Env); 			Env.SetDefine(TEXT("LINE_MAX"), 64); 		} 	}; 	IMPLEMENT_GLOBAL_SHADER(ClassName, "/Project/Private/SandGrid.usf", EntryPoint, SF_Compute);
+// 줄 풀이 (SolveCS · EddyCS) 의 작은 그룹 변형 — 줄 하나 = 그룹 하나라 그룹 크기 ≥ 줄 길이. 64: 줄 ≤ 64 (바깥 y 줄 51 칸) · 512: 줄 ≤ 512 (바깥 340 m y 줄 340 칸, perf-01 p4 — 1024 그룹은 스레드 2/3 가 PCR 루프를 헛돔)
+#define GRID_SHADER_LM(ClassName, EntryPoint, LineMax) 	class ClassName : public FGlobalShader 	{ 	public: 		using FParameters = FSandGridParams; 		DECLARE_GLOBAL_SHADER(ClassName); 		SHADER_USE_PARAMETER_STRUCT(ClassName, FGlobalShader); 		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) 		{ 			return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); 		} 		static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env) 		{ 			FGlobalShader::ModifyCompilationEnvironment(Parameters, Env); 			Env.SetDefine(TEXT("LINE_MAX"), LineMax); 		} 	}; 	IMPLEMENT_GLOBAL_SHADER(ClassName, "/Project/Private/SandGrid.usf", EntryPoint, SF_Compute);
 
 GRID_SHADER(FSandGridLevelCS,  "LevelCS")
 GRID_SHADER(FSandGridFaceXCS,  "FaceXCS")
@@ -219,8 +219,10 @@ GRID_SHADER(FSandGridBoreTkeCS, "BoreTkeCS")
 GRID_SHADER(FSandGridToUCS,    "ToUCS")
 GRID_SHADER(FSandGridDispCS,   "DispCS")
 GRID_SHADER(FSandGridSolveCS,  "SolveCS")
-GRID_SHADER64(FSandGridSolve64CS, "SolveCS")
-GRID_SHADER64(FSandGridEddy64CS, "EddyCS")
+GRID_SHADER_LM(FSandGridSolve64CS, "SolveCS", 64)
+GRID_SHADER_LM(FSandGridEddy64CS, "EddyCS", 64)
+GRID_SHADER_LM(FSandGridSolve512CS, "SolveCS", 512)
+GRID_SHADER_LM(FSandGridEddy512CS, "EddyCS", 512)
 GRID_SHADER(FSandGridSolveLongCS, "SolveLongCS")   // x 줄 1024 < NX <= 2048 (CR 한 단계 + PCR, m3-log #83)
 GRID_SHADER(FSandGridEddyLongCS, "EddyLongCS")
 GRID_SHADER(FSandGridFixCS,    "FixCS")
@@ -763,6 +765,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					const FIntVector G(Ax == 0 ? P.NY : P.NX, 1, 1);
 					if ((Ax == 0 ? P.NX : P.NY) <= 64) { AddGridPass<FSandGridSolve64CS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolve"), ShaderMap, X, G); }
 					else if (Ax == 0 && (P.NX > 1024 || P.bForceLongSolve)) { AddGridPass<FSandGridSolveLongCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolveLong"), ShaderMap, X, G); }
+					else if ((Ax == 0 ? P.NX : P.NY) <= 512) { AddGridPass<FSandGridSolve512CS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolve"), ShaderMap, X, G); }   // perf-01 p4
 					else { AddGridPass<FSandGridSolveCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSolve"), ShaderMap, X, G); }
 				}
 			};
@@ -915,6 +918,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 						const FIntVector G(Ax == 0 ? P.NY : P.NX, 1, 1);   // 줄 하나 = 그룹 하나 (PCR)
 						if ((Ax == 0 ? P.NX : P.NY) <= 64) { AddGridPass<FSandGridEddy64CS>(GraphBuilder, RDG_EVENT_NAME("SandGridEddy"), ShaderMap, E, G); }
 						else if (Ax == 0 && (P.NX > 1024 || P.bForceLongSolve)) { AddGridPass<FSandGridEddyLongCS>(GraphBuilder, RDG_EVENT_NAME("SandGridEddyLong"), ShaderMap, E, G); }
+						else if ((Ax == 0 ? P.NX : P.NY) <= 512) { AddGridPass<FSandGridEddy512CS>(GraphBuilder, RDG_EVENT_NAME("SandGridEddy"), ShaderMap, E, G); }   // perf-01 p4
 						else { AddGridPass<FSandGridEddyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridEddy"), ShaderMap, E, G); }
 					}
 				}
