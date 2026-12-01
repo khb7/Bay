@@ -4902,3 +4902,12 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   - 주기 y: 축소계가 주기 꼴이 됨 — 우선 지금처럼 Sherman–Morrison (RHS 2 개) 유지.
   - 안정성: Thomas · PCR 모두 피벗 없음 → 대각 우세 가정 (지금 PCR 과 같음). 결과는 커널 안 1e-5 비교 (c5 방식) + 900 s 물리 확인.
   - 이 문서 4633 줄 후보 ① (지형 고정 동안 계수 미리 분해) 은 별개로 겹쳐 쓸 수 있음.
+
+### D-M7-57. 접선 운동량 (shear) 의 flux 확산 — HLLC 접선 upwind · anti-diffusion · shear switch (2026-12-02, m3-log #100–101)
+- 배경: θ_y 2 로도 와도 회복 3–4 %p (#100) → 원인은 limiter 가 아니라 CU 확산 계수 a⁺a⁻/(a⁺−a⁻) ≈ √(gh)/2 가 y 면 접선 운동량 (hu) 에 걸리는 것 (추론).
+- **(A) HLLC 접선 처리** — Toro (2001) 책 · Delmas & Soulaimani arXiv 2010.14416 §3.2 eq. 24–26 ✓: HLLC 는 마지막 (접선) 성분만 바꿈, F_t = F_h^HLL · v_t,L (S* ≥ 0) / v_t,R (S* < 0), dry bed 는 S* = S_R 또는 S_L. Chalons, Kokh & Stauffert (2019) ✓: transport 단계가 법선 속도 부호 upwind, positivity 는 CFL 조건 아래. Chu & Herty arXiv 2602.03348 ✓: semi-discrete CU 는 a± 를 자른 HLL 과 같은 꼴 → **F_t = F_h^CU · (F_h^CU ≥ 0 ? u_t,L : u_t,R)** 로 바꾸면 h · 법선 성분 그대로라 KP07 positivity · well-balance 유지 (추론), 실효 확산 c/2 → ~|u_n|/2. 위험: 정체점 (F_h ≈ 0) 근처 방향 튐 (h 무관).
+- 연안 모델 flux: FUNWAVE-TVD 매뉴얼 v2.1 eq. 35–40 ✓ 는 **HLL** (키워드 이름은 HLLC) — 접선 확산이 우리와 같은 구조로 rip 연구에 쓰임. BOSZ HLLC △. Celeris KP07 CU △. 접선 upwind 의 surf eddy 효과를 정량 검증한 문헌은 없음.
+- **(B) Kurganov, Liu & Zeitlin (2021) ESAIM M2AN 55:713 ✓**: 정지 shear (v = 2 | −1) 도 CU 는 보존 못 함 — "shear 영역의 과도한 수치 소산". 음속 항에 switch φ = α₁/√(α₁² + α₂²) (법선 운동량 flux jump vs shear flux jump) 곱함 → contact 오차 ~4 배 작음, KH · 회전 SW 소규모 에너지 증가. positivity 분석 없음 → 물가에선 φ = 1 (추론). 기원 Panuelos, Wadsley & Kevlahan (2020) JCP 414.
+- **(C) Kurganov & Lin (2007) CiCP 2:141 eq. 3.3–3.6 ✓**: 확산 a⁺a⁻/(a⁺−a⁻)·[(u⁺−u⁻) − q], q = β·minmod(u⁺ − w_int, w_int − u⁻), β ∈ [0, 1], w_int = [a⁺u⁺ − a⁻u⁻ − (f⁺ − f⁻)]/(a⁺ − a⁻). 시험은 Euler 뿐, 성분별 (접선만) 적용 가능 (추론). LDCU (Chu, Kurganov & Xin 2024 arXiv 2405.07620 ✓): q 를 접선 성분 jump 로, 경계 근처 진동 · positivity 보정 따로 필요 (Cui 외 2025 JCP 538 △). **SWE 용 LDCU 논문 없음** (Kurganov 출판 목록 ✓).
+- 저 Froude 보정: Chalons et al. (2019) ✓ 법선 (압력) 확산 × min(|u|/c, 1) — 법선 성분이라 우리 접선 문제엔 간접. Thornber (2008) △ 식 미검증. LCD-CU (Chertock 외 2023 △) 특성장별 속도 — 비용 큼.
+- **결정**: (A) 를 `-tanup` 옵션으로 이미 구현 (m3-log #101, 접선 = F_h^CU · u_t upwind, 1 = y 면 · 2 = x · y) → 시험. 부족하면 (C) 접선만 KL q, (B) 는 positivity 위험으로 마지막.
