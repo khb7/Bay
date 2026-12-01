@@ -389,6 +389,15 @@ void FaceYCS(uint3 Tid : SV_DispatchThreadID)
 	FaceYRW[f * NX + i] = FaceFlux(1, (int)f - 1, i, Dy);
 }
 
+// FaceX + FaceY 한 패스 (perf-01 c4): 스레드 (a, b) 가 x 경계 (f = a, 줄 b) 와 y 경계 (칸 a, f = b) 를 둘 다. 산술은 위 두 패스와 같음 (같은 FaceFlux)
+[numthreads(8, 8, 1)]
+void FaceXYCS(uint3 Tid : SV_DispatchThreadID)
+{
+	const uint a = Tid.x, b = Tid.y;
+	if (a <= NX && b < NY) { FaceXRW[b * (NX + 1) + a] = FaceFlux(0, (int)a - 1, b, Dx); }
+	if (a < NX && b <= NY) { FaceYRW[b * NX + a] = FaceFlux(1, (int)b - 1, a, Dy); }
+}
+
 [numthreads(1, 1, 1)]
 void DtCS(uint3 Tid : SV_DispatchThreadID)
 {

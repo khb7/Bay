@@ -192,6 +192,9 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float>, GwQRW)
 END_SHADER_PARAMETER_STRUCT()
 
+// perf-01 c4: FaceX · FaceY 를 한 패스로 (1 = 합침, 0 = 예전 두 패스 — 같은 빌드에서 A/B 비교용)
+static TAutoConsoleVariable<int32> CVarSandGridFaceFuse(TEXT("r.SandGrid.FaceFuse"), 1, TEXT("SandGrid: FaceX/FaceY 를 한 패스로 (1) / 두 패스 (0)"), ECVF_RenderThreadSafe);
+
 #define GRID_SHADER(ClassName, EntryPoint) \
 	class ClassName : public FGlobalShader \
 	{ \
@@ -213,6 +216,7 @@ GRID_SHADER(FSandGridLevelCS,  "LevelCS")
 GRID_SHADER(FSandGridFaceXCS,  "FaceXCS")
 GRID_SHADER(FSandGridIncCS,    "IncCS")
 GRID_SHADER(FSandGridFaceYCS,  "FaceYCS")
+GRID_SHADER(FSandGridFaceXYCS, "FaceXYCS")
 GRID_SHADER(FSandGridDtCS,     "DtCS")
 GRID_SHADER(FSandGridDrainCS,  "DrainCS")
 GRID_SHADER(FSandGridUpdateCS, "UpdateCS")
@@ -904,9 +908,18 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 						AddGridPass<FSandGridIncCS>(GraphBuilder, RDG_EVENT_NAME("SandGridInc"), ShaderMap, Ic, FIntVector(P.NY, 1, 1));
 						F.bIncCached = 1u;
 					}
-					AddGridPass<FSandGridFaceXCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceX"), ShaderMap, F, GX);
-					FSandGridParams FYp = F; FYp.FaceXRW = nullptr; FYp.FaceYRW = GraphBuilder.CreateUAV(FY);
-					AddGridPass<FSandGridFaceYCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceY"), ShaderMap, FYp, GY);
+					if (CVarSandGridFaceFuse.GetValueOnRenderThread() != 0)
+					{
+						// perf-01 c4: x · y 경계를 한 패스로 (결과 같음). r.SandGrid.FaceFuse 0 이면 예전 두 패스
+						FSandGridParams FXY = F; FXY.FaceYRW = GraphBuilder.CreateUAV(FY);
+						AddGridPass<FSandGridFaceXYCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, FIntVector(FMath::DivideAndRoundUp(P.NX + 1, 8), FMath::DivideAndRoundUp(P.NY + 1, 8), 1));
+					}
+					else
+					{
+						AddGridPass<FSandGridFaceXCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceX"), ShaderMap, F, GX);
+						FSandGridParams FYp = F; FYp.FaceXRW = nullptr; FYp.FaceYRW = GraphBuilder.CreateUAV(FY);
+						AddGridPass<FSandGridFaceYCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceY"), ShaderMap, FYp, GY);
+					}
 					if (Stage == 1)
 					{
 						FSandGridParams T = B; T.AMaxRO = GraphBuilder.CreateSRV(AM); T.TimeRW = GraphBuilder.CreateUAV(Tm);
