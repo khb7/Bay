@@ -11,6 +11,8 @@ struct FSandGridGpuInit
 	int32 NX = 0, NY = 0;
 	float Dx = 0.05f, Dy = 0.05f;
 	float Gravity = 9.81f, Theta = 1.3f, Cfl = 0.25f, HDry = 1e-4f;
+	float ThetaY = 0.f;             // y 재구성 θ (papers D-M7-56) — 0 이면 Theta. Theta 보다 크면 물가 (반쯤 젖은 칸 · h < ThetaYHMin) 에서 1
+	float ThetaYHMin = 0.01f;
 	float EpsDesing = 0.f;          // 0 이면 max(Dx, Dy)⁴
 	bool  bWetDry = true;
 	float Manning = 0.f;            // 바닥 마찰 n. 실험 유리 수조 0.01 (m3-log #4), 모래 0.02~0.03

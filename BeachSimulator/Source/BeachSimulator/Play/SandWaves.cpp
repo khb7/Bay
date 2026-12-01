@@ -201,6 +201,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	float Manning = (float)(FMath::Pow(D50, 1.0 / 6.0) / 21.1); FParse::Value(Cmd, TEXT("manning="), Manning);
 	FSandGridGpuInit& G = Out.G;
 	G.NX = NX; G.NY = NY; G.Dx = Dx; G.Dy = Dy; G.Manning = Manning;
+	FParse::Value(Cmd, TEXT("thetay="), G.ThetaY); FParse::Value(Cmd, TEXT("thetayh="), G.ThetaYHMin);   // 안쪽 y 재구성 θ (papers D-M7-56)
 	G.ManningSwash = 0.025f; FParse::Value(Cmd, TEXT("manswash="), G.ManningSwash);
 	G.FricX = (float)Xs;   // 시작 물가선 — 실행 중 FSwashZone 이 되밀림 한계로 옮긴다
 	if (FParse::Param(Cmd, TEXT("onefric"))) { G.ManningSwash = Manning; G.FricX = 0.f; }   // 구역 없이 한 값

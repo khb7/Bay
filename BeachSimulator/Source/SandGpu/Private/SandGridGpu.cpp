@@ -23,6 +23,8 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER(float, Dy)
 	SHADER_PARAMETER(float, Gravity)
 	SHADER_PARAMETER(float, Theta)
+	SHADER_PARAMETER(float, ThetaY)
+	SHADER_PARAMETER(float, ThetaYHMin)
 	SHADER_PARAMETER(float, Cfl)
 	SHADER_PARAMETER(float, HDry)
 	SHADER_PARAMETER(float, EpsDesing)
@@ -745,7 +747,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			GraphBuilder.AddPass(RDG_EVENT_NAME("SandGridTs0"), ERDGPassFlags::NeverCull, [Q = (Wr >= 0 ? S->RbTs[Wr][0] : S->Ts[0]).GetReference()](FRHICommandListImmediate& Cmd) { Cmd.EndRenderQuery(Q); });
 
 			FSandGridParams B;
-			B.NX = P.NX; B.NY = P.NY; B.Dx = P.Dx; B.Dy = P.Dy; B.Gravity = P.Gravity; B.Theta = P.Theta; B.Cfl = P.Cfl; B.HDry = P.HDry;
+			B.NX = P.NX; B.NY = P.NY; B.Dx = P.Dx; B.Dy = P.Dy; B.Gravity = P.Gravity; B.Theta = P.Theta; B.ThetaY = P.ThetaY > 0.f ? P.ThetaY : P.Theta; B.ThetaYHMin = P.ThetaYHMin; B.Cfl = P.Cfl; B.HDry = P.HDry;
 			B.EpsDesing = P.EpsDesing; B.bWetDry = P.bWetDry ? 1u : 0u; B.bFixedDt = bFixed ? 1u : 0u; B.FixedDt = bFixed ? DtOrFrame : 0.f; B.Manning = P.Manning; B.ManningSwash = P.ManningSwash; B.FricX = P.FricX; B.Ks = P.Ks;
 			FRDGBufferRef Sc = GraphBuilder.RegisterExternalBuffer(S->SCorner);
 			B.SCorner = GraphBuilder.CreateSRV(Sc);
