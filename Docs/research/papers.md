@@ -4847,3 +4847,16 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   - (추론, 문헌 없음) KP central-upwind y 방향 수치 확산 ~ (|v| + √(gh)) · dy — dy 를 키우면 짧은 마루 끝 · vorticity 가 소산될 수 있음 → 수렴 비교에서 따로 보고, 크면 y 만 덜 소산적인 limiter.
 - **물리 규모**: Short & Brander (1999) JCR 15:813 ✓ — Narrabeen 쇄파대 폭 130 m · rip 간격 433 m (Hino: rip 간격 ≈ 4 × 쇄파대 폭). Ruggiero, Holman & Beach (2004) JGR ✓ — 소산형 해변 IG runup 연안 결맞음 300 m–1 km+, 중간 · 반사형 (Holland & Holman 1999 △) 은 ~10 배 짧음 (수십–100 m).
 - **결정 (계획)**: 안쪽 폭 = 바깥 폭 (340 m) 주기 — 이음새 없음 · k_y 같음. dy 0.5 m 기본 (680 줄, 칸 2.66 배), 1 m 는 하한 (340 줄, 1.33 배). 먼저 12.8 m 에서 dy 0.05 / 0.5 / 1 m 수렴 비교 (평균 방향 · V(x) · rms vorticity · R2% 연안 분산 · 퇴적 플럭스). 한계: 340 m 는 Narrabeen rip 간격보다 작아 rip 규모를 주기 경계가 고정.
+
+### D-M7-55. 풍파 처오름 1.5 × Stockdon — 기준식 편향 · 모델 원인 후보 (2026-12-01, m3-log #97)
+- 배경: 새 합성 기본 (12.8 m 안쪽) 풍파 Hs 1 · Tp 5 · 1:11 에서 R2 1.51 · setup 1.30 · S_inc 1.28 · S_IG 1.28 × Stockdon, 너울 0.92–1.02.
+- **Stockdon 자료 자체 (재계산 ✓)**: Melby (2012) ERDC/CHL TR-12-24 부록 D 표 D11–D19 (Stockdon 2006 의 491 점) 로 원식 다시 계산 — 편향 +0.156 m · rms 0.372 m (원문 −17 / 38 cm 와 맞음, 부호 관례만 다름). Tp 3.7–17 s (중앙 10.5), Tp < 6 s 는 28 점 (5.7 %, Duck90 · 94 · SandyDuck · Terschelling). 관측/Stockdon 중앙: **Tp < 6 s 1.77** · 6–7 s 1.54 · 7–8 s 1.16 · 10–12 s 1.09 · ≥ 12 s 1.01 / H0/L0 0.03–0.05 1.46. **우리와 비슷한 점 (Tp 4–6.5 · β 0.07–0.13 · H0 0.6–1.6 m) 26 점: 중앙 1.70 (1.23–2.76), R2/H0 중앙 0.88** (서브에이전트 계산). 우리 풍파 R2 0.81 m (R2/H0 0.81) 는 이 범위의 아래–중앙. Stockdon 은 같은 H0 에서 R2 ∝ Tp (9.5/5 = 1.9 배) — 우리 너울/풍파 ~1.2 배가 관측 경향 (Tp 짧을수록 비가 커짐) 과 맞음. 주의: Duck 의 짧은 Tp 기록이 너울 섞인 쌍봉이면 과소예측이 부풀려짐 · 비와 H0/L0 의 상관 일부는 공유 변수.
+- Melby (2012) ✓: 같은 Hm0 · Tp 에서 관측 runup 최대 ~4.5 배 퍼짐. Atkinson et al. (2017) CE 119 △: NSW · QLD 11 해변, 같은 파랑에 식 간 1.5 배까지 갈림, R2 는 Holman (1986) · Vousdoukas 가 최선 (Stockdon 순위 · 주기별 편향 찾지 못함). Passarella (2018) ✓ · Power (2019) △ · Didier (2020) △: 주기별 Stockdon 편향 분석 없음.
+- **모델 쪽 후보**
+  - Guza & Feddersen (2012) GRL 39 L11607 ✓: funwaveC, 연안 1.15–2.25 km 주기, σθ 5 → 30° 에서 정규화 IG swash 1.5 배 변화 (C2 결합은 정면 · 분산 0 에서 최대), **setup · S_inc 는 분산과 무관**. runup 판정 두께 4 d0 (9–21 cm), Raubenheimer & Guza (1996) 인용 — 5 vs 15 cm 에서 S_inc 30 % · S_IG 15 % 차.
+  - van Ormondt, Roelvink & van Dongeren (2021) JMSE 9:1185 ✓: XBeach-NH+ 2D (연안 1 km) D 0/15/30° — S_IG 40 % 넘게 감소 가능, **setup 도 D 와 함께 감소**, S_inc 무관. 실측 대비 D = 0 이면 R2 bias +0.334 m. (24° 에서 IG ~0.67 · setup ~0.76 은 지수항만 쓴 서브에이전트 계산 — 식 일부 미확인)
+  - de Beer et al. (2021) CE 163:103788 ✓: XBNH 2DH 연안 380 m cyclic, SandyDuck — R2 bias +0.06 m, 파 변형은 쇄파 시작 기준에 민감 · 마찰에 둔감. 판정 두께 5 cm.
+  - Chen, Raubenheimer & Elgar (2024) JGR Oceans ✓: roller 는 얕은 bar (저조) 에서 해안선 setup 을 키움 → roller 부재는 setup 과대 원인이 아닐 가능성. Apotsos (2007) △: 바닥 응력 빼면 setup 과소.
+  - Bonneton (2007) △: 안쪽 surf · swash 의 bore 는 shock 으로 다루는 게 맞음 → "NSWE 소산 부족" 근거 약함.
+- **우리 판정 두께 확인 (q 실행 CSV, 기본 2 cm · 5 mm · 5 cm, 4 줄 평균의 98 백분위 — 도구 방식과 다른 간이 계산)**: 2 cm → 5 cm 에서 R2 너울 0.909 → 0.821 (−10 %) · 풍파 0.738 → 0.650 (−12 %). 너울 · 풍파 비슷하게 줄어 **풍파만의 과대는 판정 두께로 설명 안 됨**.
+- **결론**: (1) 풍파 1.5 × Stockdon 은 Stockdon 의 짧은 주기 과소예측 범위 (비슷한 조건 관측 1.23–2.76, 중앙 1.70) 안 — 모델 결함으로 보지 않음. 풍파 검증 기준은 Stockdon 비 대신 "Stockdon 자료 Tp ≤ 6.5 · β 0.07–0.13 부분집합의 R2/H0 (중앙 0.88)". (2) 모델 쪽 남은 후보는 안쪽 12.8 m 의 방향 분산 제거 (GF12 · VO21 — IG · R2 과대 방향) → 안쪽 340 m 확장 뒤 다시 잼.
