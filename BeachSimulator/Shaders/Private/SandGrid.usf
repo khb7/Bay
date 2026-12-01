@@ -1472,8 +1472,11 @@ void SedApplyCS(uint3 Tid : SV_DispatchThreadID)
 	BCornerRW[c] = B0RO[c] + Dl;
 }
 
+// 재정렬 작업 공간 — 스레드 t 의 표본 n 은 SortS[n * 64 + t] (스레드끼리 다른 뱅크). 그룹 8×8 = 64 스레드 × 64 표본 = 16 KB.
+// 예전엔 BSortRW (GPU 메모리) 위에서 바로 삽입 정렬 — 의존된 전역 접근 ~1000 번이 줄줄이 이어져 재정렬 한 칸이 패스를 ~140 µs 로 붙잡음 (perf-01 p6)
+groupshared float SortS[64 * 64];
 [numthreads(8, 8, 1)]
-void SedCellCS(uint3 Tid : SV_DispatchThreadID)
+void SedCellCS(uint3 Tid : SV_DispatchThreadID, uint3 Gt : SV_GroupThreadID)
 {
 	// 칸 w 를 평균 Δb 만큼 (물 깊이 h̄ 그대로 — 물 보존). 바닥이 바뀐 칸만 BSort 다시 (LevelCS 와 같은 64 표본, 삽입 정렬)
 	const uint i = Tid.x, j = Tid.y;
@@ -1491,15 +1494,16 @@ void SedCellCS(uint3 Tid : SV_DispatchThreadID)
 	SedAccRW[k] = 0.f;
 	if (bSedDiag != 0u) { SortCntRW[k].y += 1u; }
 	const float b00 = BCornerRW[j * (NX + 1) + i], b10 = BCornerRW[j * (NX + 1) + i + 1], b01 = BCornerRW[(j + 1) * (NX + 1) + i], b11 = BCornerRW[(j + 1) * (NX + 1) + i + 1];
-	const uint k0 = k * 64u;
+	const uint k0 = k * 64u, t = Gt.y * 8u + Gt.x;
 	for (uint n = 0; n < 64u; ++n)
 	{
 		const float u = ((n & 7u) + 0.5f) / 8.f, v = ((n >> 3) + 0.5f) / 8.f;
 		const float z = (1 - u) * (1 - v) * b00 + u * (1 - v) * b10 + (1 - u) * v * b01 + u * v * b11;
 		uint m = n;
-		while (m > 0u && BSortRW[k0 + m - 1u] > z) { BSortRW[k0 + m] = BSortRW[k0 + m - 1u]; --m; }
-		BSortRW[k0 + m] = z;
+		while (m > 0u && SortS[(m - 1u) * 64u + t] > z) { SortS[m * 64u + t] = SortS[(m - 1u) * 64u + t]; --m; }
+		SortS[m * 64u + t] = z;
 	}
+	for (uint n = 0; n < 64u; ++n) { BSortRW[k0 + n] = SortS[n * 64u + t]; }
 }
 
 // ---------------------------------------------------------------------------------------------
