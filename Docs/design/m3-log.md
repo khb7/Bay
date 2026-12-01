@@ -1234,3 +1234,11 @@ swash (b0 > 0) 전체 합 기준:
   - 처오름 · setup · S_inc · S_IG (tB2 vs cB0.5): 0.633 · 0.232 · 0.446 · 0.364 vs 0.633 · 0.232 · 0.446 · 0.363 m — 같음. NaN · 진동 없음. T1 너울 (tS2 vs cS0.5): 윗 swash +0.149 vs +0.155, 앞면 1:8.2 vs 1:8.1 — 같음 (안정).
   - θ_y 2 로도 회복은 3–4 %p 뿐 → **분기 ② (limiter 아님 — 극값 clipping · flux 확산)**. θ_y 는 무해하지만 효과가 작아 기본값으로 바꾸지 않음.
 - 다음 (분기대로): flux 쪽 문헌 (Kurganov–Lin anti-diffusion · LDCU · 저 Froude 보정) → 시험. 같이: y 재구성 무제한 (중앙 기울기, 진단용) 으로 clipping 몫과 flux 몫 분리.
+
+## 실행 #101 — 와도 감쇠 원인 분리 · 접선 운동량 upwind (2026-12-02, 분기 ② 진행)
+- 코드 (옵션, 기본은 이전과 같음): `-thetay=-1` y 기울기 무제한 중앙 차분 (물가는 minmod — 진단용) · `-tanup=1|2` 접선 운동량 flux 를 CU 확산 (a⁺a⁻/(a⁺−a⁻)·Δ(hu_t), 계수 ~√gh/2) 대신 질량 flux 부호로 upwind: F_t = F_h · u_t,L|R (HLLC 의 접선 처리, Toro 2001). 1 = y 면만 · 2 = x · y 면.
+- 분기 (실행 전, 기준 vB0.05 cg10 · 51.2 m 풍파 dy 0.5):
+  - 무제한 (dBunl) 이 −10 % 안으로 회복 → 주원인은 극값 clipping → 극값 보존형 limiter 문헌. 회복 미미 → flux 쪽 확정.
+  - tanup (dBt1 · dBt2) 이 −10 % 안 + 처오름 · setup · S_IG · V(x) < 5 % + 안정 (dSt1 swash morph T1 · NaN 없음) → 그 설정을 기본으로 (flux 문헌 결과 확인 뒤). 고운 격자 기준도 tanup 으로 바뀌면 (fBt2 vs vB0.05 > 5 %) 기준을 fBt2 cg10 으로 다시 비교.
+  - 둘 다 부족 → dy 0.25 (aspect 5).
+- 실행: dBunl · dBt1 · dBt2 · dSt1 (12.8 m 너울 morph, tanup 1) · fBt2 (dy 0.05 + tanup 2).
