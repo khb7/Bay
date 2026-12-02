@@ -163,7 +163,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 {
 	const float Dx = 0.05f;
 	int32 NX = 512; FParse::Value(Cmd, TEXT("wavecells="), NX);
-	// 안쪽 해안 방향 폭 · 칸 (papers D-M7-54 수렴 시험): `-inwidth=` (m, 기본 NX/2 · 5 cm = 12.8 m) · `-indy=` (m, 기본 5 cm). 커맨드릿 분석용 — 게임 메시는 아직 dx = dy 가정
+	// 안쪽 해안 방향 폭 · 칸 (papers D-M7-54 수렴 시험): `-inwidth=` (m, 기본 NX/2 · 5 cm = 12.8 m) · `-indy=` (m, 기본 5 cm). 커맨드릿 · 게임 둘 다 (게임 메시 · 재질 · 도구 dx ≠ dy 지원, m3-log #103 — `-wavesand` 입자는 dx = dy 만)
 	double InW = (NX / 2) * Dx, DyIn = Dx; FParse::Value(Cmd, TEXT("inwidth="), InW); FParse::Value(Cmd, TEXT("indy="), DyIn);
 	const int32 NY = FMath::Max(4, FMath::RoundToInt(InW / DyIn));
 	const float Dy = (float)(InW / NY);
@@ -380,7 +380,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	const TCHAR* Cmd = FCommandLine::Get();
 	FWaveScene Sc;
 	BuildWaveScene(Cmd, Sc);
-	NX = Sc.NX; NY = Sc.NY; BCorner = Sc.BCorner; BCellV = Sc.BCellV; H0 = Sc.H0; Hs = Sc.Hs; bZone = Sc.G.FricX > 0.f; Xs0 = (float)Sc.Xs;
+	NX = Sc.NX; NY = Sc.NY; Dy = Sc.Dy; BCorner = Sc.BCorner; BCellV = Sc.BCellV; H0 = Sc.H0; Hs = Sc.Hs; bZone = Sc.G.FricX > 0.f; Xs0 = (float)Sc.Xs;
 	FSandGridGpuInit& G = Sc.G;
 	const double Xs = Sc.Xs;
 	// T6: 게임은 모래 켬 — 판 구덩이가 사태로 무너져야 한다. 측정 경로 기본은 그대로 (BuildWaveScene). -nomorph 로 끔
@@ -405,7 +405,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	Mesh = NewObject<UProceduralMeshComponent>(Actor);
 	Actor->SetRootComponent(Mesh);
 	Mesh->RegisterComponent();
-	Actor->SetActorLocation(FVector(300.0, -NY * Dx * 50.0, (Sc.bNest ? FMath::Max(H0, Sc.GO.BoundaryDepth) : H0) * 100.0 + 2.0));   // nesting 이면 바깥 격자 최대 수심 기준 — 안 그러면 바깥 바닥 (최대 3.3 m) 이 맵 바닥판 아래에 묻혀 체크무늬가 보임 (m3-log #76)   // 가장 깊은 곳이 바닥판(z = 0) 위로
+	Actor->SetActorLocation(FVector(300.0, -NY * Dy * 50.0, (Sc.bNest ? FMath::Max(H0, Sc.GO.BoundaryDepth) : H0) * 100.0 + 2.0));   // nesting 이면 바깥 격자 최대 수심 기준 — 안 그러면 바깥 바닥 (최대 3.3 m) 이 맵 바닥판 아래에 묻혀 체크무늬가 보임 (m3-log #76)   // 가장 깊은 곳이 바닥판(z = 0) 위로
 	GridBase = Actor->GetActorLocation();
 	FBeachSkyLayout SkyL; SkyL.Base = GridBase;
 	TArray<FVector> TV; TArray<int32> Tri; TArray<FVector> Nrm; TArray<FVector2D> UV; TArray<FProcMeshTangent> Tan;
@@ -413,10 +413,10 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	for (int32 vj = 0; vj < VY; ++vj)
 	for (int32 vi = 0; vi < VX; ++vi)
 	{
-		TV.Add(FVector(vi * Step * Dx * 100.0, vj * Step * Dx * 100.0, Corner(vi, vj) * 100.0));
+		TV.Add(FVector(vi * Step * Dx * 100.0, vj * Step * Dy * 100.0, Corner(vi, vj) * 100.0));
 		const float zx = Corner(FMath::Min(vi + 1, VX - 1), vj) - Corner(FMath::Max(vi - 1, 0), vj);
 		const float zy = Corner(vi, FMath::Min(vj + 1, VY - 1)) - Corner(vi, FMath::Max(vj - 1, 0));
-		Nrm.Add(FVector(-zx, -zy, 2.0 * Step * Dx).GetSafeNormal());
+		Nrm.Add(FVector(-zx / (2.0 * Step * Dx), -zy / (2.0 * Step * Dy), 1.0).GetSafeNormal());
 		UV.Add(FVector2D(vi, vj));
 	}
 	for (int32 vj = 0; vj + 1 < VY; ++vj)
@@ -432,13 +432,13 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	{
 		int32 Tiles = 2; FParse::Value(Cmd, TEXT("tiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 8);
 		// 옆 장은 정점 4 칸 (20 cm) 간격 — 가운데 장만 촘촘히 (렌더 스레드 +3.6 ms → 줄임, m3-log #66)
-		const int32 Sd = 4, SX = NX / Sd + 1, SY = NY / Sd + 1;
+		const int32 Sd = 4, SdY = FMath::Max(1, FMath::RoundToInt(Sd * Dx / Dy)), SX = NX / Sd + 1, SY = NY / SdY + 1;   // y 도 ~20 cm (dy 가 굵으면 칸마다)
 		TArray<FVector> SV, SN; TArray<FVector2D> SU; TArray<int32> ST;
 		for (int32 sj = 0; sj < SY; ++sj)
 		for (int32 si = 0; si < SX; ++si)
 		{
-			const int32 ci = FMath::Min(si * Sd, NX), cj = FMath::Min(sj * Sd, NY);
-			SV.Add(FVector(ci * Dx * 100.0, cj * Dx * 100.0, BCorner[cj * (NX + 1) + ci] * 100.0));
+			const int32 ci = FMath::Min(si * Sd, NX), cj = FMath::Min(sj * SdY, NY);
+			SV.Add(FVector(ci * Dx * 100.0, cj * Dy * 100.0, BCorner[cj * (NX + 1) + ci] * 100.0));
 			SN.Add(FVector::UpVector);
 			SU.Add(FVector2D((double)ci / NX, (double)cj / NY));
 		}
@@ -448,7 +448,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		{
 			if (t == 0) { continue; }
 			const int32 Off = TV.Num();
-			for (int32 v = 0; v < SV.Num(); ++v) { TV.Add(SV[v] + FVector(0.0, t * NY * Dx * 100.0, 0.0)); Nrm.Add(SN[v]); UV.Add(SU[v]); }
+			for (int32 v = 0; v < SV.Num(); ++v) { TV.Add(SV[v] + FVector(0.0, t * NY * Dy * 100.0, 0.0)); Nrm.Add(SN[v]); UV.Add(SU[v]); }
 			for (int32 q = 0; q < ST.Num(); ++q) { Tri.Add(ST[q] + Off); }
 		}
 	}
@@ -469,6 +469,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		UMaterialInstanceDynamic* D = UMaterialInstanceDynamic::Create(Base, this);
 		D->SetTextureParameterValue(TEXT("GridTex"), GridRt);
 		D->SetScalarParameterValue(TEXT("CellCm"), Dx * 100.f);
+		D->SetScalarParameterValue(TEXT("CellYCm"), Dy * 100.f);   // 해안 방향 칸 (m3-log #103)
 		Mesh->SetMaterial(Section, D);
 	};
 	Mid(SandMaterial::SandGridPath(), 0, TEXT("M_SandGrid"));
@@ -524,6 +525,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 			UMaterialInstanceDynamic* D = UMaterialInstanceDynamic::Create(Base, this);
 			D->SetTextureParameterValue(TEXT("GridTex"), OuterRt);
 			D->SetScalarParameterValue(TEXT("CellCm"), O.Dx * 100.f);
+			D->SetScalarParameterValue(TEXT("CellYCm"), O.Dy * 100.f);
 			OuterMesh->SetMaterial(Section, D);
 		};
 		OMid(SandMaterial::SandGridPath(), 0, TEXT("M_SandGrid"));
@@ -538,7 +540,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		const float Lb = FMath::Max(0.f, (Zt - Z0) / Mb), L = Lb + Flat;
 		const int32 BX = FMath::CeilToInt(L / Bs) + 1;
 		int32 Tiles = 2; FParse::Value(Cmd, TEXT("tiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 8);
-		const float Y0 = -Tiles * NY * Dx, Y1 = (Tiles + 1) * NY * Dx;
+		const float Y0 = -Tiles * NY * Dy, Y1 = (Tiles + 1) * NY * Dy;
 		const int32 BY = FMath::CeilToInt((Y1 - Y0) / 0.5f) + 1;
 		AActor* BA = World.SpawnActor<AActor>();
 		UProceduralMeshComponent* BM = NewObject<UProceduralMeshComponent>(BA);
@@ -563,7 +565,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		// 배경 (papers D-L1): 메시가 덮는 범위 밖을 바다 · 땅 평면으로, 템플릿 산 숨김, 구름 fair-weather cumulus. -keepterrain 이면 예전 그대로
 		int32 Tiles = 2; FParse::Value(Cmd, TEXT("tiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 8);
 		if (SkyL.LandZ == 0.0) { SkyL.LandZ = BCorner[0] * 100.0; }
-		SkyL.Inner = FBox2D(FVector2D(SkyL.LandBackX, -Tiles * NY * Dx * 100.0), FVector2D(NX * Dx * 100.0, (Tiles + 1) * NY * Dx * 100.0));
+		SkyL.Inner = FBox2D(FVector2D(SkyL.LandBackX, -Tiles * NY * Dy * 100.0), FVector2D(NX * Dx * 100.0, (Tiles + 1) * NY * Dy * 100.0));
 		SkyL.ShoreX = NX * Dx * 100.0;
 		for (int32 i = 0; i < NX; ++i) { if (BCorner[i] > 0.f && BCorner[i + 1] <= 0.f) { SkyL.ShoreX = (i + BCorner[i] / (BCorner[i] - BCorner[i + 1])) * Dx * 100.0; break; } }
 		Sky.Setup(World, Cmd, SkyL, this);
@@ -579,8 +581,8 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	const FVector Base = Actor->GetActorLocation();
 	const bool bLand = FParse::Param(Cmd, TEXT("camland"));   // 확인용: 바다에서 땅 (후빈) 쪽을 봄
 	const bool bTop = FParse::Param(Cmd, TEXT("camtop"));   // 확인용: 바깥 격자 위에서 비스듬히 내려다봄 (m3-log #76)
-	const FVector Eye = bTop ? Base + FVector(3000.0, NY * Dx * 50.0 - 6000.0, 3500.0) : Base + (bLand ? FVector(Xs * 100.0 + 600.0, NY * Dx * 50.0, 250.0) : FVector(Xs * 100.0 - 700.0, NY * Dx * 50.0, 300.0));
-	const FVector Look = bTop ? Base + FVector(10000.0, NY * Dx * 50.0, -200.0) : Base + (bLand ? FVector(-1500.0, NY * Dx * 50.0, 100.0) : FVector(Xs * 100.0 + 500.0, NY * Dx * 50.0, 0.0));
+	const FVector Eye = bTop ? Base + FVector(3000.0, NY * Dy * 50.0 - 6000.0, 3500.0) : Base + (bLand ? FVector(Xs * 100.0 + 600.0, NY * Dy * 50.0, 250.0) : FVector(Xs * 100.0 - 700.0, NY * Dy * 50.0, 300.0));
+	const FVector Look = bTop ? Base + FVector(10000.0, NY * Dy * 50.0, -200.0) : Base + (bLand ? FVector(-1500.0, NY * Dy * 50.0, 100.0) : FVector(Xs * 100.0 + 500.0, NY * Dy * 50.0, 0.0));
 	const FRotator Rot = (Look - Eye).Rotation();
 	Yaw = (float)Rot.Yaw; Pitch = (float)Rot.Pitch;
 	Cam = World.SpawnActor<ACameraActor>(Eye, Rot);
@@ -593,7 +595,11 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		FInputModeGameAndUI Mode; Mode.SetHideCursorDuringCapture(false);
 		PC->SetInputMode(Mode);
 	}
-	if (FParse::Param(Cmd, TEXT("wavesand"))) { InitSand(Cmd); }
+	if (FParse::Param(Cmd, TEXT("wavesand")))
+	{
+		if (FMath::Abs(Dy - Dx) > 1e-4f) { UE_LOG(LogSandWaves, Warning, TEXT("-wavesand 는 dx = dy 격자만 (지금 dy %.2f m) — 입자 모래 끔"), Dy); }
+		else { InitSand(Cmd); }
+	}
 	FParse::Value(Cmd, TEXT("sandwavesshot="), ShotPath);
 	ShotTimes = { 20.f, 35.f, 50.f };
 	{ float End = 50.f; if (FParse::Value(Cmd, TEXT("sandwavesend="), End) && End > 50.f) { ShotTimes = { 20.f, 35.f, 50.f, End }; } }   // 세굴 — 처오름 여러 번
@@ -646,7 +652,7 @@ bool USandWavesSubsystem::PickBed(const FVector& O, const FVector& Dir, FVector2
 	for (double T = 0.0; T < 200.0; T += Step1)
 	{
 		const FVector P = P0 + Dir * T;
-		const int32 i = FMath::RoundToInt(P.X / Dx), j = FMath::RoundToInt(P.Y / Dx);
+		const int32 i = FMath::RoundToInt(P.X / Dx), j = FMath::RoundToInt(P.Y / Dy);
 		if (i < 0 || j < 0 || i > NX || j > NY) { continue; }
 		const float B = BCorner[j * (NX + 1) + i];
 		if (P.Z <= B) { OutXY = FVector2f((float)P.X, (float)P.Y); OutZ = B; return true; }
@@ -710,7 +716,7 @@ void USandWavesSubsystem::ApplyStamp(const FSandToolStamp& T)
 void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 {
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp)) { BrushR = FMath::Min(0.8f, BrushR * 1.15f); }
-	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { BrushR = FMath::Max(2.f * Dx, BrushR / 1.15f); }   // 칸 두 개 아래는 격자가 못 그린다
+	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { BrushR = FMath::Max(2.f * FMath::Max(Dx, Dy), BrushR / 1.15f); }   // 칸 두 개 아래는 격자가 못 그린다 (굵은 쪽 칸 기준)
 	int32 Tool = -1;
 	FVector2f XY = FVector2f::ZeroVector;
 	float Z = 0.f;
@@ -718,9 +724,9 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 	if (bToolTest)
 	{
 		// 자동 시험: 물가 위 마른 땅 — 20~25 s 파기 · 25~30 s 옆에 쌓기 · 30~33 s 구덩이에 물
-		XY = FVector2f(Xs1 - 2.5f, NY * Dx * (SimTime < 25.f || SimTime >= 30.f ? 0.5f : 0.56f));
+		XY = FVector2f(Xs1 - 2.5f, NY * Dy * (SimTime < 25.f || SimTime >= 30.f ? 0.5f : 0.56f));
 		Tool = SimTime >= 20.f && SimTime < 25.f ? 0 : SimTime >= 25.f && SimTime < 30.f ? 1 : SimTime >= 30.f && SimTime < 33.f ? 2 : -1;
-		Z = BCorner[FMath::RoundToInt(XY.Y / Dx) * (NX + 1) + FMath::RoundToInt(XY.X / Dx)];
+		Z = BCorner[FMath::RoundToInt(XY.Y / Dy) * (NX + 1) + FMath::RoundToInt(XY.X / Dx)];
 		bHit = true;
 	}
 	else if (ShotPath.IsEmpty())   // 자동 측정 (스크린샷 실행) 은 마우스를 안 봄 — 커서 원 (CompositeDebugPrimitives ~0.2 ms) · 클릭이 측정을 흔들었다 (perf-01 p9)
@@ -745,7 +751,7 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 			T.Radius = BrushR;
 			// 세기는 격자 손맛 임시값 — 사용자 화면 판정 (M2 세기 0.15 는 5 cm 칸에서 프레임당 3 cm 로 너무 빠름)
 			if (Tool == 0) { T.Kind = ESandTool::Dig; T.Strength = 0.02f * Mul / K; }
-			else if (Tool == 1) { T.Kind = ESandTool::Pile; T.Radius = FMath::Max(2.f * Dx, 0.4f * BrushR); T.Strength = (bPileParticles ? 4.f : 40.f) * Mul / K; }   // 입자 쌓기 = M2 놀이와 같은 프레임당 4 개 (한 번에 기둥이 서지 않게)
+			else if (Tool == 1) { T.Kind = ESandTool::Pile; T.Radius = FMath::Max(2.f * FMath::Max(Dx, Dy), 0.4f * BrushR); T.Strength = (bPileParticles ? 4.f : 40.f) * Mul / K; }   // 입자 쌓기 = M2 놀이와 같은 프레임당 4 개 (한 번에 기둥이 서지 않게)
 			else { T.Kind = ESandTool::Pour; T.WetAdd = 0.02f * Mul / K; }
 			ApplyStamp(T);
 		}
@@ -766,7 +772,7 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 
 float USandWavesSubsystem::BedAt(const TArray<float>& Bc, float X, float Y) const
 {
-	const float Gx = FMath::Clamp(X / Dx, 0.f, (float)NX), Gy = FMath::Clamp(Y / Dx, 0.f, (float)NY);
+	const float Gx = FMath::Clamp(X / Dx, 0.f, (float)NX), Gy = FMath::Clamp(Y / Dy, 0.f, (float)NY);
 	const int32 i = FMath::Min((int32)Gx, NX - 1), j = FMath::Min((int32)Gy, NY - 1);
 	const float u = Gx - i, v = Gy - j; const int32 W1 = NX + 1;
 	return FMath::Lerp(FMath::Lerp(Bc[j * W1 + i], Bc[j * W1 + i + 1], u), FMath::Lerp(Bc[(j + 1) * W1 + i], Bc[(j + 1) * W1 + i + 1], u), v);
@@ -958,8 +964,8 @@ void USandWavesSubsystem::UpdateSand()
 		}
 		for (int32 c = 0; c < Bc.Num(); ++c) { Bc[c] -= Sc[c]; }   // 모래 b (입자 지면)
 		double DbVol = 0.0;   // M4 T5: 격자 모래 부피 변화 (꼭짓점 Δb · 칸 넓이, 내부 꼭짓점 합 = 부피) + 부유사 (hC / (1 − p))
-		for (int32 c = 0; c < Bc.Num(); ++c) { DbVol += ((double)Bc[c] - BCorner[c]) * Dx * Dx; }
-		double SusVol = 0.0; { TArray<float> Ss; Grid->DownloadSus(Ss); for (float s : Ss) { SusVol += (double)s * Dx * Dx / (1.0 - 0.4); } }
+		for (int32 c = 0; c < Bc.Num(); ++c) { DbVol += ((double)Bc[c] - BCorner[c]) * Dx * Dy; }
+		double SusVol = 0.0; { TArray<float> Ss; Grid->DownloadSus(Ss); for (float s : Ss) { SusVol += (double)s * Dx * Dy / (1.0 - 0.4); } }
 		const float R = Sand->GetParams().Radius;
 		float MinGap = 1e9f, Top = -1e9f; int32 Alive = 0, InPit = 0, Bad = 0;
 		for (const FVector4f& X : SandPos)
@@ -1151,7 +1157,7 @@ void USandWavesSubsystem::UpdateSwash()
 			if (h > 0.003f) { Shore = FMath::Min(Shore, i); }
 		}
 		UE_LOG(LogSandWaves, Display, TEXT("T3 진단 %.0fs: 물 부피 %.2f m³ · 경계 근처 평균 수위 %+.3f m · 물 닿은 땅 쪽 끝 x %.2f m (정지 물가 %.2f)"),
-			SimTime, V * Dx * Dx, Lev / FMath::Max(1, Nl), Shore * Dx, Xs0);
+			SimTime, V * Dx * Dy, Lev / FMath::Max(1, Nl), Shore * Dx, Xs0);
 	}
 }
 

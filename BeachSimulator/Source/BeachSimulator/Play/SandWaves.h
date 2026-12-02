@@ -70,7 +70,7 @@ private:
 	TObjectPtr<class ACameraActor> Cam = nullptr;
 
 	int32 NX = 0, NY = 0, Step = 1;       // 메시는 Step 칸마다 정점
-	float Dx = 0.05f;
+	float Dx = 0.05f, Dy = 0.05f;           // Dy: 해안 방향 칸 (`-indy=`, m3-log #103 — 340 m 안쪽은 0.5)
 	TArray<float> BCorner, BCellV;         // m
 	FSwashZone Swash; bool bZone = false; float Xs0 = 0.f;
 	TArray<float> LastW;                   // 비동기 수면 (1 s 마다, swash · 진단)

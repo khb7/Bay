@@ -191,8 +191,12 @@ bool SandMaterial::Build(const FString& PackagePath, FString& OutMessage, bool b
 			"const float2 d = 1.0 / float2(Wd, Ht);\n"
 			"const float zx = Tex.SampleLevel(TexSampler, Uv + float2(d.x, 0), 0).z - Tex.SampleLevel(TexSampler, Uv - float2(d.x, 0), 0).z;\n"
 			"const float zy = Tex.SampleLevel(TexSampler, Uv + float2(0, d.y), 0).z - Tex.SampleLevel(TexSampler, Uv - float2(0, d.y), 0).z;\n"
-			"return normalize(float3(-zx * 100.0 / (2.0 * Cell) + clamp(Grain.x, -0.3, 0.3), -zy * 100.0 / (2.0 * Cell) + clamp(Grain.y, -0.3, 0.3), 1.0));"), 700);
-		Nb->Inputs.SetNum(4);
+			"const float Cy = CellY > 0.0 ? CellY : Cell;\n"   // 해안 방향 칸 (m3-log #103, 0 = Cell)
+			"return normalize(float3(-zx * 100.0 / (2.0 * Cell) + clamp(Grain.x, -0.3, 0.3), -zy * 100.0 / (2.0 * Cy) + clamp(Grain.y, -0.3, 0.3), 1.0));"), 700);
+		UMaterialExpressionScalarParameter* CellYP = AddExpr<UMaterialExpressionScalarParameter>(M, -700, 380);
+		CellYP->ParameterName = TEXT("CellYCm"); CellYP->DefaultValue = 0.f;
+		Nb->Inputs.SetNum(5);
+		Nb->Inputs[4].InputName = TEXT("CellY"); Nb->Inputs[4].Input.Connect(0, CellYP);
 		Nb->Inputs[2].InputName = TEXT("Cell"); Nb->Inputs[2].Input.Connect(0, CellP);
 		Nb->Inputs[3].InputName = TEXT("Grain"); Nb->Inputs[3].Input.Connect(0, Call);
 		Ed->Normal.Connect(0, Nb);
@@ -264,12 +268,16 @@ bool SandMaterial::BuildWater(const FString& PackagePath, FString& OutMessage)
 	CellCm->ParameterName = TEXT("CellCm"); CellCm->DefaultValue = 5.f;
 	UMaterialExpressionCustom* Nrm = AddGridCustom(M, GridTex, CMOT_Float3, TEXT(
 		"float Wd, Ht; Tex.GetDimensions(Wd, Ht);\n"
-		"const float K = max(25.0 / Cell, 1.0); const float2 d = K / float2(Wd, Ht);\n"
+		"const float Cy = CellY > 0.0 ? CellY : Cell;\n"   // 해안 방향 칸 (m3-log #103, 0 = Cell)
+		"const float K = max(25.0 / Cell, 1.0), Ky = max(25.0 / Cy, 1.0); const float2 d = float2(K / Wd, Ky / Ht);\n"
 		"const float zx = Tex.SampleLevel(TexSampler, Uv + float2(d.x, 0), 0).x - Tex.SampleLevel(TexSampler, Uv - float2(d.x, 0), 0).x;\n"
 		"const float zy = Tex.SampleLevel(TexSampler, Uv + float2(0, d.y), 0).x - Tex.SampleLevel(TexSampler, Uv - float2(0, d.y), 0).x;\n"
-		"return normalize(float3(-zx * 100.0, -zy * 100.0, 2.0 * Cell * K));"), 300);
-	Nrm->Inputs.SetNum(3);
+		"return normalize(float3(-zx * 100.0 / (2.0 * Cell * K), -zy * 100.0 / (2.0 * Cy * Ky), 1.0));"), 300);
+	UMaterialExpressionScalarParameter* CellYCm = AddExpr<UMaterialExpressionScalarParameter>(M, -1300, 380);
+	CellYCm->ParameterName = TEXT("CellYCm"); CellYCm->DefaultValue = 0.f;
+	Nrm->Inputs.SetNum(4);
 	Nrm->Inputs[2].InputName = TEXT("Cell"); Nrm->Inputs[2].Input.Connect(0, CellCm);
+	Nrm->Inputs[3].InputName = TEXT("CellY"); Nrm->Inputs[3].Input.Connect(0, CellYCm);
 	Ed->Normal.Connect(0, Nrm);
 	M->bTangentSpaceNormal = false;
 	// 앞면 표현 (m3-log #65, 시각 처리 — 계산 결과는 그대로): 높이를 해안 쪽 0.25 m 간격 5 탭 (폭 ~1 m) 으로 편다 — 실측 roller 기울기 0.2–0.3 (Haller & Catalán 재분석, D-M7-5) 에서 bore 0.2–0.3 m 의 앞면 폭 ~1 m. NSWE 충격파의 1–2 칸 수직 단은 모델 특성 (Tissier 2012)
@@ -302,7 +310,8 @@ bool SandMaterial::BuildWater(const FString& PackagePath, FString& OutMessage)
 		"if (t.y <= 0.003) return 0.0;\n"
 		"const float F = saturate(t.w - 1.0);\n"
 		"float Wd, Ht; Tex.GetDimensions(Wd, Ht);\n"
-		"const float2 P = Uv * float2(Wd, Ht) * Cell * 0.01;\n"   // m
+		"const float Cy = CellY > 0.0 ? CellY : Cell;\n"
+		"const float2 P = Uv * float2(Wd * Cell, Ht * Cy) * 0.01;\n"   // m
 		"float n = 0, a = 0.5, f = 1.6;\n"
 		"[unroll] for (int o = 0; o < 4; ++o) {\n"
 		"  const float2 q = P * f + float2(0.13, 0.07) * Tm * f;\n"
@@ -313,9 +322,10 @@ bool SandMaterial::BuildWater(const FString& PackagePath, FString& OutMessage)
 		"  float h11 = frac(sin(dot(i0 + float2(1, 1), float2(127.1, 311.7))) * 43758.5);\n"
 		"  n += a * lerp(lerp(h00, h10, u.x), lerp(h01, h11, u.x), u.y); a *= 0.5; f *= 2.1; }\n"
 		"n /= 0.9375;\n"
-		"const float K = max(25.0 / Cell, 1.0); const float2 d = K / float2(Wd, Ht);" "const float gx = (Tex.SampleLevel(TexSampler, Uv + float2(d.x, 0), 0).x - Tex.SampleLevel(TexSampler, Uv - float2(d.x, 0), 0).x) / (0.02 * Cell * K);" "const float gy = (Tex.SampleLevel(TexSampler, Uv + float2(0, d.y), 0).x - Tex.SampleLevel(TexSampler, Uv - float2(0, d.y), 0).x) / (0.02 * Cell * K);" "const float Face = smoothstep(0.25, 0.5, length(float2(gx, gy)));" "const float Act = smoothstep(0.85, 0.95, F);" "const float Res = saturate(F / 0.8);" "return max(max(Act, Res * smoothstep(0.75 - 0.6 * Res, 0.95 - 0.5 * Res, n)), Face);"), -400);
-	Fm->Inputs.SetNum(4);
+		"const float K = max(25.0 / Cell, 1.0), Ky = max(25.0 / Cy, 1.0); const float2 d = float2(K / Wd, Ky / Ht);" "const float gx = (Tex.SampleLevel(TexSampler, Uv + float2(d.x, 0), 0).x - Tex.SampleLevel(TexSampler, Uv - float2(d.x, 0), 0).x) / (0.02 * Cell * K);" "const float gy = (Tex.SampleLevel(TexSampler, Uv + float2(0, d.y), 0).x - Tex.SampleLevel(TexSampler, Uv - float2(0, d.y), 0).x) / (0.02 * Cy * Ky);" "const float Face = smoothstep(0.25, 0.5, length(float2(gx, gy)));" "const float Act = smoothstep(0.85, 0.95, F);" "const float Res = saturate(F / 0.8);" "return max(max(Act, Res * smoothstep(0.75 - 0.6 * Res, 0.95 - 0.5 * Res, n)), Face);"), -400);
+	Fm->Inputs.SetNum(5);
 	Fm->Inputs[2].InputName = TEXT("Cell"); Fm->Inputs[2].Input.Connect(0, CellCm);
+	Fm->Inputs[4].InputName = TEXT("CellY"); Fm->Inputs[4].Input.Connect(0, CellYCm);
 	UMaterialExpressionTime* TmE = AddExpr<UMaterialExpressionTime>(M, -1300, -460);
 	Fm->Inputs[3].InputName = TEXT("Tm"); Fm->Inputs[3].Input.Connect(0, TmE);
 	UMaterialExpressionConstant3Vector* FoamC = AddExpr<UMaterialExpressionConstant3Vector>(M, -300, -260);
