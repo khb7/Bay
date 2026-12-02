@@ -67,6 +67,9 @@ private:
 	UPROPERTY()
 	TObjectPtr<class UProceduralMeshComponent> Mesh = nullptr;
 	UPROPERTY()
+	TArray<TObjectPtr<class UProceduralMeshComponent>> InnerMeshes;   // 안쪽 메시 조각 (넓은 안쪽은 해안 방향 조각, m3-log #105) — Mesh 가 첫 조각
+	int32 TilesDef = 2;                    // -tiles 기본 (넓은 안쪽이면 0)
+	UPROPERTY()
 	TObjectPtr<class ACameraActor> Cam = nullptr;
 
 	int32 NX = 0, NY = 0, Step = 1;       // 메시는 Step 칸마다 정점

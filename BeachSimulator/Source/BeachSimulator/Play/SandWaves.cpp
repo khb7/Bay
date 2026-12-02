@@ -428,9 +428,13 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	// T5: 정점은 처음 바닥 (경계 상자용), 실제 높이 · 색은 재질이 GridRt 에서 읽는다 (WPO)
 	for (int32 v = 0; v < TV.Num(); ++v) { UV[v] = FVector2D((double)(v % VX) * Step / NX, (double)(v / VX) * Step / NY); }
 	TArray<FColor> NoCol;
+	// 넓은 안쪽 (m3-log #105): 메시를 해안 방향 ChunkM 조각마다 컴포넌트로 → 화면 밖 조각은 컬링. 안쪽이 바깥 폭만큼 넓으면 옆 장도 기본 0 (#104: 장만 빼도 −1.8 ms)
+	float ChunkM = NY * Dy >= 60.f ? 20.f : 0.f; FParse::Value(Cmd, TEXT("meshchunk="), ChunkM);
+	TilesDef = ChunkM > 0.f ? 0 : 2;
+	int32 TilesIn = TilesDef; FParse::Value(Cmd, TEXT("tiles="), TilesIn); TilesIn = FMath::Clamp(TilesIn, 0, 8);
+	const int32 NMainV = TV.Num(), NMainT = Tri.Num();
 	// 파도 모양 (m3-log #61): y 는 주기 경계라 같은 UV 의 판을 옆으로 이어 붙이면 이음매가 없다 — 영역 옆면 (수직 벽) 이 안 보이게. -tiles= (한쪽 장 수, 기본 2)
 	{
-		int32 Tiles = 2; FParse::Value(Cmd, TEXT("tiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 8);
 		// 옆 장은 정점 4 칸 (20 cm) 간격 — 가운데 장만 촘촘히 (렌더 스레드 +3.6 ms → 줄임, m3-log #66)
 		const int32 Sd = 4, SdY = FMath::Max(1, FMath::RoundToInt(Sd * Dx / Dy)), SX = NX / Sd + 1, SY = NY / SdY + 1;   // y 도 ~20 cm (dy 가 굵으면 칸마다)
 		TArray<FVector> SV, SN; TArray<FVector2D> SU; TArray<int32> ST;
@@ -444,7 +448,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		}
 		for (int32 sj = 0; sj + 1 < SY; ++sj)
 		for (int32 si = 0; si + 1 < SX; ++si) { const int32 q = sj * SX + si; ST.Append({ q, q + SX, q + 1, q + 1, q + SX, q + SX + 1 }); }
-		for (int32 t = -Tiles; t <= Tiles; ++t)
+		for (int32 t = -TilesIn; t <= TilesIn; ++t)
 		{
 			if (t == 0) { continue; }
 			const int32 Off = TV.Num();
@@ -452,9 +456,52 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 			for (int32 q = 0; q < ST.Num(); ++q) { Tri.Add(ST[q] + Off); }
 		}
 	}
-	Mesh->CreateMeshSection(0, TV, Tri, Nrm, UV, NoCol, Tan, false);
-	Mesh->CreateMeshSection(1, TV, Tri, Nrm, UV, NoCol, Tan, false);
-	Mesh->SetBoundsScale(2.f);
+	InnerMeshes.Reset();
+	if (ChunkM <= 0.f)
+	{
+		Mesh->CreateMeshSection(0, TV, Tri, Nrm, UV, NoCol, Tan, false);
+		Mesh->CreateMeshSection(1, TV, Tri, Nrm, UV, NoCol, Tan, false);
+		Mesh->SetBoundsScale(2.f);
+		InnerMeshes.Add(Mesh);
+	}
+	else
+	{
+		// 조각 경계 줄은 양쪽에 같은 정점 (같은 UV · 위치) → WPO 뒤에도 틈 없음. 경계 상자는 BoundsScale (가로도 2 배 — 컬링이 둔해짐) 대신
+		// 삼각형이 안 쓰는 정점 2 개로 z 만 넓힘 (물 · 처오름은 처음 바닥보다 높다)
+		auto Build = [&](UProceduralMeshComponent* C, TArray<FVector>& V, TArray<int32>& T, TArray<FVector>& N, TArray<FVector2D>& U)
+		{
+			FBox Bx(V); const FVector Ce = Bx.GetCenter();
+			V.Add(FVector(Ce.X, Ce.Y, Bx.Min.Z - 50.0)); V.Add(FVector(Ce.X, Ce.Y, Bx.Max.Z + 300.0));
+			N.Add(FVector::UpVector); N.Add(FVector::UpVector); U.Add(FVector2D::ZeroVector); U.Add(FVector2D::ZeroVector);
+			C->CreateMeshSection(0, V, T, N, U, NoCol, Tan, false);
+			C->CreateMeshSection(1, V, T, N, U, NoCol, Tan, false);
+			InnerMeshes.Add(C);
+		};
+		auto NewComp = [&]() { UProceduralMeshComponent* C = NewObject<UProceduralMeshComponent>(Actor); C->SetupAttachment(Mesh); C->RegisterComponent(); return C; };
+		const int32 Rc = FMath::Max(1, FMath::RoundToInt(ChunkM / (Step * Dy)));
+		for (int32 r0 = 0; r0 + 1 < VY; r0 += Rc)
+		{
+			const int32 r1 = FMath::Min(r0 + Rc, VY - 1);
+			TArray<FVector> V, N; TArray<FVector2D> U; TArray<int32> T;
+			for (int32 vj = r0; vj <= r1; ++vj) for (int32 vi = 0; vi < VX; ++vi) { const int32 k = vj * VX + vi; V.Add(TV[k]); N.Add(Nrm[k]); U.Add(UV[k]); }
+			for (int32 vj = 0; vj < r1 - r0; ++vj) for (int32 vi = 0; vi + 1 < VX; ++vi) { const int32 a = vj * VX + vi, b = a + 1, c = a + VX, d = c + 1; T.Append({ a, c, b, b, c, d }); }
+			Build(r0 == 0 ? Mesh.Get() : NewComp(), V, T, N, U);
+		}
+		// 옆 장: 장마다 한 컴포넌트 (TV 의 NMainV 뒤, 장마다 같은 수)
+		const int32 NTile = 2 * TilesIn;
+		if (NTile > 0)
+		{
+			const int32 PerV = (TV.Num() - NMainV) / NTile, PerT = (Tri.Num() - NMainT) / NTile;
+			for (int32 t = 0; t < NTile; ++t)
+			{
+				const int32 Ov = NMainV + t * PerV, Ot = NMainT + t * PerT;
+				TArray<FVector> V(&TV[Ov], PerV), N(&Nrm[Ov], PerV); TArray<FVector2D> U(&UV[Ov], PerV); TArray<int32> T;
+				for (int32 q = 0; q < PerT; ++q) { T.Add(Tri[Ot + q] - Ov); }
+				Build(NewComp(), V, T, N, U);
+			}
+		}
+		UE_LOG(LogSandWaves, Display, TEXT("안쪽 메시 조각 %d 개 (%.0f m, 옆 장 %d)"), InnerMeshes.Num(), Rc * Step * Dy, NTile);
+	}
 	GridRt = NewObject<UTextureRenderTarget2D>(this);
 	GridRt->bCanCreateUAV = true;
 	GridRt->AddressX = GridRt->AddressY = TA_Clamp;
@@ -470,7 +517,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		D->SetTextureParameterValue(TEXT("GridTex"), GridRt);
 		D->SetScalarParameterValue(TEXT("CellCm"), Dx * 100.f);
 		D->SetScalarParameterValue(TEXT("CellYCm"), Dy * 100.f);   // 해안 방향 칸 (m3-log #103)
-		Mesh->SetMaterial(Section, D);
+		for (UProceduralMeshComponent* C : InnerMeshes) { C->SetMaterial(Section, D); }
 	};
 	Mid(SandMaterial::SandGridPath(), 0, TEXT("M_SandGrid"));
 	Mid(SandMaterial::WaterPath(), 1, TEXT("M_Water"));
@@ -539,7 +586,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		const float Z0 = BCorner[0], Zt = 2.53f, Mb = 0.059f, Flat = 30.f, Bs = 0.25f;
 		const float Lb = FMath::Max(0.f, (Zt - Z0) / Mb), L = Lb + Flat;
 		const int32 BX = FMath::CeilToInt(L / Bs) + 1;
-		int32 Tiles = 2; FParse::Value(Cmd, TEXT("tiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 8);
+		int32 Tiles = TilesDef; FParse::Value(Cmd, TEXT("tiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 8);
 		const float Y0 = -Tiles * NY * Dy, Y1 = (Tiles + 1) * NY * Dy;
 		const int32 BY = FMath::CeilToInt((Y1 - Y0) / 0.5f) + 1;
 		AActor* BA = World.SpawnActor<AActor>();
@@ -563,7 +610,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	}
 	{
 		// 배경 (papers D-L1): 메시가 덮는 범위 밖을 바다 · 땅 평면으로, 템플릿 산 숨김, 구름 fair-weather cumulus. -keepterrain 이면 예전 그대로
-		int32 Tiles = 2; FParse::Value(Cmd, TEXT("tiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 8);
+		int32 Tiles = TilesDef; FParse::Value(Cmd, TEXT("tiles="), Tiles); Tiles = FMath::Clamp(Tiles, 0, 8);
 		if (SkyL.LandZ == 0.0) { SkyL.LandZ = BCorner[0] * 100.0; }
 		SkyL.Inner = FBox2D(FVector2D(SkyL.LandBackX, -Tiles * NY * Dy * 100.0), FVector2D(NX * Dx * 100.0, (Tiles + 1) * NY * Dy * 100.0));
 		SkyL.ShoreX = NX * Dx * 100.0;
