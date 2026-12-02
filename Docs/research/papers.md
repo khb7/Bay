@@ -4902,6 +4902,7 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   1. **Drain → Update**: Drain 칸값 (Bollermann 배수 Δt) 은 Update 만 읽고, Update 는 경계마다 상류 칸 하나의 값만 쓴다 → Update 안에서 그 칸의 Drain 을 다시 계산 (자기 + 이웃 최대 4, 이웃의 Face · U · 바닥은 L1 에서). Drain 패스 (넓은 안쪽 0.42 ms) 와 Drain 버퍼 쓰기 · 읽기가 없어지고 계산이 같아 결과는 비트까지 같아야 한다.
   2. **2 단계 임시 + 복사 없애기**: 2 단계 Update 는 U0 를 자기 칸 하나만 읽으므로 (이웃은 U1) U0 에 제자리로 써도 경쟁이 없다 → UTmp 쓰기 + CopyU 패스 (넓은 안쪽 0.14 ms) 를 없앤다. U0 는 UAV 로만 묶고 읽기도 UAV 로.
   - 버퍼 형식 줄이기 (float4 → float3 · half) 는 모든 패스를 건드리므로 이 둘의 효과를 본 뒤.
+  3. **c10 — Level 을 U 의 빈 4 번째 성분에** (2026-12-02): U 는 float4 (w, p, q, 0) 로 .w 는 늘 0 이었고 (2 단계 Update 가 0 을 씀), Level (float2: 물가 수면 L, 물가 표시) 는 Face · Update 가 U 와 **같은 칸 번호로** 따로 읽는다 (칸당 8 B 둘째 스트림). 문헌은 GPU 에서 AoS 보다 SoA 를 권하지만 (연속 스레드가 연속 주소를 읽어야 묶여 읽힘 — 예: Cholla, Schneider & Robertson 2015 arXiv 1410.4194 ✓ 검색 요약; 적응 격자 쓰나미 GPU, arXiv 1901.06798 ✓ 검색 요약) 그 이유는 띄엄띄엄 읽기다. U 는 이미 float4 를 스레드마다 연속 16 B 로 읽으므로 묶여 읽히고, .w 는 이미 옮기는 바이트 안에 있다 → Level 을 거기 넣으면 둘째 스트림 (넓은 안쪽 3.7 MB) 이 공짜로 사라진다. 형식: 물가 칸만 .w = L, 나머지는 조용한 NaN 비트 0x7FC0DEAD (예전 LevelCS 가 그 칸에 L = w 를 쓰던 것과 같게 읽을 때 L = w) — 같은 값을 읽으므로 결과 비트까지 같아야 한다. 물가 칸 L 은 (64 h̄ + Σb)/m (m ≥ 1) 로 유한이라 표시와 안 겹친다. 남는 것: Face 출력 2 × 7.3 MB 가 Update 의 가장 큰 입력 — half 로 줄이면 물리가 바뀐다 (보류).
 
 ### D-P2. GPU 삼중대각 풀이 — 워프 셔플 · Thomas-PCR 혼합 (2026-12-02, perf-01 ng1 뒤)
 측정 근거: ng1 (Nsight) 에서 Solve · Eddy 의 1 · 2 위 정지가 `mio_throttle` (groupshared 명령 대기열) · `barrier`, DRAM 2–12 %. 줄 길이 — 바깥 x 835 (그룹 1024) · y 340 (512, 주기 → Sherman–Morrison 로 RHS 2 개), 안쪽 x 672 · y 256.

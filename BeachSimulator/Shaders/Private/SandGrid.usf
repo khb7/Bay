@@ -148,13 +148,21 @@ void Mirror(int i, int j, out uint oi, out uint oj, out float SgnU, out float Sg
 }
 
 // ---------------------------------------------------------------------------------------------
+#ifndef LEVEL_IN_U
+#define LEVEL_IN_U 0   // perf-01 c10: 1 이면 Level 을 U.w 에 (물가 칸만 L, 나머지는 LEVEL_NONE — 그 칸 L = w). Level 버퍼 (8 B/칸) 를 안 읽는다
+#endif
+#define LEVEL_NONE 0x7FC0DEADu   // 조용한 NaN 비트 — 물가 칸 L 은 유한
 // 물가 칸 수면 — 이선형 칸 위 max(0, L − B) 평균 (8×8 표본) 이 h̄ 가 되는 L (CPU CellLevel 은 이분법 — 같은 근)
 [numthreads(8, 8, 1)]
 void LevelCS(uint3 Tid : SV_DispatchThreadID)
 {
 	const uint i = Tid.x, j = Tid.y;
 	if (i >= NX || j >= NY) { return; }
+#if LEVEL_IN_U
+	const float w = UOutRW[Idx(i, j)].x;
+#else
 	const float w = URO[Idx(i, j)].x;
+#endif
 	float2 R = float2(w, 0.f);
 	if (bWetDry != 0u)
 	{
@@ -183,7 +191,11 @@ void LevelCS(uint3 Tid : SV_DispatchThreadID)
 			R = float2(L, 1.f);
 		}
 	}
+#if LEVEL_IN_U
+	UOutRW[Idx(i, j)].w = R.y > 0.5f ? R.x : asfloat(LEVEL_NONE);   // w 만 쓴다 (4 B)
+#else
 	LevelRW[Idx(i, j)] = R;
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -318,8 +330,13 @@ void Fetch(uint Axis, int c, uint m, out float w, out float q, out float r, out 
 	uint oi, oj; float Su, Sv;
 	Mirror(i, j, oi, oj, Su, Sv);
 	const float4 U = URO[Idx(oi, oj)];
+#if LEVEL_IN_U
+	bPart = asuint(U.w) != LEVEL_NONE;
+	w = U.x; L = bPart ? U.w : U.x;   // 물가 칸이 아니면 LevelCS 가 L = w 를 썼던 것과 같다
+#else
 	const float2 Lv = LevelRO[Idx(oi, oj)];
 	w = U.x; L = Lv.x; bPart = Lv.y > 0.5f;
+#endif
 	const float qu = U.y * Su, qv = U.z * Sv;
 	q = Axis == 0 ? qu : qv; r = Axis == 0 ? qv : qu;
 	// 이 칸의 진행 방향 두 경계 지형 (거울 칸이 아니라 원래 번호 기준 — CPU FaceB 의 clamp 와 같다)
