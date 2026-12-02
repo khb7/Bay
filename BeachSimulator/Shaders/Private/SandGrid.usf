@@ -429,12 +429,12 @@ void DtCS(uint3 Tid : SV_DispatchThreadID)
 	TimeRW[4] = Dt;   // 이번 Advance 의 최대 a/Δ — CPU 가 다음 프레임 서브스텝 수를 정한다
 }
 
-[numthreads(8, 8, 1)]
-void DrainCS(uint3 Tid : SV_DispatchThreadID)
+#ifndef UPDATE_FUSE
+#define UPDATE_FUSE 0   // perf-01 c9: 1 이면 UpdateCS 가 Drain 을 그 자리에서 · 2 단계 제자리 (FSandGridUpdateFuseCS)
+#endif
+// 칸 (i, j) 의 배수 Δt (Bollermann) — DrainCS 와 c9 합친 Update 가 같은 식을 부른다
+float DrainAt(uint i, uint j, float Dt)
 {
-	const uint i = Tid.x, j = Tid.y;
-	if (i >= NX || j >= NY) { return; }
-	const float Dt = TimeRO[0];
 	float Dr = Dt;
 	if (bWetDry != 0u)
 	{
@@ -443,13 +443,29 @@ void DrainCS(uint3 Tid : SV_DispatchThreadID)
 		const float h = URO[Idx(i, j)].x - BCell(i, j);
 		if (Out > 0.f) { Dr = min(Dt, max(0.f, h) / Out); }
 	}
-	DrainRW[Idx(i, j)] = Dr;
+	return Dr;
+}
+
+[numthreads(8, 8, 1)]
+void DrainCS(uint3 Tid : SV_DispatchThreadID)
+{
+	const uint i = Tid.x, j = Tid.y;
+	if (i >= NX || j >= NY) { return; }
+	DrainRW[Idx(i, j)] = DrainAt(i, j, TimeRO[0]);
 }
 
 float Scale(float H1, int kLeft, int kRight, float Dt)
 {
 	const int Up = H1 >= 0.f ? kLeft : kRight;
 	return (Up >= 0 && Dt > 0.f) ? DrainRO[Up] / Dt : 1.f;
+}
+
+// perf-01 c9 (UPDATE_FUSE): Drain 버퍼 대신 상류 칸의 배수 Δt 를 그 자리에서 (DrainAt — DrainCS 와 같은 식). bSelf: 상류가 이 칸, DrS: 이 칸 값
+float ScaleF(bool bSelf, bool bNb, uint ni, uint nj, float DrS, float Dt)
+{
+	if (!(Dt > 0.f)) { return 1.f; }
+	if (bSelf) { return DrS / Dt; }
+	return bNb ? DrainAt(ni, nj, Dt) / Dt : 1.f;
 }
 
 [numthreads(8, 8, 1)]
@@ -461,8 +477,18 @@ void UpdateCS(uint3 Tid : SV_DispatchThreadID)
 	const float Dt = TimeRO[0];
 	const float4 XL = FaceXRO[j * (NX + 1) + i], XR = FaceXRO[j * (NX + 1) + i + 1];
 	const float4 YL = FaceYRO[j * NX + i], YR = FaceYRO[(j + 1) * NX + i];
+#if UPDATE_FUSE
+	// 경계 flux 가 양 (+x · +y 로) 이면 상류는 왼쪽 · 아래 칸. 이 칸이 상류인 경계가 있으면 이 칸 값을 한 번만
+	const bool bSXL = !(XL.x >= 0.f), bSXR = XR.x >= 0.f, bSYL = !(YL.x >= 0.f), bSYR = YR.x >= 0.f;
+	const float DrS = (bSXL || bSXR || bSYL || bSYR) && Dt > 0.f ? DrainAt(i, j, Dt) : 0.f;
+	const float sXL = ScaleF(bSXL, i > 0, i - 1, j, DrS, Dt), sXR = ScaleF(bSXR, i + 1 < NX, i + 1, j, DrS, Dt);
+	const float sYL = ScaleF(bSYL, j > 0, i, j - 1, DrS, Dt), sYR = ScaleF(bSYR, j + 1 < NY, i, j + 1, DrS, Dt);
+	#define U0_AT(k) UOutRW[k]   // 2 단계 제자리: U0 를 이 칸만 읽고 같은 칸에 쓴다
+#else
 	const float sXL = Scale(XL.x, i > 0 ? (int)k - 1 : -1, (int)k, Dt), sXR = Scale(XR.x, (int)k, i + 1 < NX ? (int)k + 1 : -1, Dt);
 	const float sYL = Scale(YL.x, j > 0 ? (int)(k - NX) : -1, (int)k, Dt), sYR = Scale(YR.x, (int)k, j + 1 < NY ? (int)(k + NX) : -1, Dt);
+	#define U0_AT(k) U0RO[k]
+#endif
 	float3 L;
 	L.x = -((sXR * XR.x - sXL * XL.x) / Dx + (sYR * YR.x - sYL * YL.x) / Dy);
 	L.y = -((sXR * XR.y - sXL * XL.y + XR.z - XL.z) / Dx + (sYR * YR.w - sYL * YL.w) / Dy);
@@ -484,12 +510,12 @@ void UpdateCS(uint3 Tid : SV_DispatchThreadID)
 		// U · V 를 적분 (1 단계: UVRO = UV0 → UVRW = UV1 · 2 단계: UVRO = UV1, UVRW = UV0 제자리). P, Q 는 뒤 SolveCS 가, 마른 칸 · 마찰은 FixCS 가
 		const float2 Dd = L.yz + DispRO[k] + FsTRO[k];
 		if (Stage == 1) { O = float4(U.x + Dt * L.x, 0.f, 0.f, 0.f); UVRW[k] = UVRO[k] + Dt * Dd; }
-		else            { O = float4(0.5f * (U0RO[k].x + U.x + Dt * L.x), 0.f, 0.f, 0.f); UVRW[k] = 0.5f * (UVRW[k] + UVRO[k] + Dt * Dd); }
+		else            { O = float4(0.5f * (U0_AT(k).x + U.x + Dt * L.x), 0.f, 0.f, 0.f); UVRW[k] = 0.5f * (UVRW[k] + UVRO[k] + Dt * Dd); }
 		UOutRW[k] = O;
 		return;
 	}
 	if (Stage == 1) { O = float4(U.xyz + Dt * L, 0.f); }
-	else            { const float4 A = U0RO[k]; O = float4(0.5f * (A.xyz + U.xyz + Dt * L), 0.f); }
+	else            { const float4 A = U0_AT(k); O = float4(0.5f * (A.xyz + U.xyz + Dt * L), 0.f); }
 	const float h = O.x - BCell(i, j);
 	if (h < HDry) { O.y = 0.f; O.z = 0.f; }
 	else if (CfAt(i, h) > 0.f)
@@ -500,6 +526,7 @@ void UpdateCS(uint3 Tid : SV_DispatchThreadID)
 	}
 	UOutRW[k] = O;
 }
+#undef U0_AT
 
 // ---------------------------------------------------------------------------------------------
 // T3c — Madsen & Sørensen (1992) Boussinesq (Celeris 방식). CPU FSandGridCpu::Dst · ToU · SolveP · Dispersion 과 같은 식

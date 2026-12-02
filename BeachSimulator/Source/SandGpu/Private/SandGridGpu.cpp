@@ -198,6 +198,8 @@ END_SHADER_PARAMETER_STRUCT()
 // perf-01 c4: FaceX · FaceY 를 한 패스로 (1 = 합침, 0 = 예전 두 패스 — 같은 빌드에서 A/B 비교용)
 static TAutoConsoleVariable<int32> CVarSandGridFaceFuse(TEXT("r.SandGrid.FaceFuse"), 1, TEXT("SandGrid: FaceX/FaceY 를 한 패스로 (1) / 두 패스 (0)"), ECVF_RenderThreadSafe);
 // perf-01 c8: x 줄 분산 풀이 (64 < NX <= 1024) 를 Thomas-PCR 혼합 (SolveHybCS) 으로. 0 = 예전 PCR · 1 = 혼합 (기본, O.SolveX 60 → 18 µs) · 2 = 둘 다 돌려 비교 (다르면 NaN, 결과는 예전 값)
+// perf-01 c9: Drain 패스를 Update 안으로 (상류 칸 배수 Δt 를 그 자리에서) + 2 단계 Update 를 U0 제자리로 (UTmp · 복사 없음). 결과 비트까지 같음 (60 s 8 파일). 1 = 기본 (넓은 안쪽 서브스텝당 Update+Drain+복사 234 → 143 µs) · 0 = 예전
+static TAutoConsoleVariable<int32> CVarSandGridUpdateFuse(TEXT("r.SandGrid.UpdateFuse"), 1, TEXT("SandGrid: Drain 을 Update 에 합침 + 2 단계 제자리 (1) / 예전 (0)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSolveHyb(TEXT("r.SandGrid.SolveHyb"), 1, TEXT("SandGrid: x 줄 풀이 PCR (0) / Thomas-PCR 혼합 (1) / 비교 검사 (2)"), ECVF_RenderThreadSafe);
 
 #define GRID_SHADER(ClassName, EntryPoint) \
@@ -225,6 +227,20 @@ GRID_SHADER(FSandGridFaceXYCS, "FaceXYCS")
 GRID_SHADER(FSandGridDtCS,     "DtCS")
 GRID_SHADER(FSandGridDrainCS,  "DrainCS")
 GRID_SHADER(FSandGridUpdateCS, "UpdateCS")
+class FSandGridUpdateFuseCS : public FGlobalShader   // perf-01 c9
+{
+public:
+	using FParameters = FSandGridParams;
+	DECLARE_GLOBAL_SHADER(FSandGridUpdateFuseCS);
+	SHADER_USE_PARAMETER_STRUCT(FSandGridUpdateFuseCS, FGlobalShader);
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) { return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); }
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, Env);
+		Env.SetDefine(TEXT("UPDATE_FUSE"), 1);
+	}
+};
+IMPLEMENT_GLOBAL_SHADER(FSandGridUpdateFuseCS, "/Project/Private/SandGrid.usf", "UpdateCS", SF_Compute);
 GRID_SHADER(FSandGridBreakCS,  "BreakCS")
 GRID_SHADER(FSandGridEddyCS,   "EddyCS")
 GRID_SHADER(FSandGridRollerCS, "RollerCS")
@@ -951,29 +967,41 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 						FSandGridParams T = B; T.AMaxRO = GraphBuilder.CreateSRV(AM); T.TimeRW = GraphBuilder.CreateUAV(Tm);
 						AddGridPass<FSandGridDtCS>(GraphBuilder, RDG_EVENT_NAME("SandGridDt"), ShaderMap, T, FIntVector(1, 1, 1));
 					}
-					FSandGridParams D = B;
-					D.URO = GraphBuilder.CreateSRV(In);
-					D.FaceXRO = GraphBuilder.CreateSRV(FX); D.FaceYRO = GraphBuilder.CreateSRV(FY);
-					D.TimeRO = GraphBuilder.CreateSRV(Tm);
-					D.DrainRW = GraphBuilder.CreateUAV(Dr);
-					AddGridPass<FSandGridDrainCS>(GraphBuilder, RDG_EVENT_NAME("SandGridDrain"), ShaderMap, D, GC);
+					const bool bUpFuse = CVarSandGridUpdateFuse.GetValueOnRenderThread() != 0;   // perf-01 c9
+					if (!bUpFuse)
+					{
+						FSandGridParams D = B;
+						D.URO = GraphBuilder.CreateSRV(In);
+						D.FaceXRO = GraphBuilder.CreateSRV(FX); D.FaceYRO = GraphBuilder.CreateSRV(FY);
+						D.TimeRO = GraphBuilder.CreateSRV(Tm);
+						D.DrainRW = GraphBuilder.CreateUAV(Dr);
+						AddGridPass<FSandGridDrainCS>(GraphBuilder, RDG_EVENT_NAME("SandGridDrain"), ShaderMap, D, GC);
+					}
 					FSandGridParams Up = B; Up.Stage = Stage;
 					Up.URO = GraphBuilder.CreateSRV(In);
-					Up.U0RO = GraphBuilder.CreateSRV(U0);   // 2 단계만 읽는다 (1 단계는 URO 와 같은 U0 — 출력 U1 과 겹치지 않게)
+					if (!bUpFuse) { Up.U0RO = GraphBuilder.CreateSRV(U0); }   // 2 단계만 읽는다 (1 단계는 URO 와 같은 U0 — 출력 U1 과 겹치지 않게). c9 는 UOutRW (= U0) 로 읽음
 					Up.LevelRO = GraphBuilder.CreateSRV(Lv);
 					Up.FaceXRO = GraphBuilder.CreateSRV(FX); Up.FaceYRO = GraphBuilder.CreateSRV(FY);
-					Up.DrainRO = GraphBuilder.CreateSRV(Dr);
+					if (!bUpFuse) { Up.DrainRO = GraphBuilder.CreateSRV(Dr); }
 					Up.TimeRO = GraphBuilder.CreateSRV(Tm);
 					// 분산 버퍼 — 얕은 물만일 때도 묶는다 (셰이더가 분기 안에서 참조)
 					Up.DispRO = GraphBuilder.CreateSRV(Dp); Up.FsTRO = GraphBuilder.CreateSRV(FsT);
 					Up.UVRO = GraphBuilder.CreateSRV(Stage == 1 ? UV0 : UV1); Up.UVRW = GraphBuilder.CreateUAV(Stage == 1 ? UV1 : UV0);
 					if (Stage == 2)
 					{
-						// 2 단계: U0 = ½(U0 + U1 + Δt·L(U1)) — U0 를 읽으며 쓴다 → 임시에 쓰고 복사
-						FRDGBufferRef Tmp = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f), P.NX * P.NY), TEXT("SandGrid.UTmp"));
-						Up.UOutRW = GraphBuilder.CreateUAV(Tmp);
-						AddGridPass<FSandGridUpdateCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, GC);
-						AddCopyBufferPass(GraphBuilder, U0, Tmp);
+						// 2 단계: U0 = ½(U0 + U1 + Δt·L(U1)) — U0 를 읽으며 쓴다 → 임시에 쓰고 복사 (c9: U0 는 자기 칸만 읽으므로 제자리)
+						if (bUpFuse)
+						{
+							Up.UOutRW = GraphBuilder.CreateUAV(U0);
+							AddGridPass<FSandGridUpdateFuseCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, GC);
+						}
+						else
+						{
+							FRDGBufferRef Tmp = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f), P.NX * P.NY), TEXT("SandGrid.UTmp"));
+							Up.UOutRW = GraphBuilder.CreateUAV(Tmp);
+							AddGridPass<FSandGridUpdateCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, GC);
+							AddCopyBufferPass(GraphBuilder, U0, Tmp);
+						}
 						if (P.bDispersive)
 						{
 							AddSolve(UV0, U0);
@@ -984,7 +1012,8 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					else
 					{
 						Up.UOutRW = GraphBuilder.CreateUAV(Out);
-						AddGridPass<FSandGridUpdateCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC);
+						if (bUpFuse) { AddGridPass<FSandGridUpdateFuseCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
+						else { AddGridPass<FSandGridUpdateCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
 					}
 				}
 				if (P.bDispersive && P.BreakMode >= 2)

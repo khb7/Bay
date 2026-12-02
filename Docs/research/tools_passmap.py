@@ -1,7 +1,7 @@
 """perf-01 p4: Insights GPU CSV (r.RDG.Events=3, 이름이 'RDGEvent' 로만 나옴) 의 격자 패스를 코드 순서로 대응해 집계.
 게임 화면 기본 조건 (-sandwaves -nest -morph -sus, 바깥 분산 · BreakMode 3 · 형태변화/지하수 없음, 안쪽 NSWE · morph · sus · borekb · 지하수).
 SandGridGpu.cpp Run() 의 AddPass 순서 (Ts0/Ts1 람다는 GPU 이벤트 없음). 조건이 바뀌면 이 목록도 바꿔야 한다.
-사용: python tools_passmap.py <gpu.csv> [--c3] [--fuse]   (--c3: SedCell 순위 정렬 뒤 안쪽 서브스텝 24 패스 · --fuse: FaceXY 한 패스)
+사용: python tools_passmap.py <gpu.csv> [--c3] [--fuse] [--c9]   (--c9: Drain · CopyU 없음 · --c3: SedCell 순위 정렬 뒤 안쪽 서브스텝 24 패스 · --fuse: FaceXY 한 패스)
 """
 import bisect, collections, csv, statistics, sys
 OUT_PRE = ['O.TimeCopy', 'O.TimeCopy']
@@ -21,6 +21,10 @@ def fuse(sub):
     return [n.replace('FaceX', 'FaceXY') for n in sub if 'FaceY' not in n]
 if '--fuse' in sys.argv:
     OUT_SUB = fuse(OUT_SUB); IN_SUB = fuse(IN_SUB); IN_SUB_C3 = fuse(IN_SUB_C3)
+# perf-01 c9 뒤 (r.SandGrid.UpdateFuse 1): Drain 은 Update 안 · 2 단계 복사 (CopyU) 없음 — 바깥 22 · 안쪽 (c3 · fuse) 21
+if '--c9' in sys.argv:
+    c9 = lambda sub: [n for n in sub if 'Drain' not in n and 'CopyU' not in n]
+    OUT_SUB = c9(OUT_SUB); IN_SUB = c9(IN_SUB); IN_SUB_C3 = c9(IN_SUB_C3)
 
 def mapseq(n):
     for pre, sub, post in ((OUT_PRE, OUT_SUB, OUT_POST), (IN_PRE, IN_SUB_C3 if C3 else IN_SUB, IN_POST)):

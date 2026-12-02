@@ -4894,6 +4894,15 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
 - 정리 (우리 적용 판단): 셀 단위 목록 · 분기는 coalescing 을 깸 → **타일 단위**. 목록 + DispatchIndirect 가 early exit 보다 낫다는 것이 유일한 비교. 여유 칸 = (갱신 사이 서브스텝 수) × (RK 단계 수) + 재구성 반경 2 (유도 — 문헌은 매 step 갱신 + 이웃 1 링). 함정: 패스마다 활동 기준이 다름 (마른 경사 사태 · 마른 모래 아래 지하수), x 줄 삼중대각 풀이는 줄 전체가 비활성일 때만 건너뛰기 안전.
 - 우리 격자: 안쪽 340 m 에서 한 번도 안 젖는 x 열 22–34 % (너울 처오름이 x 7.4 m 까지, 지하수는 x 2–6 m 부터) → 건너뛰기 상한 대략 안쪽 1.5 ms. 줄 풀이 · 지하수가 걸려 실제는 더 작음.
 
+### D-P4. 메모리 한계 패스 합치기 (kernel fusion) — 넓은 안쪽 Update (2026-12-02, perf-01 w1 뒤)
+측정 근거: perf-01 w1 — 넓은 안쪽 (672×680) 에서 I.Update 만 호출당 4.8 배 (칸 2.66 배), L2 hit 99 → 83 %, DRAM 27 → 65 %. float4 버퍼 하나 7.3 MB, Update 가 만지는 버퍼 합 ~40 MB > L2 32 MB → 앞 패스 (Face · Drain) 가 쓴 것을 L2 에서 못 받고 DRAM 왕복.
+- **Wahib & Maruyama (2014)**, "Scalable Kernel Fusion for Memory-Bound GPU Applications", SC14, doi 10.1109/SC.2014.21 △ (초록 · IEEE 기록만): 유한차분 코드의 수십 개 메모리 한계 커널 — 합치면 재사용 데이터가 칩 안 (캐시 · 공유 메모리) 에 남아 외부 메모리 왕복이 준다. 실제 앱 2 개 1.35 · 1.2 배. 합칠 후보는 "코드 없이 상한 추정" (바이트 수) 으로 고른다. 이웃 의존이 있으면 halo 를 중복 계산.
+- **Jumah & Kunkel (2019)**, "Optimizing Memory Bandwidth Efficiency with User-Preferred Kernel Merge", COLOC @ Euro-Par 2019 ✓ (발표 자료 원문): 얕은 물 유한차분 8 커널 (flux 2 · 경향 3 · 갱신 3) 을 3 개로 — Broadwell 226 → 177 s (−22 %), 대역폭은 ~62 GB/s 그대로 → **메모리 한계에선 시간 ∝ 옮긴 바이트**. P100 결과도 있으나 미판독.
+- 우리 적용 (perf-01 c9): 합칠 수 없는 경계 — Face → Dt (격자 전체 최대 속도 → Δt) → Update 는 전역 의존이라 Face 를 Update 에 넣을 수 없다 (넣으려면 지난 서브스텝 Δt 를 쓰는 물리 변경). 전역 의존이 없는 둘:
+  1. **Drain → Update**: Drain 칸값 (Bollermann 배수 Δt) 은 Update 만 읽고, Update 는 경계마다 상류 칸 하나의 값만 쓴다 → Update 안에서 그 칸의 Drain 을 다시 계산 (자기 + 이웃 최대 4, 이웃의 Face · U · 바닥은 L1 에서). Drain 패스 (넓은 안쪽 0.42 ms) 와 Drain 버퍼 쓰기 · 읽기가 없어지고 계산이 같아 결과는 비트까지 같아야 한다.
+  2. **2 단계 임시 + 복사 없애기**: 2 단계 Update 는 U0 를 자기 칸 하나만 읽으므로 (이웃은 U1) U0 에 제자리로 써도 경쟁이 없다 → UTmp 쓰기 + CopyU 패스 (넓은 안쪽 0.14 ms) 를 없앤다. U0 는 UAV 로만 묶고 읽기도 UAV 로.
+  - 버퍼 형식 줄이기 (float4 → float3 · half) 는 모든 패스를 건드리므로 이 둘의 효과를 본 뒤.
+
 ### D-P2. GPU 삼중대각 풀이 — 워프 셔플 · Thomas-PCR 혼합 (2026-12-02, perf-01 ng1 뒤)
 측정 근거: ng1 (Nsight) 에서 Solve · Eddy 의 1 · 2 위 정지가 `mio_throttle` (groupshared 명령 대기열) · `barrier`, DRAM 2–12 %. 줄 길이 — 바깥 x 835 (그룹 1024) · y 340 (512, 주기 → Sherman–Morrison 로 RHS 2 개), 안쪽 x 672 · y 256.
 - **László, Giles & Appleyard (2016)**, "Manycore Algorithms for Batch Scalar and Block Tridiagonal Solvers", ACM TOMS 42(4) 31, doi 10.1145/2830568 ✓ (원문 PDF, §2.3 · §6.3 · §7)
