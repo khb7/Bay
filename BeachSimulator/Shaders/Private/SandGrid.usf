@@ -153,11 +153,34 @@ void Mirror(int i, int j, out uint oi, out uint oj, out float SgnU, out float Sg
 #endif
 #define LEVEL_NONE 0x7FC0DEADu   // 조용한 NaN 비트 — 물가 칸 L 은 유한
 // 물가 칸 수면 — 이선형 칸 위 max(0, L − B) 평균 (8×8 표본) 이 h̄ 가 되는 L (CPU CellLevel 은 이분법 — 같은 근)
-[numthreads(8, 8, 1)]
-void LevelCS(uint3 Tid : SV_DispatchThreadID)
+// perf-01 c11 마른 열 건너뛰기 (papers D-P3): 안쪽 땅 쪽 (작은 i) 은 한 번도 안 젖는 열이 많다. 1 단계 Level (격자 전체) 이 젖은 칸 (h > ColEps) 의
+// 가장 작은 i 를 ColMin 에 · ColArgsCS 가 시작 열 s (여유 ColMargin 칸, 8 단위 내림) 와 s8 = s − 8 을 Col 에, 간접 dispatch 인자를 Args 에.
+// 그 뒤 패스는 Col[ColSel] 부터만 (ColSel 0 = 처음부터)
+uint  ColSel;
+uint  bColScan;
+float ColEps;
+uint  ColMargin;
+StructuredBuffer<uint>   ColRO;     // [1] s · [2] s8
+RWStructuredBuffer<uint> ColRW;
+RWStructuredBuffer<uint> ColMinRW;  // [0] 젖은 칸 최소 i (0xFFFFFFFF = 없음)
+RWBuffer<uint>           ArgsRW;    // 간접 인자 3 벌: [0] 칸 패스 s 부터 · [3] FaceXY s 부터 · [6] 칸 패스 s8 부터
+uint ColOff() { return ColSel == 0u ? 0u : ColRO[ColSel]; }
+
+[numthreads(1, 1, 1)]
+void ColArgsCS(uint3 Tid : SV_DispatchThreadID)
 {
-	const uint i = Tid.x, j = Tid.y;
-	if (i >= NX || j >= NY) { return; }
+	const uint m = min(ColMinRW[0], NX);
+	const uint s = m > ColMargin ? ((m - ColMargin) / 8u) * 8u : 0u;
+	const uint s8 = s >= 8u ? s - 8u : 0u;
+	ColRW[1] = s; ColRW[2] = s8;
+	ColMinRW[0] = 0xFFFFFFFFu;   // 다음 서브스텝 1 단계 Level 이 다시 구한다
+	ArgsRW[0] = (NX - s + 7u) / 8u;      ArgsRW[1] = (NY + 7u) / 8u;      ArgsRW[2] = 1u;
+	ArgsRW[3] = (NX + 1u - s + 7u) / 8u; ArgsRW[4] = (NY + 1u + 7u) / 8u; ArgsRW[5] = 1u;
+	ArgsRW[6] = (NX - s8 + 7u) / 8u;     ArgsRW[7] = (NY + 7u) / 8u;      ArgsRW[8] = 1u;
+}
+
+bool LevelCell(uint i, uint j)
+{
 #if LEVEL_IN_U
 	const float w = UOutRW[Idx(i, j)].x;
 #else
@@ -196,6 +219,23 @@ void LevelCS(uint3 Tid : SV_DispatchThreadID)
 #else
 	LevelRW[Idx(i, j)] = R;
 #endif
+	return bColScan != 0u && w - BCell(i, j) > ColEps;
+}
+
+groupshared uint GColMin;
+[numthreads(8, 8, 1)]
+void LevelCS(uint3 Tid : SV_DispatchThreadID, uint GI : SV_GroupIndex)
+{
+	const uint i = Tid.x + ColOff(), j = Tid.y;
+	const bool bWet = i < NX && j < NY ? LevelCell(i, j) : false;
+	if (bColScan != 0u)   // 상수 → 그룹 전체가 같은 길
+	{
+		if (GI == 0u) { GColMin = 0xFFFFFFFFu; }
+		GroupMemoryBarrierWithGroupSync();
+		if (bWet) { InterlockedMin(GColMin, i); }
+		GroupMemoryBarrierWithGroupSync();
+		if (GI == 0u && GColMin != 0xFFFFFFFFu) { InterlockedMin(ColMinRW[0], GColMin); }
+	}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -427,7 +467,7 @@ void FaceYCS(uint3 Tid : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void FaceXYCS(uint3 Tid : SV_DispatchThreadID)
 {
-	const uint a = Tid.x, b = Tid.y;
+	const uint a = Tid.x + ColOff(), b = Tid.y;
 	if (a <= NX && b < NY) { FaceXRW[b * (NX + 1) + a] = FaceFlux(0, (int)a - 1, b, Dx); }
 	if (a < NX && b <= NY) { FaceYRW[b * NX + a] = FaceFlux(1, (int)b - 1, a, Dy); }
 }
@@ -488,9 +528,10 @@ float ScaleF(bool bSelf, bool bNb, uint ni, uint nj, float DrS, float Dt)
 [numthreads(8, 8, 1)]
 void UpdateCS(uint3 Tid : SV_DispatchThreadID)
 {
-	const uint i = Tid.x, j = Tid.y;
+	const uint i = Tid.x + ColOff(), j = Tid.y;
 	if (i >= NX || j >= NY) { return; }
 	const uint k = Idx(i, j);
+	if (ColSel == 2u && i < ColRO[1]) { UOutRW[k] = URO[k]; return; }   // c11: 1 단계 [s8, s) 는 U1 = U0 (2 단계가 s − 2 칸부터 U1 을 읽는다)
 	const float Dt = TimeRO[0];
 	const float4 XL = FaceXRO[j * (NX + 1) + i], XR = FaceXRO[j * (NX + 1) + i + 1];
 	const float4 YL = FaceYRO[j * NX + i], YR = FaceYRO[(j + 1) * NX + i];

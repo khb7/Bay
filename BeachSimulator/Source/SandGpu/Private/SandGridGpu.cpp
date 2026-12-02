@@ -133,6 +133,15 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float4>, UOutRW)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float2>, LevelRW)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>, LevelRO)
+	SHADER_PARAMETER(uint32, ColSel)      // perf-01 c11 마른 열 건너뛰기
+	SHADER_PARAMETER(uint32, bColScan)
+	SHADER_PARAMETER(float, ColEps)
+	SHADER_PARAMETER(uint32, ColMargin)
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, ColRO)
+	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, ColRW)
+	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, ColMinRW)
+	SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, ArgsRW)
+	RDG_BUFFER_ACCESS(IndirectArgs, ERHIAccess::IndirectArgs)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float4>, FaceXRW)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float4>, IncRW)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, IncRO)
@@ -201,6 +210,9 @@ static TAutoConsoleVariable<int32> CVarSandGridFaceFuse(TEXT("r.SandGrid.FaceFus
 // perf-01 c9: Drain 패스를 Update 안으로 (상류 칸 배수 Δt 를 그 자리에서) + 2 단계 Update 를 U0 제자리로 (UTmp · 복사 없음). 결과 비트까지 같음 (60 s 8 파일). 1 = 기본 (넓은 안쪽 서브스텝당 Update+Drain+복사 234 → 143 µs) · 0 = 예전
 static TAutoConsoleVariable<int32> CVarSandGridUpdateFuse(TEXT("r.SandGrid.UpdateFuse"), 1, TEXT("SandGrid: Drain 을 Update 에 합침 + 2 단계 제자리 (1) / 예전 (0)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridLevelInU(TEXT("r.SandGrid.LevelInU"), 1, TEXT("SandGrid: Level 을 U.w 에 (1, FaceFuse · UpdateFuse 켜져 있을 때만 — 결과 같음) / 따로 버퍼 (0)"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridColSkip(TEXT("r.SandGrid.ColSkip"), 1, TEXT("SandGrid: 얕은 물 격자 (안쪽) 마른 땅 쪽 열 건너뛰기 (1) / 끔 (0) — LevelInU 필요. 900 s 통계 · 지형 같은 범위 (perf-01 c11)"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<float> CVarSandGridColEps(TEXT("r.SandGrid.ColEps"), 1e-6f, TEXT("SandGrid ColSkip: 젖음 문턱 h (m) — 0 이면 비트까지 같지만 ±1 ulp 땅 칸 때문에 거의 안 건너뜀. 1e-6 은 1 µm 막 차이로 반올림 수준만 달라짐"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridColMargin(TEXT("r.SandGrid.ColMargin"), 8, TEXT("SandGrid ColSkip: 젖은 칸 앞 여유 칸 수"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSolveHyb(TEXT("r.SandGrid.SolveHyb"), 1, TEXT("SandGrid: x 줄 풀이 PCR (0) / Thomas-PCR 혼합 (1) / 비교 검사 (2)"), ECVF_RenderThreadSafe);
 
 #define GRID_SHADER(ClassName, EntryPoint) \
@@ -227,6 +239,7 @@ GRID_SHADER(FSandGridFaceYCS,  "FaceYCS")
 GRID_SHADER(FSandGridFaceXYCS, "FaceXYCS")
 GRID_SHADER(FSandGridDtCS,     "DtCS")
 GRID_SHADER(FSandGridDrainCS,  "DrainCS")
+GRID_SHADER(FSandGridColArgsCS, "ColArgsCS")
 GRID_SHADER(FSandGridUpdateCS, "UpdateCS")
 class FSandGridUpdateFuseCS : public FGlobalShader   // perf-01 c9
 {
@@ -324,6 +337,7 @@ struct FSandGridGpu::FState
 	TRefCountPtr<FRDGPooledBuffer> IncTab;   // F4 경계 입사파 주기 표 (줄 j × 샘플 s → half η · u · v, j·M + s)
 	uint32 IncTabM = 0; float IncTabDt = 0.f;
 	TRefCountPtr<FRDGPooledBuffer> NestA, NestB, Inc;   // Inc: 바다 쪽 입사파 캐시 (줄마다, m3-plan p2)                      // T3c c4 nesting 스냅샷 (앞 · 뒤)
+	TRefCountPtr<FRDGPooledBuffer> ColMin, Col, ColArgs;   // perf-01 c11 마른 열 건너뛰기
 	TRefCountPtr<FRDGPooledBuffer> Gw, GwQ;                           // T3c c6 지하수 (η_gw, δ) · Darcy 순유입
 	float GwZaq = 0.f;
 	FRHIGPUBufferReadback DlGw{ TEXT("SandGrid.DlGw") };
@@ -350,6 +364,16 @@ namespace
 		*P = Template;
 		TShaderMapRef<TShader> Shader(ShaderMap);
 		FComputeShaderUtils::AddPass(GraphBuilder, MoveTemp(Name), Shader, P, Groups);
+	}
+	// perf-01 c11: 간접 dispatch (Args 의 ArgOff 바이트부터 그룹 수)
+	template <typename TShader>
+	void AddGridPassInd(FRDGBuilder& GraphBuilder, FRDGEventName&& Name, const FGlobalShaderMap* ShaderMap, const FSandGridParams& Template, FRDGBufferRef Args, uint32 ArgOff)
+	{
+		FSandGridParams* P = GraphBuilder.AllocParameters<FSandGridParams>();
+		*P = Template;
+		P->IndirectArgs = Args;
+		TShaderMapRef<TShader> Shader(ShaderMap);
+		FComputeShaderUtils::AddPass(GraphBuilder, MoveTemp(Name), Shader, P, Args, ArgOff);
 	}
 
 	TRefCountPtr<FRDGPooledBuffer> MakeBuffer(FRDGBuilder& GraphBuilder, uint32 Stride, int32 Num, const TCHAR* Name, const void* Data = nullptr)
@@ -564,6 +588,8 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 		S->FY = MakeBuffer(GraphBuilder, sizeof(FVector4f), NX * (NY + 1), TEXT("SandGrid.FaceY"));
 		S->Drain = MakeBuffer(GraphBuilder, sizeof(float), N, TEXT("SandGrid.Drain"));
 		S->AMax = MakeBuffer(GraphBuilder, sizeof(uint32), 1, TEXT("SandGrid.AMax"));
+		{ const uint32 C0[3] = { 0xFFFFFFFFu, 0u, 0u }; S->ColMin = MakeBuffer(GraphBuilder, sizeof(uint32), 1, TEXT("SandGrid.ColMin"), C0); S->Col = MakeBuffer(GraphBuilder, sizeof(uint32), 3, TEXT("SandGrid.Col")); }
+		{ FRDGBufferRef A = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(3), TEXT("SandGrid.ColArgs")); AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(A, PF_R32_UINT), 0u); S->ColArgs = GraphBuilder.ConvertToExternalBuffer(A); }
 		S->Time = MakeBuffer(GraphBuilder, sizeof(float), 5, TEXT("SandGrid.Time"));
 		S->Dst = MakeBuffer(GraphBuilder, sizeof(float), N, TEXT("SandGrid.Dst"));
 		{ TArray<FVector2f> Z; Z.SetNum(N); for (int32 k = 0; k < N; ++k) { Z[k] = FVector2f(0.f, U[k].X); } S->Brk = MakeBuffer(GraphBuilder, sizeof(FVector2f), N, TEXT("SandGrid.Brk"), Z.GetData()); S->BrkB = MakeBuffer(GraphBuilder, sizeof(FVector2f), N, TEXT("SandGrid.BrkB"), Z.GetData()); }
@@ -777,6 +803,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			FRDGBufferRef Dr = GraphBuilder.RegisterExternalBuffer(S->Drain);
 			FRDGBufferRef AM = GraphBuilder.RegisterExternalBuffer(S->AMax);
 			FRDGBufferRef Tm = GraphBuilder.RegisterExternalBuffer(S->Time);
+			FRDGBufferRef CMin = GraphBuilder.RegisterExternalBuffer(S->ColMin), Col = GraphBuilder.RegisterExternalBuffer(S->Col), CArgs = GraphBuilder.RegisterExternalBuffer(S->ColArgs);
 			{
 				// 남은 시간 = 이번 프레임 (적응) — [0][1] 만 바꾸고 [2] 누적은 둔다
 				const float Init2[4] = { 0.f, bFixed ? 0.f : DtOrFrame, -1.f, 0.f };   // [2] 은 아래 복사에서 빼고 [3] 최대 파속은 0 으로
@@ -948,6 +975,9 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					AddGridPass<FSandGridToUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridToU"), ShaderMap, Y, GC);
 					AddDisp(U0, 1);
 				}
+				// perf-01 c11: 얕은 물 격자 (분산 없음) 의 마른 땅 쪽 열 건너뛰기 — 1 단계 Level 이 젖은 최소 열을 구하고 그 뒤 패스는 간접 dispatch
+				const bool bColSkip = !P.bDispersive && CVarSandGridColSkip.GetValueOnRenderThread() != 0 && CVarSandGridLevelInU.GetValueOnRenderThread() != 0 && CVarSandGridFaceFuse.GetValueOnRenderThread() != 0 && CVarSandGridUpdateFuse.GetValueOnRenderThread() != 0;
+				B.ColRO = GraphBuilder.CreateSRV(Col); B.ColSel = 0u; B.bColScan = 0u;
 				for (uint32 Stage = 1; Stage <= 2; ++Stage)
 				{
 					FRDGBufferRef In = Stage == 1 ? U0 : U1;
@@ -956,7 +986,25 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					// perf-01 c10: Level 을 U.w 에 — 합친 FaceXY · Update 일 때만 (셋이 같은 꼴을 읽는다)
 					const bool bLvU = CVarSandGridLevelInU.GetValueOnRenderThread() != 0 && CVarSandGridFaceFuse.GetValueOnRenderThread() != 0 && CVarSandGridUpdateFuse.GetValueOnRenderThread() != 0;
 					FSandGridParams L = B; L.Stage = Stage;
-					if (bLvU)
+					L.ColMinRW = GraphBuilder.CreateUAV(CMin);
+					if (bLvU && bColSkip)
+					{
+						L.UOutRW = GraphBuilder.CreateUAV(In);
+						if (Stage == 1)
+						{
+							L.bColScan = 1u; L.ColEps = CVarSandGridColEps.GetValueOnRenderThread();
+							AddGridPass<FSandGridLevelUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridLevel"), ShaderMap, L, GC);
+							FSandGridParams A; A.NX = P.NX; A.NY = P.NY; A.ColMargin = (uint32)FMath::Max(0, CVarSandGridColMargin.GetValueOnRenderThread());
+							A.ColMinRW = GraphBuilder.CreateUAV(CMin); A.ColRW = GraphBuilder.CreateUAV(Col); A.ArgsRW = GraphBuilder.CreateUAV(CArgs, PF_R32_UINT);
+							AddGridPass<FSandGridColArgsCS>(GraphBuilder, RDG_EVENT_NAME("SandGridColArgs"), ShaderMap, A, FIntVector(1, 1, 1));
+						}
+						else
+						{
+							L.ColSel = 2u;
+							AddGridPassInd<FSandGridLevelUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridLevel"), ShaderMap, L, CArgs, 6u * sizeof(uint32));
+						}
+					}
+					else if (bLvU)
 					{
 						L.UOutRW = GraphBuilder.CreateUAV(In);
 						AddGridPass<FSandGridLevelUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridLevel"), ShaderMap, L, GC);
@@ -985,7 +1033,8 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					{
 						// perf-01 c4: x · y 경계를 한 패스로 (결과 같음). r.SandGrid.FaceFuse 0 이면 예전 두 패스
 						FSandGridParams FXY = F; FXY.FaceYRW = GraphBuilder.CreateUAV(FY);
-						if (bLvU) { AddGridPass<FSandGridFaceXYUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, FIntVector(FMath::DivideAndRoundUp(P.NX + 1, 8), FMath::DivideAndRoundUp(P.NY + 1, 8), 1)); }
+						if (bColSkip) { FXY.ColSel = 1u; AddGridPassInd<FSandGridFaceXYUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, CArgs, 3u * sizeof(uint32)); }
+						else if (bLvU) { AddGridPass<FSandGridFaceXYUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, FIntVector(FMath::DivideAndRoundUp(P.NX + 1, 8), FMath::DivideAndRoundUp(P.NY + 1, 8), 1)); }
 						else AddGridPass<FSandGridFaceXYCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, FIntVector(FMath::DivideAndRoundUp(P.NX + 1, 8), FMath::DivideAndRoundUp(P.NY + 1, 8), 1));
 					}
 					else
@@ -1025,7 +1074,8 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 						if (bUpFuse)
 						{
 							Up.UOutRW = GraphBuilder.CreateUAV(U0);
-							if (bLvU) { AddGridPass<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, GC); } else { AddGridPass<FSandGridUpdateFuseCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, GC); }
+							if (bColSkip) { Up.ColSel = 1u; AddGridPassInd<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, CArgs, 0u); }
+							else if (bLvU) { AddGridPass<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, GC); } else { AddGridPass<FSandGridUpdateFuseCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, GC); }
 						}
 						else
 						{
@@ -1044,7 +1094,8 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					else
 					{
 						Up.UOutRW = GraphBuilder.CreateUAV(Out);
-						if (bLvU) { AddGridPass<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
+						if (bColSkip) { Up.ColSel = 2u; AddGridPassInd<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, CArgs, 6u * sizeof(uint32)); }
+						else if (bLvU) { AddGridPass<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
 						else if (bUpFuse) { AddGridPass<FSandGridUpdateFuseCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
 						else { AddGridPass<FSandGridUpdateCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
 					}

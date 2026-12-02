@@ -1,7 +1,7 @@
 """perf-01 p4: Insights GPU CSV (r.RDG.Events=3, 이름이 'RDGEvent' 로만 나옴) 의 격자 패스를 코드 순서로 대응해 집계.
 게임 화면 기본 조건 (-sandwaves -nest -morph -sus, 바깥 분산 · BreakMode 3 · 형태변화/지하수 없음, 안쪽 NSWE · morph · sus · borekb · 지하수).
 SandGridGpu.cpp Run() 의 AddPass 순서 (Ts0/Ts1 람다는 GPU 이벤트 없음). 조건이 바뀌면 이 목록도 바꿔야 한다.
-사용: python tools_passmap.py <gpu.csv> [--c3] [--fuse] [--c9]   (--c9: Drain · CopyU 없음 · --c3: SedCell 순위 정렬 뒤 안쪽 서브스텝 24 패스 · --fuse: FaceXY 한 패스)
+사용: python tools_passmap.py <gpu.csv> [--c3] [--fuse] [--c9] [--c11]   (--c11: 안쪽 ColArgs · --c9: Drain · CopyU 없음 · --c3: SedCell 순위 정렬 뒤 안쪽 서브스텝 24 패스 · --fuse: FaceXY 한 패스)
 """
 import bisect, collections, csv, statistics, sys
 OUT_PRE = ['O.TimeCopy', 'O.TimeCopy']
@@ -25,6 +25,10 @@ if '--fuse' in sys.argv:
 if '--c9' in sys.argv:
     c9 = lambda sub: [n for n in sub if 'Drain' not in n and 'CopyU' not in n]
     OUT_SUB = c9(OUT_SUB); IN_SUB = c9(IN_SUB); IN_SUB_C3 = c9(IN_SUB_C3)
+# perf-01 c11 뒤 (r.SandGrid.ColSkip 1): 안쪽 1 단계 Level 뒤 ColArgs (시작 열 · 간접 인자) — 바깥은 그대로
+if '--c11' in sys.argv:
+    c11 = lambda sub: [m for n in sub for m in ([n, 'I.ColArgs'] if n == 'I.Level1' else [n])]
+    IN_SUB = c11(IN_SUB); IN_SUB_C3 = c11(IN_SUB_C3)
 
 def mapseq(n):
     for pre, sub, post in ((OUT_PRE, OUT_SUB, OUT_POST), (IN_PRE, IN_SUB_C3 if C3 else IN_SUB, IN_POST)):
