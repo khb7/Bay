@@ -1430,7 +1430,7 @@ float BoreH(int i, int j) { i = clamp(i, 0, (int)NX - 1); j = bPeriodicY != 0u ?
 [numthreads(8, 8, 1)]
 void BoreTkeCS(uint3 Tid : SV_DispatchThreadID)
 {
-	const int i = (int)Tid.x, j = (int)Tid.y;
+	const int i = (int)(Tid.x + ColOff()), j = (int)Tid.y;   // c12: 마른 열 건너뛰기 (건너뛴 칸은 마지막 계산 때도 말라 k = 0)
 	if (i >= (int)NX || j >= (int)NY) { return; }
 	const uint k = Idx((uint)i, (uint)j);
 	const float h = BoreH(i, j);
@@ -1460,7 +1460,7 @@ void BoreTkeCS(uint3 Tid : SV_DispatchThreadID)
 void SedQCS(uint3 Tid : SV_DispatchThreadID)
 {
 	// θ = c_f|u|²/((s−1)gD), q = 8(θ − θc)^1.5 √((s−1)gD³) · u/|u| (MPM, Postacchini 2014)
-	const uint i = Tid.x, j = Tid.y;
+	const uint i = Tid.x + ColOff(), j = Tid.y;   // c12: 마른 칸은 Q = 0 · 마름 표시뿐
 	if (i >= NX || j >= NY) { return; }
 	const float4 U = URO[Idx(i, j)];
 	const float h = U.x - BCell(i, j);
@@ -1565,7 +1565,7 @@ float SusFy(int i, int j, float Dt)
 [numthreads(8, 8, 1)]
 void SusCS(uint3 Tid : SV_DispatchThreadID)
 {
-	const int i = (int)Tid.x, j = (int)Tid.y;
+	const int i = (int)(Tid.x + ColOff()), j = (int)Tid.y;   // c12: 마른 칸은 S = 0 · 순 침식 0
 	if (i >= (int)NX || j >= (int)NY) { return; }
 	const uint k = Idx((uint)i, (uint)j);
 	const float Dt = TimeRO[0];
