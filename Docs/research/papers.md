@@ -4886,6 +4886,14 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   - **마른 블록 건너뛰기 (sparse simulation)**: 블록마다 물이 있는지 기록해 젖은 블록 + 그 이웃만 커널을 띄운다 — 계산과 대역폭을 둘 다 아낀다 (그림 2 댐 붕괴).
 - 우리 적용 (perf-01 c5): Face 패스에서 칸 재구성을 타일로 한 번만 — **효과 없음** (결과 → perf-01 "c5 · c6"). 2012 GPU 는 L1 캐시가 작아 타일이 컸지만, 4060 Ti 는 L1/L2 가 이웃 재읽기를 이미 흡수하는 것으로 보임. 남는 후보는 대역폭 자체를 줄이는 쪽 (마른 블록 건너뛰기 · 패스 사이 버퍼 줄이기).
 
+### D-P3. 마른 칸 건너뛰기 — 블록 목록 vs early exit · 안전 여유 (2026-12-02, m3-log #105, 340 m 안쪽)
+- **Brodtkorb & Sætra (2012)** CMWR (D-P1 과 같은 원문) ✓: 블록이 step 끝에 "다음 step 도 확실히 마름" 이면 −1, 아니면 자기 위치를 버퍼에 → 정렬 · 개수만큼만 블록 launch. 젖은 블록 옆 마른 블록도 계산 (compact stencil → 물은 step 당 ≤ 1 칸). 정렬 비용 "작은 penalty". 그림 3 (마른 바닥 원형 댐 붕괴, 평균 젖음 ~26 %): 전체 < early exit < sparse compute ≈ sparse memory 순으로 빠름 (배수 미판독).
+- **Brodtkorb, Sætra, Altinakar (2012)** Comput. Fluids 55:1–12 (doi:10.1016/j.compfluid.2011.10.012) △ (2 차 인용): 블록 early exit — 마른 영역이 크면 2 배 넘게 빨라지나 물이 퍼진 뒤엔 일반 커널보다 느려 둘 중 빠른 쪽 자동 선택. 완전히 젖으면 작은 penalty.
+- **Sætra (2012)** "Shallow water simulation on GPUs for sparse domains", ENUMATH 2011 (Springer) — 원 논문 (미열람).
+- **Vacondio, Dal Palù, Mignosa (2014)** Env. Model. Softw. 57:60–75 — 미열람. 같은 그룹 Aureli 외 2020 (Water 12:637) 은 블록 재구성으로 마른 블록 제외라고만.
+- 정리 (우리 적용 판단): 셀 단위 목록 · 분기는 coalescing 을 깸 → **타일 단위**. 목록 + DispatchIndirect 가 early exit 보다 낫다는 것이 유일한 비교. 여유 칸 = (갱신 사이 서브스텝 수) × (RK 단계 수) + 재구성 반경 2 (유도 — 문헌은 매 step 갱신 + 이웃 1 링). 함정: 패스마다 활동 기준이 다름 (마른 경사 사태 · 마른 모래 아래 지하수), x 줄 삼중대각 풀이는 줄 전체가 비활성일 때만 건너뛰기 안전.
+- 우리 격자: 안쪽 340 m 에서 한 번도 안 젖는 x 열 22–34 % (너울 처오름이 x 7.4 m 까지, 지하수는 x 2–6 m 부터) → 건너뛰기 상한 대략 안쪽 1.5 ms. 줄 풀이 · 지하수가 걸려 실제는 더 작음.
+
 ### D-P2. GPU 삼중대각 풀이 — 워프 셔플 · Thomas-PCR 혼합 (2026-12-02, perf-01 ng1 뒤)
 측정 근거: ng1 (Nsight) 에서 Solve · Eddy 의 1 · 2 위 정지가 `mio_throttle` (groupshared 명령 대기열) · `barrier`, DRAM 2–12 %. 줄 길이 — 바깥 x 835 (그룹 1024) · y 340 (512, 주기 → Sherman–Morrison 로 RHS 2 개), 안쪽 x 672 · y 256.
 - **László, Giles & Appleyard (2016)**, "Manycore Algorithms for Batch Scalar and Block Tridiagonal Solvers", ACM TOMS 42(4) 31, doi 10.1145/2830568 ✓ (원문 PDF, §2.3 · §6.3 · §7)
