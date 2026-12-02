@@ -369,6 +369,35 @@ SandGridRun 호출 하나당 중앙값 3.1–3.8 ms, 2878 호출 중 1849 개가
 - 다음: 같은 방식을 SolveY (주기 → Sherman–Morrison RHS 2 개, 띄엄 방향은 Alg. 11 처럼 이웃 줄 묶어 읽기) · EddyX/Y 에.
   - 주의: 같은 모드 0 실행도 **셰이더 파일을 고친 뒤 · 다른 세션 시뮬레이션이 GPU 를 같이 쓸 때** 출력 비트가 달라졌다 (s8ref vs s8ref60b, 6.2 s 부터 4 째 자리). 원인 (파일 수정으로 다른 커널 컴파일이 바뀜 — c5 와 같은 현상 — 인지, GPU 부하 · 타이밍인지) 은 미확인. 그래서 검사 실행은 **바로 앞뒤에 같은 조건으로 돌린 기준** 과만 비교했다 (s8d60 = s8ref60b, 8 개 모두 동일).
 
+## 측정 w1 — 넓은 안쪽 (340 m · dy 0.5) 패스별 (2026-12-02, m3-log #105 뒤)
+- 이유: m3-log #103–#105 에서 안쪽을 340 m · dy 0.5 (672×680) 로 넓히면 게임 19.4 ms (60 fps 까지 −2.7 ms). 안쪽엔 분산 · 와점성 줄 풀이가 없어 SolveY · Eddy 혼합은 바깥만 줄인다 → 넓은 안쪽의 패스별 비용부터.
+- 명령: 게임 조건 (`-sandwaves -nest -morph -sus -outly=340 -outdy=1 -wavesyn=1 -wavetc=3600`) + 트레이스, 기본 안쪽 (w0 · w0b) / `-inwidth=340 -indy=0.5` (w1 · w1b) 번갈아, 트레이스 40–45 s. `tools_passmap.py --c3 --fuse`. Nsight: `nsight_trace.ps1 -Tag ngw0` · `-Tag ngw1 -Extra '-inwidth=340 -indy=0.5'` (스크립트에 `-Extra` 추가).
+- T5: w0 14.78 · w0b 15.33 ms / w1 19.58 · w1b 19.42 ms. 안쪽 그래프 2.78 · 2.81 → 7.42 · 7.55 ms/프레임 (서브스텝 8.4 → 9.0). 바깥 4.05–4.14 그대로.
+- 안쪽 패스 (ms/프레임, 두 번 평균 · 호출당 µs 중앙값 · Nsight ngw0 → ngw1 DRAM% · L2 hit):
+
+  | 패스 | 기본 | 넓음 | 호출당 µs | 배수 (칸 2.66) | DRAM% | L2 hit | 주 정지 (ngw1) |
+  |---|---|---|---|---|---|---|---|
+  | I.FaceXY | 0.66 | **1.70** | 40 → 92 | 2.3 | 18 → 39 | 99 → 97 | not_selected (명령 발행) |
+  | I.Update | 0.39 | **1.64** | 22 → 107 | **4.8** | 27 → **65** | 99 → **83** | long_scoreboard 29 |
+  | I.SedBed | 0.24 | 0.68 | 27 → 72 | 2.7 | 10 → 16 | 98 → 96 | long_scoreboard |
+  | I.Level | 0.23 | 0.65 | 12 → 33 | 2.7 | 30 → 53 | 93 → 82 | long_scoreboard |
+  | I.Sus | 0.19 | 0.49 | 22 → 54 | 2.5 | 45 → 64 | 98 → 94 | long_scoreboard · lg_throttle |
+  | I.Drain | 0.19 | 0.42 | 11 → 23 | 2.0 | 15 → 40 | 99 → 98 | long_scoreboard · barrier |
+  | I.GwFlux | 0.13 | 0.38 | 14 → 42 | 2.9 | 21 → 42 | 98 → 90 | long_scoreboard |
+  | I.SedApply | 0.07 | 0.24 | 7 → 26 | 3.6 | 41 → 78 | 93 → 78 | long_scoreboard |
+  | I.Export | 0.08 | 0.23 | 83 → 225 | 2.7 | | | (프레임 1 회) |
+  | 나머지 (BoreTke · GwApply · SedQ · CopyU · Sort · Dt …) | 0.47 | 0.80 | | | | | |
+
+- 해석:
+  - **I.Update 만 칸 수보다 크게 늘어남 (호출당 4.8 배)** — L2 hit 99 → 83 %, DRAM 27 → 65 %, 주 정지가 발행 → 메모리 대기로 바뀜. 넓은 안쪽은 float4 버퍼 하나가 7.3 MB (기본 2.75). Update 는 FaceX · FaceY · U · U0 · 출력 (+ 바닥) 다섯 장 이상 ≈ 37 MB 로 L2 (4060 Ti 32 MB) 를 넘는다 (기본 ≈ 14 MB 는 들어감). 다른 메모리 패스 (Level · SedApply · SedQ · GwApply) 도 DRAM 50–78 % 로 같은 쪽.
+  - I.FaceXY 는 칸 수보다 덜 늘고 (2.3 배) 여전히 명령 발행 한계 (ng1 과 같음).
+  - 바깥 패스는 안쪽 크기와 무관 (O.SolveY 0.72 · O.FaceXY 0.63 · O.Update 0.56 그대로).
+- 넓은 안쪽 GPU 7.5 ms 중 상위 둘 (FaceXY · Update) 이 3.3 ms. 후보 (상한은 추정):
+  1. **안쪽 버퍼 크기 줄이기** — `U` · `U0` 는 float4 중 3 개만 쓰고, Face 는 float4 2 장. 작업 집합이 L2 아래로 내려오면 Update 가 칸 비례 (~60 µs) 로 → ~−0.8 ms. 방법: SoA · half (h 는 정밀도 주의) · Face 를 Update 와 합쳐 Face 버퍼 자체를 없애기 (FaceXY 는 발행 한계라 다시 계산 비용 확인 필요).
+  2. **마른 타일 건너뛰기** (papers D-P3) — 안쪽 340 m 에서 한 번도 안 젖는 x 열 22–34 % → 모든 안쪽 패스에 비례, ≤ ~1.5 ms.
+  3. FaceXY 명령 수 줄이기 — c5 · c6 에서 이미 효과 없음, 뒤로.
+  4. O.SolveY 혼합 — 바깥 0.72 중 일부 (SolveX 처럼 −70 % 면 ~−0.5 ms).
+
 ## 남은 일
 
 1. ~~계측 스코프~~ (p2 완료) · ~~GPU 단독 재측정~~ (p2) · ~~부하 실험~~ (p3).
