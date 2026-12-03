@@ -1426,6 +1426,97 @@ void EddyCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
 	}
 }
 
+// perf-01 c14: y 줄 와점성을 SolveHybYCS 와 같은 꼴로 (이웃 x 줄 HYBY_G 개 × 조각 HYBY_T, 연속 HYBY_M 칸) — 벽 경계라 Sherman–Morrison 없음,
+// 우변 둘 (hu, hv). 계수 식은 EddyCS 그대로. HYBY_CHECK 1: 입력을 URO (C++ 이 Eddy 전에 복사) 에서 읽고 EddyCS 가 쓴 값과 1e-5 비교 (다르면 NaN)
+[numthreads(HYBY_G, HYBY_T, 1)]
+void EddyHybYCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
+{
+	const uint g = Gt.x, t = Gt.y, N = NY;
+	const uint Line = Gid.x * HYBY_G + g;
+	const bool bL = Line < NX;
+	const float rr = TimeRO[0] / (Dy * Dy);
+	float A[HYBY_M], C[HYBY_M], R[HYBY_M], E[HYBY_M];
+	[unroll] for (uint m = 0; m < HYBY_M; ++m)
+	{
+		const uint j = t * HYBY_M + m;
+		float a = 0.f, b = 1.f, c = 0.f; float2 r = 0.f;
+		if (bL && j < N)
+		{
+			const uint k = Idx(Line, j);
+			const float Nc = NuRO[k];
+			const float Nl = j > 0u ? EddyFace(Nc, NuRO[Idx(Line, j - 1u)]) : 0.f;
+			const float Nr = j + 1u < N ? EddyFace(Nc, NuRO[Idx(Line, j + 1u)]) : 0.f;
+			a = -rr * Nl; c = -rr * Nr; b = 1.f + rr * (Nl + Nr);
+#if HYBY_CHECK
+			r = URO[k].yz;
+#else
+			r = UOutRW[k].yz;
+#endif
+		}
+		A[m] = a / b; C[m] = c / b; R[m] = r.x / b; E[m] = r.y / b;
+	}
+	[unroll] for (uint k = 2; k < HYBY_M; ++k)
+	{
+		const float q = 1.f / (1.f - A[k] * C[k - 1]);
+		R[k] = q * (R[k] - A[k] * R[k - 1]); E[k] = q * (E[k] - A[k] * E[k - 1]); A[k] = -q * A[k] * A[k - 1]; C[k] = q * C[k];
+	}
+	[unroll] for (int k = HYBY_M - 3; k >= 1; --k)
+	{
+		R[k] -= C[k] * R[k + 1]; E[k] -= C[k] * E[k + 1]; A[k] -= C[k] * A[k + 1]; C[k] = -C[k] * C[k + 1];
+	}
+	{
+		const float q = 1.f / (1.f - C[0] * A[1]);
+		R[0] = q * (R[0] - C[0] * R[1]); E[0] = q * (E[0] - C[0] * E[1]); A[0] = q * A[0]; C[0] = -q * C[0] * C[1];
+	}
+	float2 ra = float2(A[0], A[HYBY_M - 1]), rc = float2(C[0], C[HYBY_M - 1]), rd = float2(R[0], R[HYBY_M - 1]), re = float2(E[0], E[HYBY_M - 1]);
+	YA[g][2 * t] = ra.x; YA[g][2 * t + 1] = ra.y; YC[g][2 * t] = rc.x; YC[g][2 * t + 1] = rc.y;
+	YD[g][2 * t] = rd.x; YD[g][2 * t + 1] = rd.y; YE[g][2 * t] = re.x; YE[g][2 * t + 1] = re.y;
+	GroupMemoryBarrierWithGroupSync();
+	const uint Nr2 = 2 * ((N + HYBY_M - 1) / HYBY_M);
+	for (uint s = 1; s < Nr2; s <<= 1)
+	{
+		float2 na, nc, nd, ne;
+		[unroll] for (uint h = 0; h < 2; ++h)
+		{
+			const uint i = 2 * t + h;
+			float am = 0.f, cm = 0.f, dm = 0.f, em = 0.f, ap = 0.f, cp = 0.f, dp = 0.f, ep = 0.f;
+			if (i >= s) { am = YA[g][i - s]; cm = YC[g][i - s]; dm = YD[g][i - s]; em = YE[g][i - s]; }
+			if (i + s < 2 * HYBY_T) { ap = YA[g][i + s]; cp = YC[g][i + s]; dp = YD[g][i + s]; ep = YE[g][i + s]; }
+			const float q = 1.f / (1.f - ra[h] * cm - rc[h] * ap);
+			na[h] = -q * ra[h] * am; nc[h] = -q * rc[h] * cp; nd[h] = q * (rd[h] - ra[h] * dm - rc[h] * dp); ne[h] = q * (re[h] - ra[h] * em - rc[h] * ep);
+		}
+		ra = na; rc = nc; rd = nd; re = ne;
+		GroupMemoryBarrierWithGroupSync();
+		YA[g][2 * t] = ra.x; YA[g][2 * t + 1] = ra.y; YC[g][2 * t] = rc.x; YC[g][2 * t + 1] = rc.y;
+		YD[g][2 * t] = rd.x; YD[g][2 * t + 1] = rd.y; YE[g][2 * t] = re.x; YE[g][2 * t + 1] = re.y;
+		GroupMemoryBarrierWithGroupSync();
+	}
+#if HYBY_CHECK
+	if (t == 0) { YMax[g] = 0u; }
+	GroupMemoryBarrierWithGroupSync();
+	[unroll] for (uint m = 0; m < HYBY_M; ++m) { const uint j = t * HYBY_M + m; if (bL && j < N) { const float2 o = UOutRW[Idx(Line, j)].yz; InterlockedMax(YMax[g], asuint(max(abs(o.x), abs(o.y)))); } }
+	GroupMemoryBarrierWithGroupSync();
+#endif
+	[unroll] for (uint m = 0; m < HYBY_M; ++m)
+	{
+		const uint j = t * HYBY_M + m;
+		if (bL && j < N)
+		{
+			const float x = m == 0 ? rd.x : (m == HYBY_M - 1 ? rd.y : R[m] - A[m] * rd.x - C[m] * rd.y);
+			const float z = m == 0 ? re.x : (m == HYBY_M - 1 ? re.y : E[m] - A[m] * re.x - C[m] * re.y);
+			const uint k = Idx(Line, j);
+			float4 U = UOutRW[k];
+#if HYBY_CHECK
+			const float Tol = 1e-5f * asfloat(YMax[g]);
+			if (!(abs(x - U.y) <= 1e-5f * abs(U.y) + Tol) || !(abs(z - U.z) <= 1e-5f * abs(U.z) + Tol)) { U.y = asfloat(0x7fc00000u); }
+#else
+			U.y = x; U.z = z;
+#endif
+			UOutRW[k] = U;
+		}
+	}
+}
+
 // 긴 x 줄 와점성 (EddyCS 의 CR 한 단계판, SolveLongCS 와 같은 방식, 우변 = (hu, hv))
 void EddyRowCoef(uint i, uint j, uint N, float rr, out float a, out float b, out float c, out float2 r)
 {
