@@ -970,6 +970,132 @@ void SolveHybCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
 	}
 }
 
+// perf-01 c13: 주기 y 줄 Thomas-PCR 혼합 (László, Giles & Appleyard 2016 Alg. 11 — 띄엄 방향은 이웃 줄을 묶어 옆 스레드 = 옆 줄, papers D-P2).
+// 그룹 = 이웃 x 줄 HYBY_G 개 × 조각 스레드 HYBY_T. 스레드 (g, t) 가 줄 Line = 그룹·G + g 의 연속 HYBY_M 칸 (j = t·M …) 을 직접 읽음 →
+// 한 행에서 옆 스레드가 옆 x 칸 (coalesced, 전치 없음). 주기 → SolveCS 와 같은 Sherman–Morrison (A = A' + u vᵀ, 우변 r · e 두 개).
+// ① 조각 Thomas (두 우변) ② 줄마다 축소계 2T 를 groupshared PCR ③ 뒤대입 → x − Fac·z. 계수 식은 SolveCS 그대로. N <= HYBY_T · HYBY_M.
+// HYBY_CHECK 1: SolveCS (512) 가 먼저 쓴 O.z 와 비교해 줄 최대의 1e-5 넘게 다르면 NaN, 아니면 그 값을 그대로 (검사 실행 = 기준과 바이트 동일)
+#ifndef HYBY_G
+#define HYBY_G 8
+#endif
+#ifndef HYBY_T
+#define HYBY_T 48
+#endif
+#define HYBY_M 8
+groupshared float YA[HYBY_G][2 * HYBY_T], YC[HYBY_G][2 * HYBY_T], YD[HYBY_G][2 * HYBY_T], YE[HYBY_G][2 * HYBY_T];
+groupshared float YX[HYBY_G][5];   // x_0 · x_{N−1} · z_0 · z_{N−1} · A0/γ
+groupshared uint  YMax[HYBY_G];
+void YCoef(int i, int j, out float a, out float b, out float c)
+{
+	const float D = Dy;
+	const float d = DstAt(i, j);
+	const float dd = (DepAt(i, j + 1) - DepAt(i, j - 1)) / (2 * D);
+	const float bb = (BMS + 1.f / 3.f) * d * d / (D * D), aa = d * dd / 3.f / (2 * D);
+	a = -bb + aa; b = 1 + 2 * bb; c = -bb - aa;
+}
+[numthreads(HYBY_G, HYBY_T, 1)]
+void SolveHybYCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
+{
+	const uint g = Gt.x, t = Gt.y, N = NY;
+	const uint Line = Gid.x * HYBY_G + g;
+	const bool bL = Line < NX;
+	const int ii = (int)min(Line, NX - 1);
+	float A[HYBY_M], C[HYBY_M], R[HYBY_M], E[HYBY_M];
+	[unroll] for (uint m = 0; m < HYBY_M; ++m)
+	{
+		const uint j = t * HYBY_M + m;
+		float a = 0.f, b = 1.f, c = 0.f, r = 0.f, e = 0.f;
+		if (bL && j < N)
+		{
+			YCoef(ii, (int)j, a, b, c);
+			r = UVRO[Idx(Line, j)].y;
+			if (j == 0) { const float Gm = -b - 1.f; b -= Gm; a = 0.f; e = Gm; }   // γ = −b₀ − 1
+			if (j == N - 1)
+			{
+				float a0, b0, c0; YCoef(ii, 0, a0, b0, c0);
+				const float Gm = -b0 - 1.f;
+				b -= a0 * c / Gm; e = c; c = 0.f;
+				YX[g][4] = a0 / Gm;
+			}
+		}
+		A[m] = a / b; C[m] = c / b; R[m] = r / b; E[m] = e / b;
+	}
+	// ① 조각 Thomas (SolveHybCS 와 같은 변형, 우변 둘)
+	[unroll] for (uint k = 2; k < HYBY_M; ++k)
+	{
+		const float q = 1.f / (1.f - A[k] * C[k - 1]);
+		R[k] = q * (R[k] - A[k] * R[k - 1]); E[k] = q * (E[k] - A[k] * E[k - 1]); A[k] = -q * A[k] * A[k - 1]; C[k] = q * C[k];
+	}
+	[unroll] for (int k = HYBY_M - 3; k >= 1; --k)
+	{
+		R[k] -= C[k] * R[k + 1]; E[k] -= C[k] * E[k + 1]; A[k] -= C[k] * A[k + 1]; C[k] = -C[k] * C[k + 1];
+	}
+	{
+		const float q = 1.f / (1.f - C[0] * A[1]);
+		R[0] = q * (R[0] - C[0] * R[1]); E[0] = q * (E[0] - C[0] * E[1]); A[0] = q * A[0]; C[0] = -q * C[0] * C[1];
+	}
+	// ② 줄마다 축소계 PCR (대각 1)
+	float2 ra = float2(A[0], A[HYBY_M - 1]), rc = float2(C[0], C[HYBY_M - 1]), rd = float2(R[0], R[HYBY_M - 1]), re = float2(E[0], E[HYBY_M - 1]);
+	YA[g][2 * t] = ra.x; YA[g][2 * t + 1] = ra.y; YC[g][2 * t] = rc.x; YC[g][2 * t + 1] = rc.y;
+	YD[g][2 * t] = rd.x; YD[g][2 * t + 1] = rd.y; YE[g][2 * t] = re.x; YE[g][2 * t + 1] = re.y;
+	GroupMemoryBarrierWithGroupSync();
+	const uint Nr = 2 * ((N + HYBY_M - 1) / HYBY_M);
+	for (uint s = 1; s < Nr; s <<= 1)
+	{
+		float2 na, nc, nd, ne;
+		[unroll] for (uint h = 0; h < 2; ++h)
+		{
+			const uint i = 2 * t + h;
+			float am = 0.f, cm = 0.f, dm = 0.f, em = 0.f, ap = 0.f, cp = 0.f, dp = 0.f, ep = 0.f;
+			if (i >= s) { am = YA[g][i - s]; cm = YC[g][i - s]; dm = YD[g][i - s]; em = YE[g][i - s]; }
+			if (i + s < 2 * HYBY_T) { ap = YA[g][i + s]; cp = YC[g][i + s]; dp = YD[g][i + s]; ep = YE[g][i + s]; }
+			const float q = 1.f / (1.f - ra[h] * cm - rc[h] * ap);
+			na[h] = -q * ra[h] * am; nc[h] = -q * rc[h] * cp; nd[h] = q * (rd[h] - ra[h] * dm - rc[h] * dp); ne[h] = q * (re[h] - ra[h] * em - rc[h] * ep);
+		}
+		ra = na; rc = nc; rd = nd; re = ne;
+		GroupMemoryBarrierWithGroupSync();
+		YA[g][2 * t] = ra.x; YA[g][2 * t + 1] = ra.y; YC[g][2 * t] = rc.x; YC[g][2 * t + 1] = rc.y;
+		YD[g][2 * t] = rd.x; YD[g][2 * t + 1] = rd.y; YE[g][2 * t] = re.x; YE[g][2 * t + 1] = re.y;
+		GroupMemoryBarrierWithGroupSync();
+	}
+	// ③ 뒤대입 · Sherman–Morrison 보정
+	float X[HYBY_M], Z[HYBY_M];
+	[unroll] for (uint m = 0; m < HYBY_M; ++m)
+	{
+		X[m] = m == 0 ? rd.x : (m == HYBY_M - 1 ? rd.y : R[m] - A[m] * rd.x - C[m] * rd.y);
+		Z[m] = m == 0 ? re.x : (m == HYBY_M - 1 ? re.y : E[m] - A[m] * re.x - C[m] * re.y);
+		const uint j = t * HYBY_M + m;
+		if (j == 0) { YX[g][0] = X[m]; YX[g][2] = Z[m]; }
+		if (j == N - 1) { YX[g][1] = X[m]; YX[g][3] = Z[m]; }
+	}
+#if HYBY_CHECK
+	if (t == 0) { YMax[g] = 0u; }
+#endif
+	GroupMemoryBarrierWithGroupSync();
+	const float K = YX[g][4];
+	const float Fac = (YX[g][0] + K * YX[g][1]) / (1.f + YX[g][2] + K * YX[g][3]);
+#if HYBY_CHECK
+	[unroll] for (uint m = 0; m < HYBY_M; ++m) { const uint j = t * HYBY_M + m; if (bL && j < N) { InterlockedMax(YMax[g], asuint(abs(UOutRW[Idx(Line, j)].z))); } }
+	GroupMemoryBarrierWithGroupSync();
+#endif
+	[unroll] for (uint m = 0; m < HYBY_M; ++m)
+	{
+		const uint j = t * HYBY_M + m;
+		if (bL && j < N)
+		{
+			const uint k = Idx(Line, j);
+			const float x = X[m] - Fac * Z[m];
+			float4 O = UOutRW[k];
+#if HYBY_CHECK
+			if (!(abs(x - O.z) <= 1e-5f * abs(O.z) + 1e-5f * asfloat(YMax[g]))) { O.z = asfloat(0x7fc00000u); }
+#else
+			O.z = x;
+#endif
+			UOutRW[k] = O;
+		}
+	}
+}
+
 [numthreads(8, 8, 1)]
 void FixCS(uint3 Tid : SV_DispatchThreadID)
 {
