@@ -216,6 +216,7 @@ static TAutoConsoleVariable<int32> CVarSandGridColMargin(TEXT("r.SandGrid.ColMar
 static TAutoConsoleVariable<int32> CVarSandGridColSkipSed(TEXT("r.SandGrid.ColSkipSed"), 1, TEXT("SandGrid ColSkip: BoreTke · SedQ · Sus 도 마른 열 건너뛰기 (1) / 격자 전체 (0) — 결과 같음 (perf-01 c12)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSolveHybY(TEXT("r.SandGrid.SolveHybY"), 1, TEXT("SandGrid: 주기 y 줄 풀이 PCR (0) / Thomas-PCR 혼합 · 이웃 줄 8 개 묶음 (1) / 비교 검사 (2) — perf-01 c13"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridEddyHybY(TEXT("r.SandGrid.EddyHybY"), 1, TEXT("SandGrid: y 줄 와점성 PCR (0) / Thomas-PCR 혼합 · 이웃 줄 8 개 묶음 (1) / 비교 검사 (2) — perf-01 c14"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridEddyHybX(TEXT("r.SandGrid.EddyHybX"), 1, TEXT("SandGrid: x 줄 와점성 PCR (0) / Thomas-PCR 혼합 (1) / 비교 검사 (2) — perf-01 c15"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSolveHyb(TEXT("r.SandGrid.SolveHyb"), 1, TEXT("SandGrid: x 줄 풀이 PCR (0) / Thomas-PCR 혼합 (1) / 비교 검사 (2)"), ECVF_RenderThreadSafe);
 
 #define GRID_SHADER(ClassName, EntryPoint) \
@@ -339,6 +340,21 @@ public:
 	}
 };
 IMPLEMENT_GLOBAL_SHADER(FSandGridEddyHybYCheckCS, "/Project/Private/SandGrid.usf", "EddyHybYCS", SF_Compute);
+GRID_SHADER(FSandGridEddyHybXCS, "EddyHybXCS")   // perf-01 c15
+class FSandGridEddyHybXCheckCS : public FGlobalShader
+{
+public:
+	using FParameters = FSandGridParams;
+	DECLARE_GLOBAL_SHADER(FSandGridEddyHybXCheckCS);
+	SHADER_USE_PARAMETER_STRUCT(FSandGridEddyHybXCheckCS, FGlobalShader);
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) { return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); }
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, Env);
+		Env.SetDefine(TEXT("HYB_CHECK"), 1);
+	}
+};
+IMPLEMENT_GLOBAL_SHADER(FSandGridEddyHybXCheckCS, "/Project/Private/SandGrid.usf", "EddyHybXCS", SF_Compute);
 GRID_SHADER(FSandGridNestCS,   "NestCS")
 GRID_SHADER(FSandGridGwFluxCS, "GwFluxCS")
 GRID_SHADER(FSandGridGwApplyCS, "GwApplyCS")
@@ -1147,8 +1163,20 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 						FSandGridParams E = B; E.LineAxis = Ax; E.TimeRO = GraphBuilder.CreateSRV(Tm); E.UOutRW = GraphBuilder.CreateUAV(U0);
 						E.NuRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Nu));
 						const FIntVector G(Ax == 0 ? P.NY : P.NX, 1, 1);   // 줄 하나 = 그룹 하나 (PCR)
-						const int32 EHy = CVarSandGridEddyHybY.GetValueOnRenderThread();
-						if (Ax == 1 && EHy != 0 && P.NY > 64 && P.NY <= 384)   // perf-01 c14
+						const int32 EHy = CVarSandGridEddyHybY.GetValueOnRenderThread(), EHx = CVarSandGridEddyHybX.GetValueOnRenderThread();
+						if (Ax == 0 && EHx != 0 && P.NX > 64 && P.NX <= 1024 && !P.bForceLongSolve)   // perf-01 c15
+						{
+							if (EHx == 2)
+							{
+								FRDGBufferRef Cp = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f), P.NX * P.NY), TEXT("SandGrid.EddyChkIn"));
+								AddCopyBufferPass(GraphBuilder, Cp, U0);
+								if (P.NX <= 512) { AddGridPass<FSandGridEddy512CS>(GraphBuilder, RDG_EVENT_NAME("SandGridEddy"), ShaderMap, E, G); } else { AddGridPass<FSandGridEddyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridEddy"), ShaderMap, E, G); }
+								FSandGridParams Ec = E; Ec.URO = GraphBuilder.CreateSRV(Cp);
+								AddGridPass<FSandGridEddyHybXCheckCS>(GraphBuilder, RDG_EVENT_NAME("SandGridEddyHybXCheck"), ShaderMap, Ec, G);
+							}
+							else { AddGridPass<FSandGridEddyHybXCS>(GraphBuilder, RDG_EVENT_NAME("SandGridEddyHybX"), ShaderMap, E, G); }
+						}
+						else if (Ax == 1 && EHy != 0 && P.NY > 64 && P.NY <= 384)   // perf-01 c14
 						{
 							const FIntVector GYb(FMath::DivideAndRoundUp(P.NX, 8), 1, 1);
 							if (EHy == 2)
