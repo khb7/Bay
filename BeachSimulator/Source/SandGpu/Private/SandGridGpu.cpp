@@ -213,6 +213,7 @@ static TAutoConsoleVariable<int32> CVarSandGridLevelInU(TEXT("r.SandGrid.LevelIn
 static TAutoConsoleVariable<int32> CVarSandGridColSkip(TEXT("r.SandGrid.ColSkip"), 1, TEXT("SandGrid: 얕은 물 격자 (안쪽) 마른 땅 쪽 열 건너뛰기 (1) / 끔 (0) — LevelInU 필요. 900 s 통계 · 지형 같은 범위 (perf-01 c11)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarSandGridColEps(TEXT("r.SandGrid.ColEps"), 1e-6f, TEXT("SandGrid ColSkip: 젖음 문턱 h (m) — 0 이면 비트까지 같지만 ±1 ulp 땅 칸 때문에 거의 안 건너뜀. 1e-6 은 1 µm 막 차이로 반올림 수준만 달라짐"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridColMargin(TEXT("r.SandGrid.ColMargin"), 8, TEXT("SandGrid ColSkip: 젖은 칸 앞 여유 칸 수"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridSedBedTile(TEXT("r.SandGrid.SedBedTile"), 1, TEXT("SandGrid SedBed: groupshared 타일 (1) / 꼭짓점마다 직접 읽기 (0) — 결과 같음 (perf-01 c16)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridColSkipSed(TEXT("r.SandGrid.ColSkipSed"), 1, TEXT("SandGrid ColSkip: BoreTke · SedQ · Sus 도 마른 열 건너뛰기 (1) / 격자 전체 (0) — 결과 같음 (perf-01 c12)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSolveHybY(TEXT("r.SandGrid.SolveHybY"), 1, TEXT("SandGrid: 주기 y 줄 풀이 PCR (0) / Thomas-PCR 혼합 · 이웃 줄 8 개 묶음 (1) / 비교 검사 (2) — perf-01 c13"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridEddyHybY(TEXT("r.SandGrid.EddyHybY"), 1, TEXT("SandGrid: y 줄 와점성 PCR (0) / Thomas-PCR 혼합 · 이웃 줄 8 개 묶음 (1) / 비교 검사 (2) — perf-01 c14"), ECVF_RenderThreadSafe);
@@ -362,6 +363,7 @@ GRID_SHADER(FSandGridSedQCS,     "SedQCS")
 GRID_SHADER(FSandGridExportCS,    "ExportCS")
 GRID_SHADER(FSandGridSusCS,       "SusCS")
 GRID_SHADER(FSandGridSedBedCS,   "SedBedCS")
+GRID_SHADER(FSandGridSedBedTileCS, "SedBedTileCS")
 GRID_SHADER(FSandGridSedApplyCS, "SedApplyCS")
 GRID_SHADER(FSandGridSedCellCS,  "SedCellCS")
 GRID_SHADER(FSandGridStampBedCS, "StampBedCS")
@@ -1224,7 +1226,8 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 						Swap(S->SusC, S->SusC2);
 					}
 					FSandGridParams Y = B; Y.SusERO = GraphBuilder.CreateSRV(Se); Y.URO = GraphBuilder.CreateSRV(U0); Y.SedQRO = GraphBuilder.CreateSRV(Sq); Y.TimeRO = GraphBuilder.CreateSRV(Tm); Y.DBRW = GraphBuilder.CreateUAV(Db);
-					AddGridPass<FSandGridSedBedCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedBed"), ShaderMap, Y, GK);
+					if (CVarSandGridSedBedTile.GetValueOnRenderThread() != 0) { AddGridPass<FSandGridSedBedTileCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedBed"), ShaderMap, Y, GK); }   // perf-01 c16
+					else { AddGridPass<FSandGridSedBedCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedBed"), ShaderMap, Y, GK); }
 					FSandGridParams Z = B; Z.BCorner = nullptr; Z.DBRO = GraphBuilder.CreateSRV(Db); Z.BCornerRW = GraphBuilder.CreateUAV(BC); Z.B0RO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SedB0)); Z.BDelRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDel));
 					AddGridPass<FSandGridSedApplyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedApply"), ShaderMap, Z, GK);
 					FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc)); C.SortCntRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SortCnt));

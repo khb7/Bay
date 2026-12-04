@@ -2022,6 +2022,48 @@ void SedBedCS(uint3 Tid : SV_DispatchThreadID)
 	DBRW[cj * (NX + 1) + ci] = dB;
 }
 
+// perf-01 c16: SedBedCS 와 같은 식을 groupshared 타일로. 그룹 8×8 꼭짓점 → 칸 9×9 (젖음 · q · 침식) · 꼭짓점 10×10 (모래 b) 를 한 번씩만 읽음.
+// 예전엔 꼭짓점마다 SedWet 8 번 (각 BCorner 8 + URO 1) · SedQAt 8 · SedBc 5 → 이웃 꼭짓점들이 같은 칸을 되풀이 계산 (w1: long_scoreboard, L2 hit 96 %)
+groupshared float2 SbQ[81];
+groupshared float  SbE[81];
+groupshared uint   SbW[81];
+groupshared float  SbB[100];
+[numthreads(8, 8, 1)]
+void SedBedTileCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
+{
+	const int ci0 = (int)Gid.x * 8, cj0 = (int)Gid.y * 8;
+	const uint t = Gt.y * 8u + Gt.x;
+	for (uint n = t; n < 81u; n += 64u)
+	{
+		const int i = ci0 - 1 + (int)(n % 9u), j = cj0 - 1 + (int)(n / 9u);
+		SbQ[n] = SedQAt(i, j);
+		SbE[n] = bSus != 0u ? SusEAt(i, j) : 0.f;
+		SbW[n] = SedWet(i, j) ? 1u : 0u;
+	}
+	for (uint n = t; n < 100u; n += 64u)
+	{
+		const int ci = ci0 - 1 + (int)(n % 10u), cj = cj0 - 1 + (int)(n / 10u);
+		const bool bOk = ci >= 0 && ci <= (int)NX && (bPeriodicY != 0u || (cj >= 0 && cj <= (int)NY));
+		SbB[n] = bOk ? SedBc(ci, cj) : 0.f;
+	}
+	GroupMemoryBarrierWithGroupSync();
+	const int ci = ci0 + (int)Gt.x, cj = cj0 + (int)Gt.y;
+	if (ci > (int)NX || cj > (int)NY) { return; }
+	const uint c11 = (Gt.y + 1u) * 9u + Gt.x + 1u, c01 = c11 - 1u, c10 = c11 - 9u, c00 = c10 - 1u;   // 칸 (ci, cj) · (ci−1, cj) · (ci, cj−1) · (ci−1, cj−1)
+	const float Dt = TimeRO[0];
+	const float Fe = 0.5f * (SbQ[c10].x + SbQ[c11].x), Fw = 0.5f * (SbQ[c00].x + SbQ[c01].x);
+	const float Fn = 0.5f * (SbQ[c01].y + SbQ[c11].y), Fs = 0.5f * (SbQ[c00].y + SbQ[c10].y);
+	float dB = -Dt * Morfac / (1.f - SedPor) * ((Fe - Fw) / Dx + (Fn - Fs) / Dy);
+	if (bSus != 0u) { dB -= Morfac / (1.f - SedPor) * 0.25f * (SbE[c00] + SbE[c10] + SbE[c01] + SbE[c11]); }
+	const uint v = (Gt.y + 1u) * 10u + Gt.x + 1u;
+	const float Ba = SbB[v];
+	if (ci + 1 <= (int)NX) { dB -= AvalOut(Ba, SbB[v + 1u], Dx, (SbW[c10] | SbW[c11]) != 0u); }
+	if (ci - 1 >= 0)       { dB -= AvalOut(Ba, SbB[v - 1u], Dx, (SbW[c00] | SbW[c01]) != 0u); }
+	if (cj + 1 <= (int)NY || bPeriodicY != 0u) { dB -= AvalOut(Ba, SbB[v + 10u], Dy, (SbW[c01] | SbW[c11]) != 0u); }
+	if (cj - 1 >= 0 || bPeriodicY != 0u)       { dB -= AvalOut(Ba, SbB[v - 10u], Dy, (SbW[c00] | SbW[c10]) != 0u); }
+	DBRW[cj * (NX + 1) + ci] = dB;
+}
+
 [numthreads(8, 8, 1)]
 void SedApplyCS(uint3 Tid : SV_DispatchThreadID)
 {
