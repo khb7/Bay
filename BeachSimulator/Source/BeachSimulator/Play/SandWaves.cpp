@@ -27,6 +27,7 @@
 #include "../Grid/SandGridCpu.h"
 #include "../Mesh/SandMaterialBuilder.h"
 #include "../Spike/SandSpike.h"
+#include "../Net/SandNetCore.h"
 #include "../Mesh/SandSurfaceComponent.h"
 #include "DrawDebugHelpers.h"
 
@@ -722,55 +723,69 @@ bool USandWavesSubsystem::PickBed(const FVector& O, const FVector& Dir, FVector2
 
 void USandWavesSubsystem::ApplyStamp(const FSandToolStamp& T)
 {
+	// mp-01 t3: 손 재고로 부피를 정하기 (ResolveStamp, 만든 사람만) · 격자에 적용하기 (ApplyResolved, 어디서나) 로 나눔. 입자 쌓기는 그대로 여기
+	if (T.Kind == ESandTool::Pile && Sand && bPileParticles) { ApplyPileParticles(T); return; }
+	FSandResolvedStamp R;
+	if (ResolveStamp(T, R)) { ApplyResolved(R); }
+}
+
+bool USandWavesSubsystem::ResolveStamp(const FSandToolStamp& T, FSandResolvedStamp& Out)
+{
 	// M2 스탬프와 같은 구조체 · 같은 뜻 (m3-plan T6), 단위 m. 파기 Strength = 구 아래 반쪽을 퍼 담는 비율 · 쌓기 Strength = 입자 수 · 물 WetAdd = 포화도 증가 × 공극
 	const float Hemi = 2.f / 3.f * UE_PI * T.Radius * T.Radius * T.Radius;
+	Out.Kind = T.Kind; Out.X = T.Center.X; Out.Y = T.Center.Y; Out.Radius = T.Radius;
 	if (T.Kind == ESandTool::Dig)
 	{
 		const float V = FMath::Min(T.Strength * Hemi, HandCapM3 - HandM3);   // 손이 차면 더 못 판다 (M2 와 같음)
-		if (V <= 0.f) { return; }
-		Grid->QueueBedStamp(T.Center.X, T.Center.Y, T.Radius, -V);
-		HandM3 += V; DugM3 += V;
-	}
-	else if (T.Kind == ESandTool::Pile && Sand && bPileParticles)
-	{
-		// M4 T1 — 쌓기 = 입자 (M2 경로). 판 모래 부피를 입자 D³ 단위로 꺼내 무덤 풀에서 놓는다 (T5 환원과 같은 부피 정의)
-		const float Rcm = Sand->GetParams().Radius, PV = FMath::Cube(2.f * Rcm / 100.f);
-		const int32 N = FMath::Min(FMath::RoundToInt(T.Strength), FMath::FloorToInt(HandM3 / PV));
-		if (N <= 0) { return; }
-		// 놓을 높이 = 처음 바닥과 반지름 안 입자 꼭대기 중 높은 쪽 (지난 위치 리드백 + 이번 프레임에 이미 놓은 몫). 낮으면 겹쳐 튀고, 높으면 떨어질 뿐
-		const FVector2f Ccm(T.Center.X * 100.f, T.Center.Y * 100.f);
-		const float Rr = T.Radius * 100.f;
-		float Top = 100.f * BedAt(BCorner, T.Center.X, T.Center.Y);
-		const bool bPrev = PrevSandPos.Num() == SandPos.Num();
-		for (int32 i = 0; i < SandPos.Num(); ++i)
-		{
-			const FVector4f& X = SandPos[i];
-			if (SandPool::IsGrave(FVector3f(X))) { continue; }
-			if (bPrev && FMath::Abs(X.Z - PrevSandPos[i].Z) > 0.5f * Rcm) { continue; }   // 떨어지는 중인 입자는 바닥이 아니다 (방금 놓은 것 위에 또 놓아 공중 기둥이 선다)
-			if (FVector2f::DistSquared(FVector2f(X.X, X.Y), Ccm) <= Rr * Rr) { Top = FMath::Max(Top, X.Z + Rcm); }
-		}
-		float& Extra = PileStackCm.FindOrAdd(FIntPoint(FMath::RoundToInt(Ccm.X / Rr), FMath::RoundToInt(Ccm.Y / Rr)));
-		FSandToolStamp S = T;
-		S.Center = FVector3f(Ccm.X, Ccm.Y, Top + Extra);
-		S.Radius = Rr;
-		S.Strength = (float)N;
-		Sand->QueuePileOutside(S, PileW);
-		Extra += 2.f * Rcm * N / FMath::Max(1.f, UE_PI * Rr * Rr / FMath::Square(2.f * Rcm));   // 같은 프레임 다음 스탬프는 그 위에
-		HandM3 -= N * PV; PiledM3 += N * PV;
+		if (V <= 0.f) { return false; }
+		HandM3 += V; Out.Volume = -V;
 	}
 	else if (T.Kind == ESandTool::Pile)
 	{
 		const float V = FMath::Min(T.Strength * 4.19e-3f / 600.f, HandM3);   // 입자 하나 = 손 용량 600 입자 ≈ 반지름 10 cm 구 (m2-plan)
-		if (V <= 0.f) { return; }
-		Grid->QueueBedStamp(T.Center.X, T.Center.Y, T.Radius, V);
-		HandM3 -= V; PiledM3 += V;
+		if (V <= 0.f) { return false; }
+		HandM3 -= V; Out.Volume = V;
 	}
 	else
 	{
-		const float V = T.WetAdd * 0.4f * Hemi;
-		Grid->QueueWaterStamp(T.Center.X, T.Center.Y, T.Radius, V);
-		ToolWaterM3 += V;
+		Out.Volume = T.WetAdd * 0.4f * Hemi;
 	}
+	return true;
+}
+
+void USandWavesSubsystem::ApplyResolved(const FSandResolvedStamp& S)
+{
+	if (S.Kind == ESandTool::Pour) { Grid->QueueWaterStamp(S.X, S.Y, S.Radius, S.Volume); ToolWaterM3 += S.Volume; return; }
+	Grid->QueueBedStamp(S.X, S.Y, S.Radius, S.Volume);
+	if (S.Volume < 0.f) { DugM3 += -S.Volume; } else { PiledM3 += S.Volume; }
+}
+
+void USandWavesSubsystem::ApplyPileParticles(const FSandToolStamp& T)
+{
+	// M4 T1 — 쌓기 = 입자 (M2 경로). 판 모래 부피를 입자 D³ 단위로 꺼내 무덤 풀에서 놓는다 (T5 환원과 같은 부피 정의)
+	const float Rcm = Sand->GetParams().Radius, PV = FMath::Cube(2.f * Rcm / 100.f);
+	const int32 N = FMath::Min(FMath::RoundToInt(T.Strength), FMath::FloorToInt(HandM3 / PV));
+	if (N <= 0) { return; }
+	// 놓을 높이 = 처음 바닥과 반지름 안 입자 꼭대기 중 높은 쪽 (지난 위치 리드백 + 이번 프레임에 이미 놓은 몫). 낮으면 겹쳐 튀고, 높으면 떨어질 뿐
+	const FVector2f Ccm(T.Center.X * 100.f, T.Center.Y * 100.f);
+	const float Rr = T.Radius * 100.f;
+	float Top = 100.f * BedAt(BCorner, T.Center.X, T.Center.Y);
+	const bool bPrev = PrevSandPos.Num() == SandPos.Num();
+	for (int32 i = 0; i < SandPos.Num(); ++i)
+	{
+		const FVector4f& X = SandPos[i];
+		if (SandPool::IsGrave(FVector3f(X))) { continue; }
+		if (bPrev && FMath::Abs(X.Z - PrevSandPos[i].Z) > 0.5f * Rcm) { continue; }   // 떨어지는 중인 입자는 바닥이 아니다 (방금 놓은 것 위에 또 놓아 공중 기둥이 선다)
+		if (FVector2f::DistSquared(FVector2f(X.X, X.Y), Ccm) <= Rr * Rr) { Top = FMath::Max(Top, X.Z + Rcm); }
+	}
+	float& Extra = PileStackCm.FindOrAdd(FIntPoint(FMath::RoundToInt(Ccm.X / Rr), FMath::RoundToInt(Ccm.Y / Rr)));
+	FSandToolStamp S = T;
+	S.Center = FVector3f(Ccm.X, Ccm.Y, Top + Extra);
+	S.Radius = Rr;
+	S.Strength = (float)N;
+	Sand->QueuePileOutside(S, PileW);
+	Extra += 2.f * Rcm * N / FMath::Max(1.f, UE_PI * Rr * Rr / FMath::Square(2.f * Rcm));   // 같은 프레임 다음 스탬프는 그 위에
+	HandM3 -= N * PV; PiledM3 += N * PV;
 }
 
 void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)

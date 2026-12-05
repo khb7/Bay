@@ -59,6 +59,9 @@ private:
 	float BedAt(const TArray<float>& Bc, float X, float Y) const;   // m, 꼭짓점 이선형
 	void UpdateTools(class APlayerController* PC, float Mul);
 	void ApplyStamp(const struct FSandToolStamp& T);
+	bool ResolveStamp(const struct FSandToolStamp& T, struct FSandResolvedStamp& Out);   // mp-01: 손 재고로 부피를 정함 (HandM3 바뀜). 적용할 게 없으면 false
+	void ApplyResolved(const struct FSandResolvedStamp& S);                              // mp-01: 정해진 부피를 격자에 + DugM3 · PiledM3 · ToolWaterM3
+	void ApplyPileParticles(const struct FSandToolStamp& T);                             // M4 T1 입자 쌓기 (멀티에선 안 씀)
 	bool PickBed(const FVector& O, const FVector& Dir, FVector2f& OutXY, float& OutZ) const;
 
 	TUniquePtr<class FSandGridGpu> Grid;
