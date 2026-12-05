@@ -79,3 +79,8 @@ void SandNetTilesUnder(const FSandResolvedStamp& S, float Dx, float Dy, int32 NX
 /** 명령 여러 개 묶기 · 풀기 (RPC 하나에 싣는다) */
 void SandNetPackStamps(const TArray<FSandNetStamp>& In, TArray<uint8>& Out);
 bool SandNetUnpackStamps(const TArray<uint8>& In, TArray<FSandNetStamp>& Out);
+
+/** 방장이 받은 클라이언트 명령 검사 (믿지 않는다): 수가 아닌 값 · 종류 밖 · 격자 [0,Lx]×[0,Ly] 밖 · 부호가 틀린 부피는 버리고,
+ *  반지름은 MaxRadius, |부피| 는 반구 (2/3 π R³) 로 자른다. MaxCount 를 넘는 뒤쪽은 버린다. 버린 개수를 돌려준다 */
+struct FSandNetLimits { static constexpr float MaxRadius = 1.f; static constexpr int32 MaxPerPack = 64; };
+int32 SandNetSanitizeStamps(TArray<FSandNetStamp>& InOut, float Lx, float Ly, int32 MaxCount);

@@ -31,6 +31,27 @@ bool SandNetUnpackStamps(const TArray<uint8>& In, TArray<FSandNetStamp>& Out)
 	return !R.IsError() && Out.Num() == N;
 }
 
+int32 SandNetSanitizeStamps(TArray<FSandNetStamp>& InOut, float Lx, float Ly, int32 MaxCount)
+{
+	const int32 N0 = InOut.Num();
+	if (InOut.Num() > MaxCount) { InOut.SetNum(MaxCount); }
+	InOut.RemoveAll([Lx, Ly](const FSandNetStamp& M)
+	{
+		const FSandResolvedStamp& S = M.S;
+		if (!FMath::IsFinite(S.X) || !FMath::IsFinite(S.Y) || !FMath::IsFinite(S.Radius) || !FMath::IsFinite(S.Volume)) { return true; }
+		if ((uint8)S.Kind > (uint8)ESandTool::Pile || S.Radius <= 0.f) { return true; }
+		if (S.X < 0.f || S.X > Lx || S.Y < 0.f || S.Y > Ly) { return true; }
+		return S.Kind == ESandTool::Dig ? S.Volume > 0.f : S.Volume < 0.f;
+	});
+	for (FSandNetStamp& M : InOut)
+	{
+		M.S.Radius = FMath::Min(M.S.Radius, FSandNetLimits::MaxRadius);
+		const float Hemi = 2.f / 3.f * UE_PI * M.S.Radius * M.S.Radius * M.S.Radius;
+		M.S.Volume = FMath::Clamp(M.S.Volume, -Hemi, Hemi);
+	}
+	return N0 - InOut.Num();
+}
+
 // ---------------------------------------------------------------- bed Δ 코덱
 // 메시지 = [uint8 종류][uint32 압축 전 크기][Oodle 압축 본문]
 //   종류 0 (Δ):   [uint16 타일 수] ([uint16 타일 번호][int16 × Tile²])…   — Baseline 에 q·QuantM 을 더한다 (방장 · 클라이언트 같은 식)

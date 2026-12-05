@@ -54,6 +54,25 @@ namespace SandNetTest
 		Report(TEXT("RelayPackStamps"), bOk && bRejects, FString::Printf(TEXT("%d B · 깨진 묶음 거부 %d"), Buf.Num(), (int32)bRejects));
 	}
 
+	void SanitizeStamps()
+	{
+		// 방장이 클라이언트 명령을 그대로 믿지 않는다 (리뷰 #1): NaN · 범위 밖 · 이상한 종류는 버리고, 반지름 · 부피는 상한, 개수 상한
+		auto Mk = [](ESandTool K, float X, float Y, float R, float V) { FSandNetStamp M; M.S.Kind = K; M.S.X = X; M.S.Y = Y; M.S.Radius = R; M.S.Volume = V; return M; };
+		TArray<FSandNetStamp> A;
+		A.Add(Mk(ESandTool::Dig, 5.f, 5.f, 0.2f, -1e-3f));                 // 정상
+		A.Add(Mk(ESandTool::Dig, NAN, 5.f, 0.2f, -1e-3f));                 // NaN
+		A.Add(Mk(ESandTool::Pile, 5.f, 5.f, 1e6f, 1e6f));                  // 반지름 · 부피 상한
+		A.Add(Mk((ESandTool)7, 5.f, 5.f, 0.2f, 0.f));                      // 종류 밖
+		A.Add(Mk(ESandTool::Pour, -50.f, 5.f, 0.2f, 1e-4f));               // 격자 밖
+		A.Add(Mk(ESandTool::Dig, 5.f, 5.f, 0.2f, +1e-3f));                 // 파기인데 부피 +
+		const int32 Dropped = SandNetSanitizeStamps(A, 30.f, 12.f, 64);
+		const float R2 = A.Num() >= 2 ? A[1].S.Radius : -1.f, V2 = A.Num() >= 2 ? A[1].S.Volume : -1.f;
+		const bool bClamp = R2 == FSandNetLimits::MaxRadius && V2 <= 2.f / 3.f * UE_PI * R2 * R2 * R2 + 1e-6f;
+		TArray<FSandNetStamp> Many; Many.Init(Mk(ESandTool::Dig, 5.f, 5.f, 0.2f, -1e-4f), 1000);
+		const int32 DroppedMany = SandNetSanitizeStamps(Many, 30.f, 12.f, 64);
+		Report(TEXT("SanitizeStamps"), Dropped == 4 && A.Num() == 2 && bClamp && Many.Num() == 64 && DroppedMany == 936, FString::Printf(TEXT("버림 %d · 남음 %d · R %.2f V %.4f · 많은 묶음 %d"), Dropped, A.Num(), R2, V2, Many.Num()));
+	}
+
 	void BedCodecRoundTrip()
 	{
 		const int32 NXc = 129, NYc = 65; const float Dx = 0.05f;
@@ -316,6 +335,7 @@ int32 RunSandNetTest(const FString& Params)
 	NFail = 0;
 	StampRoundTrip();
 	RelayPackStamps();
+	SanitizeStamps();
 	BedCodecRoundTrip();
 	BedCodecSkipsQuiet();
 	BedCodecNoDrift();

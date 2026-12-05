@@ -160,6 +160,10 @@ void FSandNetSession::HostOnStamps(ASandNetRelay* R, const TArray<uint8>& Packed
 	FClient* From = Clients.FindByPredicate([R](const FClient& C) { return C.Relay.Get() == R; });
 	TArray<FSandNetStamp> In;
 	if (!From || !SandNetUnpackStamps(Packed, In)) { UE_LOG(LogSandNetSession, Warning, TEXT("MP 방장: 명령 묶음을 못 읽음")); return; }
+	if (const int32 Bad = SandNetSanitizeStamps(In, Dx * (NXc - 1), Dy * (NYc - 1), FSandNetLimits::MaxPerPack); Bad > 0)
+	{
+		UE_LOG(LogSandNetSession, Warning, TEXT("MP 방장: 플레이어 %d 의 명령 %d 개를 버림 (범위 밖 · 수 아님 · 묶음 상한 %d)"), From->Player, Bad, FSandNetLimits::MaxPerPack);
+	}
 	for (FSandNetStamp& M : In)
 	{
 		M.Player = From->Player;   // 보낸 사람 번호는 믿지 않는다
@@ -331,7 +335,12 @@ void FSandNetSession::ClientApplyBed(uint32 AckSeq, const TArray<int32>& Tiles)
 void FSandNetSession::ClientTick(float SimTime)
 {
 	ASandNetRelay* R = LocalRelay.Get();
-	if (R && StampsToHost.Num() > 0) { TArray<uint8> P; SandNetPackStamps(StampsToHost, P); R->ServerStamps(P); StampsToHost.Reset(); }
+	for (int32 k = 0; R && k < StampsToHost.Num(); k += FSandNetLimits::MaxPerPack)   // 방장 묶음 상한에 맞춰 나눔
+	{
+		TArray<FSandNetStamp> Part(StampsToHost.GetData() + k, FMath::Min(FSandNetLimits::MaxPerPack, StampsToHost.Num() - k));
+		TArray<uint8> P; SandNetPackStamps(Part, P); R->ServerStamps(P);
+	}
+	if (R) { StampsToHost.Reset(); }
 	const double Wall = FPlatformTime::Seconds();
 	if (R && bHello && Wall >= NextPingWall) { R->ServerPing(++PingSeq, Wall); NextPingWall = Wall + 1.0; }   // 5-4: 1 s 마다
 	if (bHello && Wall >= NextClockLogWall)
