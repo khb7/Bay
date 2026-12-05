@@ -524,6 +524,22 @@ SandGridRun 호출 하나당 중앙값 3.1–3.8 ms, 2878 호출 중 1849 개가
 - 판정: 타일은 +30 % 느림, AMax 묶음은 차이 없음 → **원자 연산도 중복 읽기도 병목이 아니다**. Nsight w1 의 주 정지 not_selected (명령 발행) 와 맞음 — 경계마다 HLL flux · Desing · sqrt 산술이 본체. 타일은 그룹 9 KB 로 occupancy 가 줄고 176 · 144 작업을 64 스레드로 나눠 마지막 반복의 lane 이 비는 비용만 더함 (원인은 Nsight 로 미확인). 코드는 되돌렸다 (예전 반올림 그대로).
 - 다음 후보: flux 산술 자체 (나눗셈 · sqrt 줄이기, 반정밀 불가) 또는 FaceXY 를 Update 와 합쳐 경계 flux 를 쓰고 다시 읽는 왕복 없애기 — 둘 다 먼저 Nsight 명령 구성 (FP32 · SFU 비율) 확인.
 
+## 측정 n17 — FaceXY 명령 구성 (2026-12-05, c17 시도 뒤)
+- 명령: `nsight_trace.ps1 -Tag ngf17 -Extra '-inwidth=340 -indy=0.5'` (c16 상태). `tools_ngfx.py` 에 연산 유닛 열 추가 — ALU% (정수 · 비교 · min/max · select) · XU% (sqrt · rcp) · FMAh% · Lane% (분기로 꺼지지 않은 lane) · Reg% · LclLd (스필).
+- 결과 (Nsight 카운터 켠 시간이라 µs 는 순위만):
+
+  | 패스 | µs | SM% | ALU% | FMA% | XU% | Lane% | 스필 | DRAM% | 주 정지 | 띄우기 정지 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | I.FaceXY | 50 | 62 | **57** | 19 | 17 | 98 | 0 | 19 | not_selected 17 · wait 10 · math_pipe_throttle 9 · long_scoreboard 8 | register 38 |
+  | O.FaceXY | 69 | 65 | **59** | 20 | 20 | 98 | 0 | 32 | not_selected 19 · wait 11 · math_pipe_throttle 11 | register 39 |
+  | I.Update | 40 | 59 | 45 | 17 | 17 | 99 | 0 | 21 | long_scoreboard 20 · wait 10 | register 38 |
+  | I.SedBed (c16 타일) | 46 | 49 | 35 | 17 | 9 | 88 | 0 | 66 | long_scoreboard 46 · barrier 7 | warp 39 · cta 33 · barrier 33 |
+
+- 판정: FaceXY 는 **명령 발행 · ALU 파이프 병목**. 가장 바쁜 유닛은 ALU (57–59 %, Ada 에서 ALU 는 FMA 의 반 속도), sqrt · 나눗셈 (XU) 은 17–20 % 로 여유. 분기 낭비 (lane 98 %) · 스필 · 메모리 (DRAM 19 %, L2 hit 97 %) 는 아님. 레지스터가 워프 띄우기를 막는다 (register 38) — occupancy 69 %.
+  → c17 타일이 안 된 이유와 맞음: 읽기를 줄여도 ALU 명령 수는 그대로이고, 타일의 루프 · 인덱스 계산 · 장벽이 ALU 명령을 더 얹었다.
+- ALU 명령의 출처 (코드 읽기): Fetch 마다 `bOpenEast` 유령 칸 검사 · `Mirror` (경계 반사 인덱스 · 부호) · `Idx` · `BFaceX/Y` 의 `clamp` 와 BCorner 인덱스, MinMod3 의 비교 6 · select (성분 3 개), flux 의 min/max · 선택. 격자 안쪽 칸은 거울 · 유령 · clamp 가 아무 일도 안 하는데 매번 계산한다.
+- 다음 후보: 경계에 닿지 않는 그룹 (넓은 안쪽 약 95 %) 은 거울 · 유령 · clamp 없는 인덱스 경로로 (그룹 단위 균일 분기, 부동소수 식은 그대로 → 비트 동일 기대).
+
 ## 남은 일
 
 1. ~~계측 스코프~~ (p2 완료) · ~~GPU 단독 재측정~~ (p2) · ~~부하 실험~~ (p3).

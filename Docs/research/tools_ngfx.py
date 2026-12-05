@@ -30,6 +30,13 @@ M = [  # (짧은 이름, 지표)
     ('Warps%', 'TPC.TriageSCG.tpc__warps_active_shader_cs_realtime.avg.pct_of_peak_sustained_elapsed'),
     ('FMA%', 'SM_C.TriageSCG.smsp__inst_executed_pipe_fma.avg.pct_of_peak_sustained_elapsed'),
     ('LSUsh%', 'SM_A.TriageSCG.l1tex__data_pipe_lsu_wavefronts_mem_shared_realtime.avg.pct_of_peak_sustained_elapsed'),
+    # 연산 유닛 (perf-01 c17 뒤): ALU (정수 · 비교 · 논리) · XU (sqrt · rcp · 초월 함수) · FMA heavy · lane 효율 (분기로 꺼진 lane) · 레지스터 · 스필
+    ('ALU%', 'SM_A.TriageSCG.sm__inst_executed_pipe_alu_realtime.avg.pct_of_peak_sustained_elapsed'),
+    ('XU%', 'SM_A.TriageSCG.sm__inst_executed_pipe_xu_realtime.avg.pct_of_peak_sustained_elapsed'),
+    ('FMAh%', 'SM_C.TriageSCG.smsp__inst_executed_pipe_fmaheavy.avg.pct_of_peak_sustained_elapsed'),
+    ('Lane%', 'smsp__thread_inst_executed_per_inst_executed.pct'),
+    ('Reg%', 'TriageSCG.tpc__average_registers_per_thread.pct'),
+    ('LclLd', 'l1tex__average_t_sector_pipe_lsu_mem_local_op_ld.pct'),
 ]
 STALL = ['long_scoreboard_pipe_l1tex', 'barrier', 'short_scoreboard', 'mio_throttle_pipe_mio', 'lg_throttle', 'wait',
          'not_selected', 'math_pipe_throttle', 'dispatch_stall', 'membar', 'drain', 'no_instruction', 'imc_miss', 'misc', 'sleeping', 'tex_throttle']
