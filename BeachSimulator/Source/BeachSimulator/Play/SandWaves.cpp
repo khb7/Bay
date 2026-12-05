@@ -649,7 +649,8 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		FInputModeGameAndUI Mode; Mode.SetHideCursorDuringCapture(false);
 		PC->SetInputMode(Mode);
 	}
-	if (FParse::Param(Cmd, TEXT("wavesand")))
+	if (FParse::Param(Cmd, TEXT("wavesand")) && FSandNetSession::IsRequested(Cmd)) { UE_LOG(LogSandWaves, Warning, TEXT("mp-01: 멀티에선 입자 모래 (-wavesand) 를 켜지 않는다 — 입자 동기화 전 (설계 5-6)")); }
+	else if (FParse::Param(Cmd, TEXT("wavesand")))
 	{
 		if (FMath::Abs(Dy - Dx) > 1e-4f) { UE_LOG(LogSandWaves, Warning, TEXT("-wavesand 는 dx = dy 격자만 (지금 dy %.2f m) — 입자 모래 끔"), Dy); }
 		else { InitSand(Cmd); }
@@ -664,6 +665,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		if (!IConsoleManager::Get().FindConsoleVariable(*AbName)) { UE_LOG(LogSandWaves, Error, TEXT("A/B: cvar %s 없음 — 끔"), *AbName); AbName.Empty(); }
 		else { UE_LOG(LogSandWaves, Display, TEXT("A/B: %s = %s / %s, %.1f s 부터 %.1f s 마다 (바꾼 뒤 %.2f s 버림)"), *AbName, *AbV[0], *AbV[1], AbStart, AbPeriod, AbGuard); }
 	}
+	Net = FSandNetSession::CreateFromCommandLine(Cmd, *Grid, Dx, Dy, G.bPeriodicY);   // mp-01 ④ — 플래그 없으면 null
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USandWavesSubsystem::Tick));
 }
 
@@ -1271,6 +1273,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	UpdateTools(PC, PC->IsInputKeyDown(EKeys::LeftShift) ? 3.f : 1.f);
 	if (GridOuter.IsValid()) { GridOuter->Advance(Dt, 64); }   // 바깥 먼저 (안쪽 경계가 이 프레임 끝 값을 쓴다)
 	Grid->Advance(Dt, 64);
+	if (Net) { Net->Tick(SimTime, Dt); }   // mp-01 ②
 	UpdateSand();   // M4 T1: 격자 다음 (이번 프레임 바닥 위에서)
 	UpdateSwash();
 	if (GEngine)

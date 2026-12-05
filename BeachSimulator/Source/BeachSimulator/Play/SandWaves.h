@@ -15,6 +15,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "SandGridGpu.h"   // TUniquePtr 소멸에 완전한 형 (generated.cpp 에서도)
 #include "BeachSky.h"
+#include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
 #include "SandWaves.generated.h"
 
 /** 파도 장면 (화면 · 측정 커맨드릿이 같이 쓴다) — 명령줄 옵션은 위 주석 */
@@ -132,4 +133,6 @@ private:
 	int32 AbArm = -1, AbN[2] = { 0, 0 };
 	double AbWall[2] = { 0.0, 0.0 };
 	FTSTicker::FDelegateHandle TickHandle;
+	// mp-01 멀티 (-mploop · -mphost · -mpjoin 일 때만). 격자보다 뒤에 선언 → 먼저 사라진다
+	TUniquePtr<FSandNetSession> Net;
 };
