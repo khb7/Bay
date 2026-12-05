@@ -84,6 +84,9 @@ private:
 	TObjectPtr<class UTextureRenderTarget2D> OuterRt = nullptr;   // 바깥 격자 렌더 (m3-log #64)
 	UPROPERTY()
 	TObjectPtr<class UProceduralMeshComponent> OuterMesh = nullptr;
+	UPROPERTY()
+	TObjectPtr<class UProceduralMeshComponent> BackMesh = nullptr;   // 후빈 고정 모래 (perf-01 v1 그림자 A/B 용)
+	int32 ShadowMaskNow = -1;
 	float SimTime = 0.f, Hs = 0.f, H0 = 0.f;
 	// T6 도구 (m3-plan): 좌 파기 · 우 쌓기 · F 물붓기. 손 재고 = 벌크 부피 m³
 	FVector GridBase = FVector::ZeroVector;

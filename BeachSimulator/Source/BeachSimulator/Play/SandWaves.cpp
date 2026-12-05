@@ -31,6 +31,8 @@
 #include "DrawDebugHelpers.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
+// perf-01 v1: 그림자 드리우는 메시 고르기 (v2: 바깥 바닥이 VSM 래스터의 대부분 −0.91 ms) (비트 1 안쪽 조각·옆 장 · 2 바깥 · 4 후빈 · 8 모래 블록). WPO 메시는 VSM 캐시가 매 프레임 무효
+static TAutoConsoleVariable<int32> CVarSandWavesShadowMask(TEXT("r.SandWaves.ShadowMask"), 13, TEXT("perf-01 v1: 그림자 드리우는 메시 비트 (1 안쪽 · 2 바깥 · 4 후빈 · 8 모래 블록). 기본 13 = 바깥 (깊은 물 아래 바닥) 끔 — 장면 −0.9 ms, 화면 차 없음"), ECVF_Default);
 
 namespace
 {
@@ -594,6 +596,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		AActor* BA = World.SpawnActor<AActor>();
 		UProceduralMeshComponent* BM = NewObject<UProceduralMeshComponent>(BA);
 		BA->SetRootComponent(BM); BM->RegisterComponent(); BA->SetActorLocation(GridBase);
+		BackMesh = BM;
 		TArray<FVector> BV, BN; TArray<FVector2D> BU; TArray<int32> BT; TArray<FColor> BC; TArray<FProcMeshTangent> BTan;
 		for (int32 vj = 0; vj < BY; ++vj)
 		for (int32 vi = 0; vi < BX; ++vi)
@@ -1237,6 +1240,14 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	UWorld* World = GetWorld();
 	APlayerController* PC = World ? UGameplayStatics::GetPlayerController(World, 0) : nullptr;
 	if (!Grid.IsValid() || !PC || !Cam) { return true; }
+	if (const int32 Sm = CVarSandWavesShadowMask.GetValueOnGameThread(); Sm != ShadowMaskNow)
+	{
+		ShadowMaskNow = Sm;
+		for (UProceduralMeshComponent* C : InnerMeshes) { if (C) { C->SetCastShadow((Sm & 1) != 0); } }
+		if (OuterMesh) { OuterMesh->SetCastShadow((Sm & 2) != 0); }
+		if (BackMesh) { BackMesh->SetCastShadow((Sm & 4) != 0); }
+		if (SandComp) { SandComp->SetCastShadow((Sm & 8) != 0); }
+	}
 	const bool bAuto = !ShotPath.IsEmpty();
 	const float Dt = bAuto ? 1.f / 60.f : FMath::Min(DeltaTime, 1.f / 30.f);   // 자동 시험은 고정 (프레임 속도와 무관하게 같은 장면)
 	if (!bAuto) { UpdateCamera(PC, Dt); }
