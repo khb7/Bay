@@ -1,6 +1,8 @@
 ﻿#include "SandWaves.h"
 
 #include "RHI.h"
+#include "HAL/IConsoleManager.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "RenderCore.h"
 #include "Camera/CameraActor.h"
 #include "Components/LightComponent.h"
@@ -650,6 +652,13 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	FParse::Value(Cmd, TEXT("sandwavesshot="), ShotPath);
 	ShotTimes = { 20.f, 35.f, 50.f };
 	{ float End = 50.f; if (FParse::Value(Cmd, TEXT("sandwavesend="), End) && End > 50.f) { ShotTimes = { 20.f, 35.f, 50.f, End }; } }   // 세굴 — 처오름 여러 번
+	if (FParse::Value(Cmd, TEXT("abcvar="), AbName))   // perf-01 A/B
+	{
+		FParse::Value(Cmd, TEXT("abv0="), AbV[0]); FParse::Value(Cmd, TEXT("abv1="), AbV[1]);
+		FParse::Value(Cmd, TEXT("abstart="), AbStart); FParse::Value(Cmd, TEXT("abperiod="), AbPeriod); FParse::Value(Cmd, TEXT("abguard="), AbGuard);
+		if (!IConsoleManager::Get().FindConsoleVariable(*AbName)) { UE_LOG(LogSandWaves, Error, TEXT("A/B: cvar %s 없음 — 끔"), *AbName); AbName.Empty(); }
+		else { UE_LOG(LogSandWaves, Display, TEXT("A/B: %s = %s / %s, %.1f s 부터 %.1f s 마다 (바꾼 뒤 %.2f s 버림)"), *AbName, *AbV[0], *AbV[1], AbStart, AbPeriod, AbGuard); }
+	}
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USandWavesSubsystem::Tick));
 }
 
@@ -1211,7 +1220,20 @@ void USandWavesSubsystem::UpdateSwash()
 bool USandWavesSubsystem::Tick(float DeltaTime)
 {
 	++Frames;
-	{ const double Now = FPlatformTime::Seconds(); if (SimTime > 10.f && LastWall > 0.0) { WallSum += Now - LastWall; ++WallN; GpuSumMs += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()); GameSumMs += FPlatformTime::ToMilliseconds(GGameThreadTime); RenderSumMs += FPlatformTime::ToMilliseconds(GRenderThreadTime); } LastWall = Now; }   // 프레임 시간 (T5 비용)
+	// perf-01 A/B: 시뮬 시각으로 구간을 정해 cvar 를 바꾸고, 프레임마다 구간 표시 (빈 CPU 스코프). 바꾼 직후 AbGuard 초는 X (어느 쪽에도 안 셈)
+	int32 AbMark = -1;
+	if (!AbName.IsEmpty() && SimTime >= AbStart)
+	{
+		const int32 Arm = (int32)FMath::FloorToInt((SimTime - AbStart) / AbPeriod) & 1;
+		if (Arm != AbArm)
+		{
+			AbArm = Arm; AbFlipAt = SimTime;
+			if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(*AbName)) { V->Set(*AbV[Arm], ECVF_SetByConsole); }
+		}
+		AbMark = SimTime - AbFlipAt < AbGuard ? 2 : AbArm;
+		if (AbMark == 0) { TRACE_CPUPROFILER_EVENT_SCOPE(SandAB0); } else if (AbMark == 1) { TRACE_CPUPROFILER_EVENT_SCOPE(SandAB1); } else { TRACE_CPUPROFILER_EVENT_SCOPE(SandABX); }
+	}
+	{ const double Now = FPlatformTime::Seconds(); if (AbMark == 0 || AbMark == 1) { if (LastWall > 0.0) { AbWall[AbMark] += Now - LastWall; ++AbN[AbMark]; } } if (SimTime > 10.f && LastWall > 0.0) { WallSum += Now - LastWall; ++WallN; GpuSumMs += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()); GameSumMs += FPlatformTime::ToMilliseconds(GGameThreadTime); RenderSumMs += FPlatformTime::ToMilliseconds(GRenderThreadTime); } LastWall = Now; }   // 프레임 시간 (T5 비용)
 	UWorld* World = GetWorld();
 	APlayerController* PC = World ? UGameplayStatics::GetPlayerController(World, 0) : nullptr;
 	if (!Grid.IsValid() || !PC || !Cam) { return true; }
@@ -1264,7 +1286,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 		FFileHelper::SaveArrayToFile(TArrayView<const uint8>((const uint8*)FdRowOut.GetData(), FdRowOut.Num() * sizeof(float)), *(Base + TEXT("_foamrowo.bin")));
 		FdN = 0;
 	}
-	if (bAuto && NextShot >= ShotTimes.Num() && SimTime > ShotTimes.Last() + 1.f) { UE_LOG(LogSandWaves, Display, TEXT("T5 프레임: 평균 %.2f ms (%d 프레임, 10 s 뒤) · 격자 GPU %.2f ms · GPU 프레임 %.2f · 게임 스레드 %.2f · 렌더 스레드 %.2f ms"), 1000.0 * WallSum / FMath::Max(WallN, 1), WallN, Grid->LastGpuMs(), GpuSumMs / FMath::Max(WallN, 1), GameSumMs / FMath::Max(WallN, 1), RenderSumMs / FMath::Max(WallN, 1)); UE_LOG(LogSandWaves, Display, TEXT("T6 도구: 파냄 %.1f L · 쌓음 %.1f L · 손 %.1f L · 부은 물 %.1f L"), DugM3 * 1e3, PiledM3 * 1e3, HandM3 * 1e3f, ToolWaterM3 * 1e3f); FPlatformMisc::RequestExit(false); return false; }   // 마지막 스크린샷이 찍힐 프레임을 남긴다
+	if (bAuto && NextShot >= ShotTimes.Num() && SimTime > ShotTimes.Last() + 1.f) { UE_LOG(LogSandWaves, Display, TEXT("T5 프레임: 평균 %.2f ms (%d 프레임, 10 s 뒤) · 격자 GPU %.2f ms · GPU 프레임 %.2f · 게임 스레드 %.2f · 렌더 스레드 %.2f ms"), 1000.0 * WallSum / FMath::Max(WallN, 1), WallN, Grid->LastGpuMs(), GpuSumMs / FMath::Max(WallN, 1), GameSumMs / FMath::Max(WallN, 1), RenderSumMs / FMath::Max(WallN, 1)); UE_LOG(LogSandWaves, Display, TEXT("T6 도구: 파냄 %.1f L · 쌓음 %.1f L · 손 %.1f L · 부은 물 %.1f L"), DugM3 * 1e3, PiledM3 * 1e3, HandM3 * 1e3f, ToolWaterM3 * 1e3f); if (!AbName.IsEmpty()) { UE_LOG(LogSandWaves, Display, TEXT("T5 A/B %s: %s = %.3f ms (%d 프레임) · %s = %.3f ms (%d 프레임) · 차 %+.3f ms"), *AbName, *AbV[0], 1000.0 * AbWall[0] / FMath::Max(AbN[0], 1), AbN[0], *AbV[1], 1000.0 * AbWall[1] / FMath::Max(AbN[1], 1), AbN[1], 1000.0 * (AbWall[1] / FMath::Max(AbN[1], 1) - AbWall[0] / FMath::Max(AbN[0], 1))); } FPlatformMisc::RequestExit(false); return false; }   // 마지막 스크린샷이 찍힐 프레임을 남긴다
 	return true;
 }
 

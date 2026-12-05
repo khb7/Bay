@@ -119,5 +119,11 @@ private:
 	// 거품 진단 (-foamdiag, m3-log #74): x 별 (y 평균) 평균 F · F>0.9 · F>0.3 비율, 가운데 줄 시계열
 	TArray<double> FdIn[3], FdOut[3]; int32 FdN = 0; TArray<float> FdRowIn, FdRowOut; float OutDx = 0.f; int32 OutNX = 0, OutNY = 0; double NextFd = 60.0;
 	int32 NextShot = 0;
+	// perf-01 A/B (-abcvar=이름): 한 실행 안에서 cvar 를 AbV[0] / AbV[1] 로 AbPeriod 초 (시뮬) 마다 번갈아 — 세션 간 흔들림 없이 비교.
+	// 프레임마다 게임 스레드에 빈 CPU 스코프 SandAB0 · SandAB1 (바꾼 직후 AbGuard 초는 SandABX) 를 남겨 트레이스에서 구간을 가른다
+	FString AbName, AbV[2] = { TEXT("0"), TEXT("1") };
+	float AbStart = 25.f, AbPeriod = 2.f, AbGuard = 0.3f, AbFlipAt = -1.f;
+	int32 AbArm = -1, AbN[2] = { 0, 0 };
+	double AbWall[2] = { 0.0, 0.0 };
 	FTSTicker::FDelegateHandle TickHandle;
 };
