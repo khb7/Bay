@@ -34,6 +34,26 @@ namespace SandNetTest
 		Report(TEXT("StampRoundTrip"), bOk, FString::Printf(TEXT("%d B"), Buf.Num()));
 	}
 
+	void RelayPackStamps()
+	{
+		TArray<FSandNetStamp> In;
+		for (int32 k = 0; k < 3; ++k)
+		{
+			FSandNetStamp M; M.Player = (uint8)(k + 1); M.Seq = 10 + k; M.SimTime = 1.5f * k; M.S.Kind = k == 0 ? ESandTool::Dig : k == 1 ? ESandTool::Pile : ESandTool::Pour;
+			M.S.X = 0.5f * k; M.S.Y = -0.25f * k; M.S.Radius = 0.1f + k; M.S.Volume = k == 0 ? -2e-4f : 3e-4f; In.Add(M);
+		}
+		TArray<uint8> Buf; SandNetPackStamps(In, Buf);
+		TArray<FSandNetStamp> Out; bool bOk = SandNetUnpackStamps(Buf, Out) && Out.Num() == In.Num();
+		for (int32 k = 0; bOk && k < In.Num(); ++k)
+		{
+			const FSandNetStamp& A = In[k]; const FSandNetStamp& B = Out[k];
+			bOk = A.Player == B.Player && A.Seq == B.Seq && A.SimTime == B.SimTime && A.S.Kind == B.S.Kind && A.S.X == B.S.X && A.S.Y == B.S.Y && A.S.Radius == B.S.Radius && A.S.Volume == B.S.Volume;
+		}
+		TArray<uint8> Bad = { 0xff, 0xff, 0xff, 0x7f, 1, 2 }; TArray<FSandNetStamp> Junk;
+		const bool bRejects = !SandNetUnpackStamps(Bad, Junk);
+		Report(TEXT("RelayPackStamps"), bOk && bRejects, FString::Printf(TEXT("%d B · 깨진 묶음 거부 %d"), Buf.Num(), (int32)bRejects));
+	}
+
 	void BedCodecRoundTrip()
 	{
 		const int32 NXc = 129, NYc = 65; const float Dx = 0.05f;
@@ -135,6 +155,17 @@ namespace SandNetTest
 		const bool b1 = R.Add(2, 0, (uint16)CB.Num(), CB[0], Out);
 		const bool b2 = CB.Num() == 2 && R.Add(2, 1, 2, CB[1], Out);
 		Report(TEXT("ChunkReassembleInterleave"), !b0 && !b1 && b2 && Out == B, FString::Printf(TEXT("%d %d %d · B 같음 %d"), b0, b1, b2, Out == B));
+	}
+
+	void ChunkAckOnly()
+	{
+		// 방장이 bed 변화 없이 확인 번호만 보낼 때 = 빈 조각 하나. 재조립기가 빈 묶음으로 끝내야 클라이언트가 확인을 처리한다
+		FSandNetReassembler Re; TArray<uint8> Out = { 9 };
+		const bool bDone = Re.Add(7, 0, 1, TArray<uint8>(), Out);
+		TArray<uint8> Big; Big.SetNumZeroed(40000); TArray<TArray<uint8>> Ch; SandNetSplit(Big, 16 * 1024, Ch);
+		bool bNext = false; TArray<uint8> Out2;
+		for (int32 k = 0; k < Ch.Num(); ++k) { bNext = Re.Add(8, (uint16)k, (uint16)Ch.Num(), Ch[k], Out2); }
+		Report(TEXT("ChunkAckOnly"), bDone && Out.Num() == 0 && bNext && Out2.Num() == Big.Num(), FString::Printf(TEXT("빈 묶음 %d · 다음 묶음 %d B"), (int32)bDone, Out2.Num()));
 	}
 
 	void ClockConverges()
@@ -259,6 +290,7 @@ int32 RunSandNetTest(const FString& Params)
 	using namespace SandNetTest;
 	NFail = 0;
 	StampRoundTrip();
+	RelayPackStamps();
 	BedCodecRoundTrip();
 	BedCodecSkipsQuiet();
 	BedCodecNoDrift();
@@ -266,6 +298,7 @@ int32 RunSandNetTest(const FString& Params)
 	BedCodecAll();
 	ChunkReassemble();
 	ChunkReassembleInterleave();
+	ChunkAckOnly();
 	ClockConverges();
 	ClockClamped();
 	TilesUnder();

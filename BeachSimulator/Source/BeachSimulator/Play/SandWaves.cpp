@@ -388,8 +388,8 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	NX = Sc.NX; NY = Sc.NY; Dy = Sc.Dy; BCorner = Sc.BCorner; BCellV = Sc.BCellV; H0 = Sc.H0; Hs = Sc.Hs; bZone = Sc.G.FricX > 0.f; Xs0 = (float)Sc.Xs;
 	FSandGridGpuInit& G = Sc.G;
 	const double Xs = Sc.Xs;
-	// T6: 게임은 모래 켬 — 판 구덩이가 사태로 무너져야 한다. 측정 경로 기본은 그대로 (BuildWaveScene). -nomorph 로 끔
-	if (!FParse::Param(Cmd, TEXT("nomorph"))) { G.bMorph = true; G.bSus = FParse::Param(Cmd, TEXT("sus")); }
+	// T6: 게임은 모래 켬 — 판 구덩이가 사태로 무너져야 한다. 측정 경로 기본은 그대로 (BuildWaveScene). -nomorph 로 끔. mp-01 5-6: 클라이언트 (-mpjoin) 는 끔 — bed 는 방장 것
+	if (!FParse::Param(Cmd, TEXT("nomorph")) && !FSandNetSession::IsClient(Cmd)) { G.bMorph = true; G.bSus = FParse::Param(Cmd, TEXT("sus")); }
 	FParse::Value(Cmd, TEXT("handcap="), HandCapM3);
 	bToolTest = FParse::Param(Cmd, TEXT("wavetooltest"));
 	Xs1 = (float)Xs;
@@ -665,7 +665,12 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		if (!IConsoleManager::Get().FindConsoleVariable(*AbName)) { UE_LOG(LogSandWaves, Error, TEXT("A/B: cvar %s 없음 — 끔"), *AbName); AbName.Empty(); }
 		else { UE_LOG(LogSandWaves, Display, TEXT("A/B: %s = %s / %s, %.1f s 부터 %.1f s 마다 (바꾼 뒤 %.2f s 버림)"), *AbName, *AbV[0], *AbV[1], AbStart, AbPeriod, AbGuard); }
 	}
-	Net = FSandNetSession::CreateFromCommandLine(Cmd, *Grid, Dx, Dy, G.bPeriodicY);   // mp-01 ④ — 플래그 없으면 null
+	if (FSandNetSession::IsRequested(Cmd))   // mp-01 ④ — 플래그 없으면 null
+	{
+		const float Key[4] = { (float)NX, (float)NY, Dx, Dy };
+		const uint32 SceneHash = FCrc::MemCrc32(Key, sizeof(Key), FCrc::StrCrc32(*Sc.Info));   // 방장 · 클라이언트 장면이 같은지 (5-4)
+		Net = FSandNetSession::CreateFromCommandLine(Cmd, World, *Grid, Dx, Dy, G.bPeriodicY, SceneHash, [this](const FSandResolvedStamp& S) { ApplyResolved(S); });
+	}
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USandWavesSubsystem::Tick));
 }
 
@@ -830,7 +835,8 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 			if (Tool == 0) { T.Kind = ESandTool::Dig; T.Strength = 0.02f * Mul / K; }
 			else if (Tool == 1) { T.Kind = ESandTool::Pile; T.Radius = FMath::Max(2.f * FMath::Max(Dx, Dy), 0.4f * BrushR); T.Strength = (bPileParticles ? 4.f : 40.f) * Mul / K; }   // 입자 쌓기 = M2 놀이와 같은 프레임당 4 개 (한 번에 기둥이 서지 않게)
 			else { T.Kind = ESandTool::Pour; T.WetAdd = 0.02f * Mul / K; }
-			ApplyStamp(T);
+			if (Net) { FSandResolvedStamp R; if (ResolveStamp(T, R)) { ApplyResolved(R); Net->SubmitStamp(R); } }   // mp-01 ① — 로컬 즉시 적용 + 중계
+			else { ApplyStamp(T); }
 		}
 	}
 	LastTool = bHit ? Tool : -1;
