@@ -682,6 +682,34 @@ SandGridRun 호출 하나당 중앙값 3.1–3.8 ms, 2878 호출 중 1849 개가
 - 기대 (−0.6) 보다 작은 이유: 바닥 갱신이 빠진 서브스텝에서 SedQ 가 8 → 31 µs, Sus 가 28 → 39 µs 로 늘었다 (누적 read-modify-write). 예전엔 SedQ 가 앞 패스와 겹쳐 짧게 보였을 수도 있다. 서브스텝 4 개당 순 −0.12 ms.
 - 남은 후보: 지하수 (GwFlux 0.35 · GwApply 0.15) 도 같은 방식은 아직 아님 — 얇은 막 침투가 빠르다 (D-P6).
 
+## a1–a8 (2026-12-05) — 격자를 장면 graph 안 async compute 로 (`r.SandGrid.Async`, 기본 1) → GPU 프레임 −0.9 ~ −1.2 ms
+
+- 제약: RDG 는 한 graph 안 패스끼리만 겹친다. 그래서 격자 graph 를 따로 실행하지 않고, 장면 hook (`FSandGridSVE`) 이 장면 graph 에 넣는다.
+  - `PreRenderViewFamily` (그림자 · base pass 전): 격자 작업.
+  - `PostRenderViewFamily` (끝): readback.
+  - 장면을 안 그린 프레임의 작업은 다음 Run 이 따로 실행한다 (`SandGridRunLate`).
+  - hook 이 없는 커맨드릿은 예전 경로 그대로다.
+- 순서:
+  - 프레임 시작 (graphics): Export (재질이 base pass 에서 읽는 GridRt, **지난 프레임 끝 상태 → 화면 1 프레임 늦음**) · 시간 초기화 · nest 복사.
+  - 그 뒤 전부 AsyncCompute: nest 패스 · 스탬프 · 구조 · 서브스텝 · 하중.
+  - readback 은 장면 끝으로 미룬다. 앞에 두면 graphics 가 그 자리에서 async 를 기다린다.
+  - graphics 전용이던 것을 바꿨다. clear 는 flag 를 받게 했고, `AddIndirectArgsSetupCsPass1D` 는 `SortArgsCS` 로 바꿨다 (같은 값).
+- 정확도: 커맨드릿 (동기) 은 예전과 바이트 동일하다 (a1d · a1wd · a8d, 8/8). async 는 같은 셰이더를 같은 순서로 돈다. Export 가 쓰는 Wet · Foam · WPrev 는 렌더 전용이다. 20 s 화면 차는 평균 0.1/255 로, 실행 간 차이 0.29 보다 작다.
+- 진행:
+
+  | 태그 | 바꾼 것 | GPU Frame (0 → 1) | 무엇이 막았나 |
+  |---|---|---|---|
+  | a2 | 첫 구현 | 12.37 → 12.08 | graphics 가 시작에서 3.3 ms 대기. 안쪽 nest 패스 (바깥 U0 읽음) 가 graphics 에 있어 바깥 async 전체를 기다림 |
+  | a3 | nest 도 async | 12.44 → 12.32 | 엔진 async 패스 (TSR · LUT · Bloom · 하늘 · HZB · 구름) 가 compute 큐에서 격자 뒤에 줄 섬 → PostProcessing 5.6 ms 대기 |
+  | a4 | 엔진 async 6 종 → graphics (DefaultEngine) | 12.51 → 11.78 (편향 빼면 ~−1.0) | 이제 격자가 임계 경로. 장면은 7.7 ms 에 끝나고 FrameRenderFinish 2.8 ms 대기 |
+  | a5 | 순서 바꿈, 5 s 부터 | async 10.37 · 동기 11.45 (−1.08) | |
+  | a6 | 기본 격자, 기본값 1 | 10.22 → 9.04 (**−1.18**) | |
+  | a7 | 넓음, 기본값 1 | 12.70 → 12.03 (−0.67, 편향 +0.25 빼면 ~−0.9) | |
+
+- 한계: 겹치는 동안 격자 패스 진행이 절반 가까이로 떨어진다 (1 ms 당 시작한 패스 ~20, 장면 끝난 뒤 ~35). 그래서 격자 7 ms 가 10.7 ms 로 늘어난다. 장면 쪽도 구름 0.8 → 1.2 ms 로 느려진다. 둘 다 같은 SM · 메모리를 다툰다 — NVIDIA 지침의 "단위 처리량으로 겹침 판단". 이상적인 max(격자, 장면) 까지는 못 간다.
+- 측정 주의: async 에서는 SceneRender 안에 격자가 들어가고, `passmap` 패스 집계도 안 맞는다 (격자 이벤트가 GPU0-Compute0 에 있음). GPU Frame 으로 본다.
+- 남은 후보: 격자가 임계 경로다. 격자 자체를 줄이는 것 (패스 수 · 서브스텝) 이 곧 프레임이다.
+
 ## 남은 일
 
 1. ~~계측 스코프~~ (p2 완료) · ~~GPU 단독 재측정~~ (p2) · ~~부하 실험~~ (p3).

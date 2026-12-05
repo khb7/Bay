@@ -401,6 +401,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	if (Sc.bNest) { OutDx = Sc.GO.Dx; OutNX = Sc.GO.NX; OutNY = Sc.GO.NY; }
 	Grid = MakeUnique<FSandGridGpu>();
 	Grid->Init(G);
+	FSandGridGpu::EnableSceneHook();   // perf-01 a1: r.SandGrid.Async 1 이면 장면 graph 안 async compute
 	UE_LOG(LogSandWaves, Display, TEXT("%s"), *Sc.Info);
 
 	// 메시: 지형(모래) · 물 — Step 칸마다 정점

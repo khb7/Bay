@@ -2157,6 +2157,13 @@ void SedApplyCS(uint3 Tid : SV_DispatchThreadID)
 RWStructuredBuffer<uint>  SortListRW;
 RWStructuredBuffer<uint>  SortNumRW;
 StructuredBuffer<uint>    SortListRO;
+// perf-01 a1: 재정렬 간접 인자 (Num, 1, 1) — AddIndirectArgsSetupCsPass1D 와 같은 값. async compute 로 돌릴 수 있게 (엔진 것은 graphics 전용)
+[numthreads(1, 1, 1)]
+void SortArgsCS(uint3 Tid : SV_DispatchThreadID)
+{
+	ArgsRW[0] = SortNumRW[0]; ArgsRW[1] = 1u; ArgsRW[2] = 1u;
+}
+
 [numthreads(8, 8, 1)]
 void SedCellCS(uint3 Tid : SV_DispatchThreadID)
 {

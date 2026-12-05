@@ -4880,6 +4880,13 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   2. 판정: 51.2 m 풍파 dy 0.5 의 와도가 vB0.05 cg10 대비 −10 % 안 · 처오름 / setup / 쇄파 통계 · V(x) 변화 < 5 % · 진동 · NaN 없음.
   3. θ_y 2 로도 −10 % 에 못 미치면 (극값 clipping · flux 확산이 주원인) → flux 쪽: y 면의 접선 운동량 확산을 줄이는 Kurganov–Lin / LDCU 형 수정 또는 Thornber 형 저 Froude 보정을 다음 문헌 조사 후 시험. 그래도 안 되면 dy 0.25 (aspect 5).
 
+### D-P7. async compute 겹침 — 격자를 장면과 (2026-12-05, perf-01 a1–a8)
+
+- NVIDIA, *Advanced API Performance: Async Compute and Overlap*: 그림자 맵 래스터는 ZROP/PROP/RASTER 위주라 compute 와 잘 겹친다. 겹침은 warp 점유가 아니라 단위 처리량으로 판단하라고 한다. async 작업은 sync 큐가 의존하기 전에 끝날 만큼 짧게 하라고 한다. https://developer.nvidia.com/blog/advanced-api-performance-async-compute-and-overlap
+- AMD GDC 2016/2017 (*D3D12 Right On Queue* · *Asynchronous Compute Deep Dive*): 동기 경로를 남기고 async 켜고 끈 측정으로 판단하라고 한다. 짝지을 기법은 fence 로 명시적으로 정한다. https://gpuopen.com/download/GDC2017-Asynchronous-Compute-Deep-Dive.pdf
+- UE: RDG 는 같은 graph 안에서만 async fork/join 을 한다. RTX 30 이후 NVIDIA 는 `GSupportsEfficientAsyncCompute` 가 기본으로 켜진다 (D3D12Adapter.cpp). 이 PC 는 RTX 4060 Ti 다.
+- 결정: 격자를 장면 graph 의 async compute 로 옮긴다. 엔진 async 패스 6 종은 graphics 로 돌린다 — compute 큐가 하나라 격자 뒤에 줄 서서 graphics 를 막는다. 화면 1 프레임 늦음은 받아들인다. 결과 −0.9 ~ −1.2 ms.
+
 ### D-P6. 바닥 갱신 간격 — 흐름 서브스텝 N 번에 한 번 (2026-12-05, perf-01 b1)
 
 - XBeach 매뉴얼: 흐름과 바닥 식을 차례로 푼다. 바닥은 매 수치 시간 단계마다 갱신하거나, 정해진 단계 수마다 갱신한다 (morfac 가속의 기반). https://xbeach.readthedocs.io/en/latest/xbeach_manual.html

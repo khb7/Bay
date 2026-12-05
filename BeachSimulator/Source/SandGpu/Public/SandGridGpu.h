@@ -82,6 +82,8 @@ class SANDGPU_API FSandGridGpu
 {
 public:
 	FSandGridGpu();
+	/** perf-01 a1: 장면 렌더 hook 등록 — r.SandGrid.Async 1 이면 격자 패스를 장면 graph 안 async compute 로 (게임에서만, 화면 1 프레임 늦음) */
+	static void EnableSceneHook();
 	~FSandGridGpu();
 
 	void Init(const FSandGridGpuInit& In);

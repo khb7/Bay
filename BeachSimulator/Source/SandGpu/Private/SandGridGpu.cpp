@@ -7,6 +7,8 @@
 #include "GlobalShader.h"
 #include "RHICommandList.h"
 #include "RHIGPUReadback.h"
+#include "SceneViewExtension.h"
+#include "SceneView.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "Async/ParallelFor.h"
@@ -219,6 +221,7 @@ static TAutoConsoleVariable<int32> CVarSandGridFaceIn(TEXT("r.SandGrid.FaceIn"),
 static TAutoConsoleVariable<int32> CVarSandGridUpdateIn(TEXT("r.SandGrid.UpdateIn"), 1, TEXT("SandGrid Update: 격자 안쪽 그룹은 Reconstruct 를 거울 · 유령 칸 · clamp 없는 경로로 (1) / 예전 (0) — LevelInU 일 때 (perf-01 c19)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridUpdProbe(TEXT("r.SandGrid.UpdProbe"), 0, TEXT("측정 전용 (perf-01 n20): 1 이면 1 단계 Update 뒤에 부분을 뺀 탐침 Update 5 개 (뺀 것 없음 · 원천 · 배수 · 마찰 · 셋 다) 를 더미 버퍼로 — 물리 그대로, 시간만"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSedBedTile(TEXT("r.SandGrid.SedBedTile"), 1, TEXT("SandGrid SedBed: groupshared 타일 (1) / 꼭짓점마다 직접 읽기 (0) — 결과 같음 (perf-01 c16)"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridAsync(TEXT("r.SandGrid.Async"), 1, TEXT("SandGrid 패스를 장면 graph 안 async compute 로 (1) — 장면과 겹침, 화면 1 프레임 늦음. hook (EnableSceneHook) 없으면 (커맨드릿) 예전처럼 (perf-01 a1)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSedEvery(TEXT("r.SandGrid.SedEvery"), 4, TEXT("SandGrid 바닥 갱신 (SedBed · SedApply · SedCell) 을 서브스텝 N 번에 한 번 (프레임 마지막 서브스텝은 늘). q·Δt · 순 침식은 매 서브스텝 누적 → 모래 보존 (perf-01 b1, 900 s 같은 물리 · −0.18 ms). 1 = 예전"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridColSkipSed(TEXT("r.SandGrid.ColSkipSed"), 1, TEXT("SandGrid ColSkip: BoreTke · SedQ · Sus 도 마른 열 건너뛰기 (1) / 격자 전체 (0) — 결과 같음 (perf-01 c12)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSolveHybY(TEXT("r.SandGrid.SolveHybY"), 1, TEXT("SandGrid: 주기 y 줄 풀이 PCR (0) / Thomas-PCR 혼합 · 이웃 줄 8 개 묶음 (1) / 비교 검사 (2) — perf-01 c13"), ECVF_RenderThreadSafe);
@@ -394,6 +397,7 @@ GRID_SHADER(FSandGridSedBedCS,   "SedBedCS")
 GRID_SHADER(FSandGridSedBedTileCS, "SedBedTileCS")
 GRID_SHADER(FSandGridSedApplyCS, "SedApplyCS")
 GRID_SHADER(FSandGridSedClearCS, "SedClearCS")   // perf-01 b1
+GRID_SHADER(FSandGridSortArgsCS, "SortArgsCS")   // perf-01 a1
 GRID_SHADER(FSandGridSedCellCS,  "SedCellCS")
 GRID_SHADER(FSandGridStampBedCS, "StampBedCS")
 GRID_SHADER(FSandGridReturnCS,   "ReturnCS")
@@ -438,13 +442,46 @@ struct FSandGridGpu::FState
 
 namespace
 {
+	// perf-01 a1: 격자 패스 큐 (render thread). async 모드에서 서브스텝 동안 AsyncCompute
+	ERDGPassFlags GSandPass = ERDGPassFlags::Compute;
+	struct FSandJob { uint64 Frame; TFunction<void(FRDGBuilder&)> Fn; };
+	TArray<FSandJob> GSandJobs;                          // 장면 hook 이 장면 graph 에 넣을 프레임 작업
+	TArray<TFunction<void(FRDGBuilder&)>> GSandPost;     // 장면 끝에 넣을 readback (graphics — 앞에 두면 그 자리에서 async 를 기다림)
+	std::atomic<bool> GSandHooked{ false };
+	void RunSandJobs(FRDGBuilder& G, uint64 Below)
+	{
+		int32 n = 0;
+		while (n < GSandJobs.Num() && GSandJobs[n].Frame < Below) { GSandJobs[n].Fn(G); ++n; }
+		GSandJobs.RemoveAt(0, n);
+	}
+	void RunSandPost(FRDGBuilder& G) { for (TFunction<void(FRDGBuilder&)>& F : GSandPost) { F(G); } GSandPost.Reset(); }
+
+	class FSandGridSVE final : public FSceneViewExtensionBase
+	{
+	public:
+		FSandGridSVE(const FAutoRegister& R) : FSceneViewExtensionBase(R) {}
+		virtual void PreRenderViewFamily_RenderThread(FRDGBuilder& G, FSceneViewFamily& F) override
+		{
+			if (GSandJobs.IsEmpty() || F.Views.Num() == 0 || F.Views[0]->bIsSceneCapture || F.Views[0]->bIsReflectionCapture) { return; }
+			RDG_EVENT_SCOPE(G, "SandGridAsync");
+			RunSandJobs(G, MAX_uint64);
+		}
+		virtual void PostRenderViewFamily_RenderThread(FRDGBuilder& G, FSceneViewFamily& F) override
+		{
+			if (GSandPost.IsEmpty()) { return; }
+			RDG_EVENT_SCOPE(G, "SandGridAsyncPost");
+			RunSandPost(G);
+		}
+	};
+	TSharedPtr<FSandGridSVE, ESPMode::ThreadSafe> GSandSVE;
+
 	template <typename TShader>
 	void AddGridPass(FRDGBuilder& GraphBuilder, FRDGEventName&& Name, const FGlobalShaderMap* ShaderMap, const FSandGridParams& Template, FIntVector Groups)
 	{
 		FSandGridParams* P = GraphBuilder.AllocParameters<FSandGridParams>();
 		*P = Template;
 		TShaderMapRef<TShader> Shader(ShaderMap);
-		FComputeShaderUtils::AddPass(GraphBuilder, MoveTemp(Name), Shader, P, Groups);
+		FComputeShaderUtils::AddPass(GraphBuilder, MoveTemp(Name), GSandPass, Shader, P, Groups);
 	}
 	// perf-01 c11: 간접 dispatch (Args 의 ArgOff 바이트부터 그룹 수)
 	template <typename TShader>
@@ -454,7 +491,7 @@ namespace
 		*P = Template;
 		P->IndirectArgs = Args;
 		TShaderMapRef<TShader> Shader(ShaderMap);
-		FComputeShaderUtils::AddPass(GraphBuilder, MoveTemp(Name), Shader, P, Args, ArgOff);
+		FComputeShaderUtils::AddPass(GraphBuilder, MoveTemp(Name), GSandPass, Shader, P, Args, ArgOff);
 	}
 
 	TRefCountPtr<FRDGPooledBuffer> MakeBuffer(FRDGBuilder& GraphBuilder, uint32 Stride, int32 Num, const TCHAR* Name, const void* Data = nullptr)
@@ -816,6 +853,12 @@ void FSandGridGpu::QueueStamp(float X, float Y, float Radius, float Volume, bool
 void FSandGridGpu::QueueBedStamp(float X, float Y, float Radius, float Volume) { QueueStamp(X, Y, Radius, Volume, false); }
 void FSandGridGpu::QueueWaterStamp(float X, float Y, float Radius, float Volume) { QueueStamp(X, Y, Radius, Volume, true); }
 
+void FSandGridGpu::EnableSceneHook()
+{
+	if (!GSandSVE.IsValid()) { GSandSVE = FSceneViewExtensions::NewExtension<FSandGridSVE>(); }
+	GSandHooked = true;
+}
+
 void FSandGridGpu::StepFixed(float Dt, int32 NumSteps) { Run(true, Dt, NumSteps); }
 void FSandGridGpu::Advance(float FrameTime, int32 MaxSub)
 {
@@ -843,7 +886,8 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 	if (bStructUpload) { SUp = StructUpload; bStructUpload = false; }
 	if (StructN == 0) { bStruct = false; }
 	const float RetScale = ReturnScale;
-	ENQUEUE_RENDER_COMMAND(SandGridRun)([S, P, OS, OP, bFixed, DtOrFrame, NumSub, Stamps = MoveTemp(PendingStamps), bDoStruct, RetScale, Sim, Sm, StructN, SUp = MoveTemp(SUp), bSUp](FRHICommandListImmediate& RHICmdList)
+	const uint64 Frame = GFrameCounter;
+	ENQUEUE_RENDER_COMMAND(SandGridRun)([S, P, OS, OP, bFixed, DtOrFrame, NumSub, Stamps = MoveTemp(PendingStamps), bDoStruct, RetScale, Sim, Sm, StructN, SUp = MoveTemp(SUp), bSUp, Frame](FRHICommandListImmediate& RHICmdList)
 	{
 		const FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIFeatureLevel);
 		// 지난 Run 들의 readback 중 준비된 것 (오래된 순) 만 읽는다 — GPU 를 기다리지 않음 (m3-plan p1).
@@ -875,8 +919,16 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			S->bRbWBusy = false;
 		}
 		const int32 Wr = S->RbCount < FState::NumRb ? (S->RbHead + S->RbCount) % FState::NumRb : -1;   // 링이 차면 이번엔 readback 안 함
+		// perf-01 a1: async — 지난 프레임에 장면 hook 이 못 가져간 작업 (장면을 안 그린 프레임) 은 여기서 따로 실행
+		const bool bAsync = CVarSandGridAsync.GetValueOnRenderThread() != 0 && GSandHooked.load();
+		if (!GSandJobs.IsEmpty() && GSandJobs[0].Frame < Frame)
 		{
-			FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("SandGridRun"));
+			FRDGBuilder G(RHICmdList, RDG_EVENT_NAME("SandGridRunLate"));
+			RunSandJobs(G, Frame); RunSandPost(G);
+			G.Execute();
+		}
+		auto Build = [=](FRDGBuilder& GraphBuilder)
+		{
 			FRDGBufferRef BC = GraphBuilder.RegisterExternalBuffer(S->BCorner);
 			FRDGBufferRef U0 = GraphBuilder.RegisterExternalBuffer(S->U0), U1 = GraphBuilder.RegisterExternalBuffer(S->U1);
 			FRDGBufferRef Lv = GraphBuilder.RegisterExternalBuffer(S->Level);
@@ -904,10 +956,12 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 				X.URO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(OS->U0));
 				X.TimeRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(OS->Time));
 				X.NestOutRW = GraphBuilder.CreateUAV(NB);
+				if (bAsync) { GSandPass = ERDGPassFlags::AsyncCompute; }   // perf-01 a1: 바깥 U0 (async 가 씀) 을 읽음 — graphics 에 두면 바깥 전체를 기다려 장면이 늦게 시작 (a2: 3.3 ms)
 				AddGridPass<FSandGridNestCS>(GraphBuilder, RDG_EVENT_NAME("SandGridNest"), ShaderMap, X, FIntVector(FMath::DivideAndRoundUp(OP.NY, 64), 1, 1));
+				GSandPass = ERDGPassFlags::Compute;
 				if (!S->bNestPrimed) { AddCopyBufferPass(GraphBuilder, NA, NB); S->bNestPrimed = true; }
 			}
-			GraphBuilder.AddPass(RDG_EVENT_NAME("SandGridTs0"), ERDGPassFlags::NeverCull, [Q = (Wr >= 0 ? S->RbTs[Wr][0] : S->Ts[0]).GetReference()](FRHICommandListImmediate& Cmd) { Cmd.EndRenderQuery(Q); });
+			if (!bAsync) GraphBuilder.AddPass(RDG_EVENT_NAME("SandGridTs0"), ERDGPassFlags::NeverCull, [Q = (Wr >= 0 ? S->RbTs[Wr][0] : S->Ts[0]).GetReference()](FRHICommandListImmediate& Cmd) { Cmd.EndRenderQuery(Q); });
 
 			FSandGridParams B;
 			B.NX = P.NX; B.NY = P.NY; B.Dx = P.Dx; B.Dy = P.Dy; B.Gravity = P.Gravity; B.Theta = P.Theta; B.ThetaY = P.ThetaY != 0.f ? P.ThetaY : P.Theta; B.ThetaYHMin = P.ThetaYHMin; B.TanUp = (uint32)P.TanUp; B.Cfl = P.Cfl; B.HDry = P.HDry;
@@ -984,15 +1038,29 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			{
 				FRDGBufferRef Num = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), 1), TEXT("SandGrid.SortNum"));
 				FRDGBufferRef List = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), P.NX * P.NY), TEXT("SandGrid.SortList"));
-				AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(Num), 0u);
+				AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(Num), 0u, GSandPass);
 				C.SortNumRW = GraphBuilder.CreateUAV(Num); C.SortListRW = GraphBuilder.CreateUAV(List);
 				AddGridPass<FSandGridSedCellCS>(GraphBuilder, MoveTemp(Name), ShaderMap, C, GC);
-				FRDGBufferRef Args = FComputeShaderUtils::AddIndirectArgsSetupCsPass1D(GraphBuilder, GMaxRHIFeatureLevel, Num, TEXT("SandGrid.SortArgs"), 1u);
+				FRDGBufferRef Args = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(1), TEXT("SandGrid.SortArgs"));
+				{ FSandGridParams A = B; A.SortNumRW = GraphBuilder.CreateUAV(Num); A.ArgsRW = GraphBuilder.CreateUAV(Args, PF_R32_UINT); AddGridPass<FSandGridSortArgsCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSortArgs"), ShaderMap, A, FIntVector(1, 1, 1)); }   // perf-01 a1
 				FSandGridParams* R = GraphBuilder.AllocParameters<FSandGridParams>();
 				*R = B; R->BSort = nullptr; R->SortListRO = GraphBuilder.CreateSRV(List); R->SortArgs = Args;
 				R->BSortRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->BSort));
-				FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("SandGridSortRank"), TShaderMapRef<FSandGridSortRankCS>(ShaderMap), R, Args, 0);
+				FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("SandGridSortRank"), GSandPass, TShaderMapRef<FSandGridSortRankCS>(ShaderMap), R, Args, 0);
 			};
+			auto AddExport = [&]()
+			{
+				if (!S->ExportRt || !S->ExportRt->GetRenderTargetTexture()) { return; }
+				// T5 — 렌더 텍스처로 내보내기 (m3-plan T5)
+				FRDGTextureRef Tx = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(S->ExportRt->GetRenderTargetTexture(), TEXT("SandGrid.Export")));
+				FSandGridParams X = B; X.URO = GraphBuilder.CreateSRV(U0); X.ExportRW = GraphBuilder.CreateUAV(Tx); X.WetRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->Wet)); X.ExportDryRate = S->ExportDry; X.GwRO = GraphBuilder.CreateSRV(GwB);
+				X.ExportDt = 1.f / 60.f; X.FoamRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Foam)); X.FoamRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->Foam2)); X.WPrevRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->WPrev)); X.BrkRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Brk));   // 거품 (papers D-M7-5) — 내보내기는 프레임마다 (1/60 s)
+				AddGridPass<FSandGridExportCS>(GraphBuilder, RDG_EVENT_NAME("SandGridExport"), ShaderMap, X, GC);
+				Swap(S->Foam, S->Foam2);
+				GraphBuilder.SetTextureAccessFinal(Tx, ERHIAccess::SRVMask);
+			};
+			// perf-01 a1: async — 재질이 이 텍스처를 base pass 에서 읽으므로 graphics 에서 지난 프레임 끝 상태로 먼저 내보냄 (화면 1 프레임 늦음). 그 뒤 패스는 async compute
+			if (bAsync) { AddExport(); GSandPass = ERDGPassFlags::AsyncCompute; }
 			if (Stamps.Num() > 0)
 			{
 				// T6 도구 (패스 0): 바닥 = 스탬프 → DB → 모래 패스와 같은 적용 · 물 = 칸 w
@@ -1102,7 +1170,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 						L.LevelRW = GraphBuilder.CreateUAV(Lv);
 						AddGridPass<FSandGridLevelCS>(GraphBuilder, RDG_EVENT_NAME("SandGridLevel"), ShaderMap, L, GC);
 					}
-					if (Stage == 1) { AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(AM), 0u); }
+					if (Stage == 1) { AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(AM), 0u, GSandPass); }
 					FSandGridParams F = B; F.Stage = Stage;
 					F.URO = GraphBuilder.CreateSRV(In);
 					if (!bLvU) { F.LevelRO = GraphBuilder.CreateSRV(Lv); }
@@ -1314,29 +1382,30 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 				FSandGridParams X = B; X.URO = GraphBuilder.CreateSRV(U0); X.LoadRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->Load));
 				AddGridPass<FSandGridLoadCS>(GraphBuilder, RDG_EVENT_NAME("SandGridLoad"), ShaderMap, X, GC);
 			}
-			if (S->ExportRt && S->ExportRt->GetRenderTargetTexture())
+			GSandPass = ERDGPassFlags::Compute;
+			if (!bAsync) { AddExport(); }
+			auto AddReadbacks = [S, P, U0, Tm, Wr, bAsync](FRDGBuilder& GraphBuilder)
 			{
-				// T5 — 렌더 텍스처로 내보내기 (m3-plan T5)
-				FRDGTextureRef Tx = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(S->ExportRt->GetRenderTargetTexture(), TEXT("SandGrid.Export")));
-				FSandGridParams X = B; X.URO = GraphBuilder.CreateSRV(U0); X.ExportRW = GraphBuilder.CreateUAV(Tx); X.WetRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->Wet)); X.ExportDryRate = S->ExportDry; X.GwRO = GraphBuilder.CreateSRV(GwB);
-				X.ExportDt = 1.f / 60.f; X.FoamRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Foam)); X.FoamRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->Foam2)); X.WPrevRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->WPrev)); X.BrkRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Brk));   // 거품 (papers D-M7-5) — 내보내기는 프레임마다 (1/60 s)
-				AddGridPass<FSandGridExportCS>(GraphBuilder, RDG_EVENT_NAME("SandGridExport"), ShaderMap, X, GC);
-				Swap(S->Foam, S->Foam2);
-				GraphBuilder.SetTextureAccessFinal(Tx, ERHIAccess::SRVMask);
-			}
-			if (!S->bRbWBusy && S->bWantW.exchange(false, std::memory_order_relaxed))
-			{
-				if (!S->RbW.IsValid()) { S->RbW = MakeUnique<FRHIGPUBufferReadback>(TEXT("SandGrid.RbW")); }
-				AddEnqueueCopyPass(GraphBuilder, S->RbW.Get(), U0, P.NX * P.NY * sizeof(FVector4f));
-				S->bRbWBusy = true;
-			}
-			GraphBuilder.AddPass(RDG_EVENT_NAME("SandGridTs1"), ERDGPassFlags::NeverCull, [Q = (Wr >= 0 ? S->RbTs[Wr][1] : S->Ts[1]).GetReference()](FRHICommandListImmediate& Cmd) { Cmd.EndRenderQuery(Q); });
-			if (Wr >= 0) { AddEnqueueCopyPass(GraphBuilder, S->Rb[Wr].Get(), Tm, 4 * sizeof(float)); }
+				if (!S->bRbWBusy && S->bWantW.exchange(false, std::memory_order_relaxed))
+				{
+					if (!S->RbW.IsValid()) { S->RbW = MakeUnique<FRHIGPUBufferReadback>(TEXT("SandGrid.RbW")); }
+					AddEnqueueCopyPass(GraphBuilder, S->RbW.Get(), U0, P.NX * P.NY * sizeof(FVector4f));
+					S->bRbWBusy = true;
+				}
+				if (!bAsync) GraphBuilder.AddPass(RDG_EVENT_NAME("SandGridTs1"), ERDGPassFlags::NeverCull, [Q = (Wr >= 0 ? S->RbTs[Wr][1] : S->Ts[1]).GetReference()](FRHICommandListImmediate& Cmd) { Cmd.EndRenderQuery(Q); });
+				if (Wr >= 0) { AddEnqueueCopyPass(GraphBuilder, S->Rb[Wr].Get(), Tm, 4 * sizeof(float)); }
+			};
+			if (bAsync) { GSandPost.Add(AddReadbacks); } else { AddReadbacks(GraphBuilder); }
+		};
+		if (bAsync) { GSandJobs.Add({ Frame, MoveTemp(Build) }); }
+		else
+		{
+			FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("SandGridRun"));
+			Build(GraphBuilder);
 			GraphBuilder.Execute();
 		}
 		if (Wr >= 0) { ++S->RbCount; }
-		FRDGBuilder::TickPoolElements();
-		RHICmdList.EndFrame();
+		if (!bAsync) { FRDGBuilder::TickPoolElements(); RHICmdList.EndFrame(); }
 	});
 }
 
