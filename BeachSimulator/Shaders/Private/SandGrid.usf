@@ -525,6 +525,8 @@ void DtCS(uint3 Tid : SV_DispatchThreadID)
 #define UPD_PROBE 0   // perf-01 n20 측정 전용: 1 이면 UpdProbe 비트로 부분을 뺀 Update (결과는 더미 버퍼로) — 1 원천 Reconstruct · 2 배수 Δt · 4 마찰 · 8 배수의 BCell 뺌 · 16 이웃 배수 뺌 (자기 칸만)
 #endif
 uint UpdProbe;
+// perf-01 b1: 바닥 갱신 간격 N>1 이면 1 — SedQ 는 q·Δt 를, Sus 는 순 침식을 누적 (시간 적분 플럭스 → 보존), SedBed 는 Δt 없이, SedClear 가 비움
+uint SedInt;
 float DrainAt(uint i, uint j, float Dt)
 {
 	float Dr = Dt;
@@ -1890,7 +1892,8 @@ void SedQCS(uint3 Tid : SV_DispatchThreadID)
 		}
 	}
 	else { SedVPrevRW[Idx(i, j)] = float4(3.4e38f, 0.f, 0.f, 0.f); }   // 마름 표시 — 다음에 젖으면 가속 항 건너뜀
-	SedQRW[Idx(i, j)] = Q;
+	if (SedInt != 0u) { SedQRW[Idx(i, j)] += Q * TimeRO[0]; }   // perf-01 b1
+	else { SedQRW[Idx(i, j)] = Q; }
 }
 
 float2 SedQAt(int i, int j)
@@ -1962,7 +1965,8 @@ void SusCS(uint3 Tid : SV_DispatchThreadID)
 	}
 	SusCRW[k] = Sn;
 	if (bSedDiag != 0u) { const float F = SusFx(i, j, Dt); float4 D0 = SedDiag0RW[k]; D0.z += max(F, 0.f) * Dt; D0.w += min(F, 0.f) * Dt; SedDiag0RW[k] = D0; }
-	SusERW[k] = Sn - Sa;   // 순 침식 (m) — SedBedCS 가 꼭짓점으로 나눔
+	if (SedInt != 0u) { SusERW[k] += Sn - Sa; }   // perf-01 b1
+	else { SusERW[k] = Sn - Sa; }   // 순 침식 (m) — SedBedCS 가 꼭짓점으로 나눔
 }
 float SusEAt(int i, int j)
 {
@@ -2071,7 +2075,7 @@ void SedBedCS(uint3 Tid : SV_DispatchThreadID)
 	// 꼭짓점 (ci, cj) 쌍대 칸: x 면 플럭스 = 둘레 두 칸 평균. (1−p)Δb = −Δt·morfac·∇·q (망원 합 → Σb 보존)
 	const int ci = (int)Tid.x, cj = (int)Tid.y;
 	if (ci > (int)NX || cj > (int)NY) { return; }
-	const float Dt = TimeRO[0];
+	const float Dt = SedInt != 0u ? 1.f : TimeRO[0];   // perf-01 b1: 누적이면 q 가 이미 q·Δt
 	const float Fe = 0.5f * (SedQAt(ci, cj - 1).x + SedQAt(ci, cj).x), Fw = 0.5f * (SedQAt(ci - 1, cj - 1).x + SedQAt(ci - 1, cj).x);
 	const float Fn = 0.5f * (SedQAt(ci - 1, cj).y + SedQAt(ci, cj).y), Fs = 0.5f * (SedQAt(ci - 1, cj - 1).y + SedQAt(ci, cj - 1).y);
 	float dB = -Dt * Morfac / (1.f - SedPor) * ((Fe - Fw) / Dx + (Fn - Fs) / Dy);
@@ -2113,7 +2117,7 @@ void SedBedTileCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
 	const int ci = ci0 + (int)Gt.x, cj = cj0 + (int)Gt.y;
 	if (ci > (int)NX || cj > (int)NY) { return; }
 	const uint c11 = (Gt.y + 1u) * 9u + Gt.x + 1u, c01 = c11 - 1u, c10 = c11 - 9u, c00 = c10 - 1u;   // 칸 (ci, cj) · (ci−1, cj) · (ci, cj−1) · (ci−1, cj−1)
-	const float Dt = TimeRO[0];
+	const float Dt = SedInt != 0u ? 1.f : TimeRO[0];   // perf-01 b1
 	const float Fe = 0.5f * (SbQ[c10].x + SbQ[c11].x), Fw = 0.5f * (SbQ[c00].x + SbQ[c01].x);
 	const float Fn = 0.5f * (SbQ[c01].y + SbQ[c11].y), Fs = 0.5f * (SbQ[c00].y + SbQ[c10].y);
 	float dB = -Dt * Morfac / (1.f - SedPor) * ((Fe - Fw) / Dx + (Fn - Fs) / Dy);
@@ -2125,6 +2129,16 @@ void SedBedTileCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
 	if (cj + 1 <= (int)NY || bPeriodicY != 0u) { dB -= AvalOut(Ba, SbB[v + 10u], Dy, (SbW[c01] | SbW[c11]) != 0u); }
 	if (cj - 1 >= 0 || bPeriodicY != 0u)       { dB -= AvalOut(Ba, SbB[v - 10u], Dy, (SbW[c00] | SbW[c10]) != 0u); }
 	DBRW[cj * (NX + 1) + ci] = dB;
+}
+
+// perf-01 b1: 바닥 갱신 뒤 누적 버퍼 비움 — 격자 전체 (마른 열 건너뛰기로 안 쓰인 칸에 지난 값이 남지 않게)
+[numthreads(8, 8, 1)]
+void SedClearCS(uint3 Tid : SV_DispatchThreadID)
+{
+	if (Tid.x >= NX || Tid.y >= NY) { return; }
+	const uint k = Idx(Tid.x, Tid.y);
+	SedQRW[k] = 0.f;
+	SusERW[k] = 0.f;
 }
 
 [numthreads(8, 8, 1)]

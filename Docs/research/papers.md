@@ -4880,6 +4880,16 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   2. 판정: 51.2 m 풍파 dy 0.5 의 와도가 vB0.05 cg10 대비 −10 % 안 · 처오름 / setup / 쇄파 통계 · V(x) 변화 < 5 % · 진동 · NaN 없음.
   3. θ_y 2 로도 −10 % 에 못 미치면 (극값 clipping · flux 확산이 주원인) → flux 쪽: y 면의 접선 운동량 확산을 줄이는 Kurganov–Lin / LDCU 형 수정 또는 Thornber 형 저 Froude 보정을 다음 문헌 조사 후 시험. 그래도 안 되면 dy 0.25 (aspect 5).
 
+### D-P6. 바닥 갱신 간격 — 흐름 서브스텝 N 번에 한 번 (2026-12-05, perf-01 b1)
+
+- XBeach 매뉴얼: 흐름과 바닥 식을 차례로 푼다. 바닥은 매 수치 시간 단계마다 갱신하거나, 정해진 단계 수마다 갱신한다 (morfac 가속의 기반). https://xbeach.readthedocs.io/en/latest/xbeach_manual.html
+- Carraro et al., *Mathematical study of linear morphodynamic acceleration and derivation of the MASSPEED approach* (arXiv 1912.05245): 형태 가속은 한 형태 단계 안에서 바닥 반응이 흐름에 대해 선형일 때만 맞다. 쓸 수 있는 가속에는 CFL 비슷한 상한이 있다. https://arxiv.org/abs/1912.05245
+- LES–퇴적 결합 (arXiv 2207.11190): 형태 단계를 흐름 단계의 약 10 배로 잡았다. 흐름 단계를 둘 다에 쓰면 비용만 크고 정확도 이득이 없다고 한다. https://arxiv.org/pdf/2207.11190
+- 조건: 갱신 간격 동안 바닥 변화가 작고 흐름에 대해 선형이어야 한다. 우리 서브스텝은 ~1.8 ms 이고 N = 4 면 ~7 ms 다. 스워시 bore 가 칸을 지나는 시간 (~0.1–1 s) 보다 훨씬 짧다. morfac 을 곱한 바닥 변화도 간격당 µm 수준이다.
+- 방법 (우리): **시간 적분 플럭스**. q 를 N 번 찍어 쓰는 게 아니라 매 서브스텝 q·Δt 와 부유사 순 침식을 누적한다. N 번째 서브스텝에 Exner 를 한 번 푼다. 모래 양은 그대로 보존되고 (망원 합), 표본 aliasing 이 없다. 흐름이 보는 바닥만 최대 N−1 서브스텝 늦다. 사태 (avalanche) 는 호출마다 넘친 양의 ¼ 을 옮기는 이완이라 호출이 N 배 드물어진다. 그래도 초당 ~140 번이라 스워시 시간 규모에서는 즉시와 같다고 봄 → 900 s 지형 비교로 확인한다.
+- 결과: N = 4 기본. 900 s 통계 4 종이 같고, 지형 차이 최대 0.54 mm (반올림 수준), 격자 −0.18 ms (perf-01 b1–b4).
+- 지하수는 이번에 손대지 않음. 명시 Dupuit 안정 Δt 는 0.075 s 로 충분히 크다 (D-M6 근처 줄 1934). 그러나 얇은 스워시 막의 침투 교환은 빠르다 → 따로 검토.
+
 ### D-P5. 장면 설정 — VSM 방향광 해상도 bias · TSR 이력 해상도 (2026-12-05, perf-01 s1–s4)
 
 - Epic, *Virtual Shadow Maps in Unreal Engine* (문서): 방향광 clipmap 해상도 감쇠는 Shadow scalability 의 `r.Shadow.Virtual.ResolutionLodBiasDirectional` 로 정한다. 값을 낮추면 해상도가 오르고 page pool overflow 위험이 생긴다. Nanite 를 안 쓰는 프로젝트엔 VSM 이 잘 안 맞을 수 있다고 적혀 있다. https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine
@@ -4940,3 +4950,16 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
 - **(C) Kurganov & Lin (2007) CiCP 2:141 eq. 3.3–3.6 ✓**: 확산 a⁺a⁻/(a⁺−a⁻)·[(u⁺−u⁻) − q], q = β·minmod(u⁺ − w_int, w_int − u⁻), β ∈ [0, 1], w_int = [a⁺u⁺ − a⁻u⁻ − (f⁺ − f⁻)]/(a⁺ − a⁻). 시험은 Euler 뿐, 성분별 (접선만) 적용 가능 (추론). LDCU (Chu, Kurganov & Xin 2024 arXiv 2405.07620 ✓): q 를 접선 성분 jump 로, 경계 근처 진동 · positivity 보정 따로 필요 (Cui 외 2025 JCP 538 △). **SWE 용 LDCU 논문 없음** (Kurganov 출판 목록 ✓).
 - 저 Froude 보정: Chalons et al. (2019) ✓ 법선 (압력) 확산 × min(|u|/c, 1) — 법선 성분이라 우리 접선 문제엔 간접. Thornber (2008) △ 식 미검증. LCD-CU (Chertock 외 2023 △) 특성장별 속도 — 비용 큼.
 - **결정**: (A) 를 `-tanup` 옵션으로 이미 구현 (m3-log #101, 접선 = F_h^CU · u_t upwind, 1 = y 면 · 2 = x · y) → 시험. 부족하면 (C) 접선만 KL q, (B) 는 positivity 위험으로 마지막.
+
+### D-N1. 멀티플레이 뼈대 — 상태 동기화 방식 · UE 전송 한계 · 서버 시계 (2026-12-05, mp-01)
+
+- **결정적 lockstep 은 못 쓴다 (우리 기록).** GPU 원자 합산 순서 때문에 같은 PC 에서도 비트 재현이 안 된다 (m0b-result 3-3, m0b-spike §2-3). GPU 제조사가 다르면 FMA · 초월함수 결과도 다르다. 그래서 **방장 권한 상태 동기화**로 간다.
+- Fiedler, *Snapshot Compression* (Networked Physics 연재): 상대가 받았다고 알린 스냅숏 (baseline) 에 대한 차이만 보낸다. 가장 큰 이득은 "안 바뀜" 을 1 비트로 보내는 것이다. 그다음은 양자화다 (위치 96 → 50 비트). 정상 상태에서 baseline 은 왕복 시간쯤 늦다. https://gafferongames.com/post/snapshot_compression/
+  → 우리: bed 를 타일로 나누고, 안 바뀐 타일은 비트 하나. 바뀐 타일은 마지막으로 보낸 값에 대한 Δb 를 0.5 mm 단위 int16 으로 보낸다. 첫 단계는 신뢰 전송 (reliable RPC) 이므로 ack · baseline 관리를 엔진에 맡긴다.
+- 복셀 지형 멀티 사례 (llguy, *multiplayer part 4*): 클라이언트는 입력만 보낸다. 서버가 자기 지형에 적용하고, 바뀐 복셀만 "terrain delta" 로 다른 클라이언트에 보낸다. https://llguy.github.io/game/2020/05/01/multiplayer4.html  같은 구조. Astroneer 로 보이는 스팀 글 (app 361420) 에선 방장과 클라이언트 지형이 어긋난다는 보고가 있다 — 명령만 보내고 상태를 덮어쓰지 않을 때 생기는 일 △. 늦게 들어온 사람에게는 초기 지형 + 누적 변경을 보낸다 (Warzone 2100 포럼 제안) △.
+- UE RPC 크기: 한 bunch 는 `net.MaxConstructedPartialBunchSizeBytes` (64 KB 근처) 를 넘으면 안 보내진다. 신뢰 버퍼 (RELIABLE_BUFFER 256) 를 넘치면 연결이 끊긴다. 배열 복제는 MaxArraySize · MaxArrayMemory 에 걸린다 (버전마다 수치가 다름 △, 포럼 · vorixo). Epic KB: 복제 시스템은 작은 실시간 상태용이다. 큰 자료는 쪼개서 시간에 걸쳐 보낸다. https://vorixo.github.io/devtricks/data-stream · https://forums.unrealengine.com/t/replicating-large-arrays-and-data-sets/265029
+  → 우리: bed Δ 는 한 RPC 에 **16 KB 이하** 조각으로 나눈다. 한 프레임에 보내는 조각 수에 상한을 둔다.
+- UE 대역폭 기본값: 연결당 MaxClientRate · MaxInternetClientRate 는 10–15 KB/s 근처다 (버전마다 다름 △). 클라이언트는 MaxClientRate 를, 서버는 ConfiguredInternetSpeed 를 쓴다 (Epic 직원 답, UE 5.5 Iris 글). https://indxzero.github.io/ue544cvarwiki/articles/maxclientrate · https://forums.unrealengine.com/t/how-is-server-to-client-bandwidth-controlled-in-iris-in-ue-5-5/2675046
+  → 우리 추정 (수십–100 KB/s) 은 기본값을 넘는다. NetDriver 가 있을 때만 쓰이는 `[/Script/Engine.Player]` · `[/Script/OnlineSubsystemUtils.IpNetDriver]` 값을 올린다. 실제로 걸리는 값은 `stat net` 으로 확인한다.
+- UE 서버 시계: `GetServerWorldTimeSeconds` = 로컬 시간 + 몇 초마다 받는 오프셋이다. 왕복 시간 보정이 없어서 0.35–0.4 s 틀린다고 측정됐다. 왕복 보정을 하면 5–40 ms 다. https://medium.com/@invicticide/accurately-syncing-unreals-network-clock-87a3f9262594 · https://vorixo.github.io/devtricks/non-destructive-synced-net-clock
+  → 우리: 엔진 시계를 쓰지 않는다. 방장이 sim 시간을 보내고, 클라이언트가 왕복 시간을 직접 재서 보정한다 (NTP 식). 파도 위상 0.3 s 차이는 12 s 주기 너울에서 9° 라 보이기용으로는 괜찮다. 다만 처오름 화면 위치가 사람마다 다르게 보이는 건 피하고 싶다.

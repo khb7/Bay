@@ -135,6 +135,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>, LevelRO)
 	SHADER_PARAMETER(uint32, ColSel)      // perf-01 c11 마른 열 건너뛰기
 	SHADER_PARAMETER(uint32, UpdProbe)    // perf-01 n20 측정 전용 (UPD_PROBE)
+	SHADER_PARAMETER(uint32, SedInt)      // perf-01 b1 바닥 갱신 간격 (누적)
 	SHADER_PARAMETER(uint32, bColScan)
 	SHADER_PARAMETER(float, ColEps)
 	SHADER_PARAMETER(uint32, ColMargin)
@@ -218,6 +219,7 @@ static TAutoConsoleVariable<int32> CVarSandGridFaceIn(TEXT("r.SandGrid.FaceIn"),
 static TAutoConsoleVariable<int32> CVarSandGridUpdateIn(TEXT("r.SandGrid.UpdateIn"), 1, TEXT("SandGrid Update: 격자 안쪽 그룹은 Reconstruct 를 거울 · 유령 칸 · clamp 없는 경로로 (1) / 예전 (0) — LevelInU 일 때 (perf-01 c19)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridUpdProbe(TEXT("r.SandGrid.UpdProbe"), 0, TEXT("측정 전용 (perf-01 n20): 1 이면 1 단계 Update 뒤에 부분을 뺀 탐침 Update 5 개 (뺀 것 없음 · 원천 · 배수 · 마찰 · 셋 다) 를 더미 버퍼로 — 물리 그대로, 시간만"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSedBedTile(TEXT("r.SandGrid.SedBedTile"), 1, TEXT("SandGrid SedBed: groupshared 타일 (1) / 꼭짓점마다 직접 읽기 (0) — 결과 같음 (perf-01 c16)"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridSedEvery(TEXT("r.SandGrid.SedEvery"), 4, TEXT("SandGrid 바닥 갱신 (SedBed · SedApply · SedCell) 을 서브스텝 N 번에 한 번 (프레임 마지막 서브스텝은 늘). q·Δt · 순 침식은 매 서브스텝 누적 → 모래 보존 (perf-01 b1, 900 s 같은 물리 · −0.18 ms). 1 = 예전"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridColSkipSed(TEXT("r.SandGrid.ColSkipSed"), 1, TEXT("SandGrid ColSkip: BoreTke · SedQ · Sus 도 마른 열 건너뛰기 (1) / 격자 전체 (0) — 결과 같음 (perf-01 c12)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSolveHybY(TEXT("r.SandGrid.SolveHybY"), 1, TEXT("SandGrid: 주기 y 줄 풀이 PCR (0) / Thomas-PCR 혼합 · 이웃 줄 8 개 묶음 (1) / 비교 검사 (2) — perf-01 c13"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridEddyHybY(TEXT("r.SandGrid.EddyHybY"), 1, TEXT("SandGrid: y 줄 와점성 PCR (0) / Thomas-PCR 혼합 · 이웃 줄 8 개 묶음 (1) / 비교 검사 (2) — perf-01 c14"), ECVF_RenderThreadSafe);
@@ -391,6 +393,7 @@ GRID_SHADER(FSandGridSusCS,       "SusCS")
 GRID_SHADER(FSandGridSedBedCS,   "SedBedCS")
 GRID_SHADER(FSandGridSedBedTileCS, "SedBedTileCS")
 GRID_SHADER(FSandGridSedApplyCS, "SedApplyCS")
+GRID_SHADER(FSandGridSedClearCS, "SedClearCS")   // perf-01 b1
 GRID_SHADER(FSandGridSedCellCS,  "SedCellCS")
 GRID_SHADER(FSandGridStampBedCS, "StampBedCS")
 GRID_SHADER(FSandGridReturnCS,   "ReturnCS")
@@ -402,6 +405,7 @@ GRID_SHADER(FSandGridLoadCS, "LoadCS")
 struct FSandGridGpu::FState
 {
 	TRefCountPtr<FRDGPooledBuffer> SusC, SusC2, SusE, SedAcc, Wet, SortCnt;
+	bool bSedIntPrev = false;   // perf-01 b1: 지난 서브스텝이 누적 모드였나 (켜는 순간 버퍼 비움)
 	TRefCountPtr<FRDGPooledBuffer> SCorner, Occ, StructPos, Load, ReturnAcc, ReturnTot;   // M4 T2 — b_struct · 점유 비트 · 시험용 고정 위치
 	FTextureRenderTargetResource* ExportRt = nullptr; float ExportDry = 0.f;   // T5
 	TUniquePtr<FRHIGPUBufferReadback> RbW; bool bRbWBusy = false;              // 비동기 수면 (렌더 스레드)
@@ -1251,6 +1255,18 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					const FIntVector GK(FMath::DivideAndRoundUp(P.NX + 1, 8), FMath::DivideAndRoundUp(P.NY + 1, 8), 1);
 					FSandGridParams X = B; X.URO = GraphBuilder.CreateSRV(U0); X.SedQRW = GraphBuilder.CreateUAV(Sq); X.TimeRO = GraphBuilder.CreateSRV(Tm); X.SedVPrevRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedVPrev)); X.NuRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Nu)); X.SedDiag0RW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDiag0)); X.SedDiag1RW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDiag1)); X.SedDiag2RW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDiag2)); X.SedDiag4RW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDiag4)); X.SedDiag5RW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDiag5)); X.SedDiag6RW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDiag6)); X.SedDiag7RW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDiag7));
 					const bool bSedSkip = bColSkip && CVarSandGridColSkipSed.GetValueOnRenderThread() != 0;   // perf-01 c12
+					// perf-01 b1: 바닥 갱신 간격 — q·Δt · 순 침식은 매 서브스텝 누적, 바닥은 N 번째 · 프레임 마지막 서브스텝에만
+					const int32 SedN = FMath::Max(1, CVarSandGridSedEvery.GetValueOnRenderThread());
+					const bool bSedInt = SedN > 1, bBedNow = !bSedInt || (n + 1) % SedN == 0 || n == NumSub - 1;
+					FRDGBufferRef Se = GraphBuilder.RegisterExternalBuffer(S->SusE);
+					auto AddSedClear = [&]()
+					{
+						FSandGridParams Cl = B; Cl.SedQRW = GraphBuilder.CreateUAV(Sq); Cl.SusERW = GraphBuilder.CreateUAV(Se);
+						AddGridPass<FSandGridSedClearCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedClear"), ShaderMap, Cl, GC);
+					};
+					if (bSedInt && !S->bSedIntPrev) { AddSedClear(); }
+					S->bSedIntPrev = bSedInt;
+					X.SedInt = bSedInt ? 1u : 0u;
 					if (B.bBoreKb)
 					{
 						// T1 bore 난류 k (안쪽 NSWE 격자 · 모래 전용, papers D-M7-26) — Tke 버퍼는 분산 격자에서만 쓰므로 여기선 빈 버퍼
@@ -1263,22 +1279,25 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					X.TkeRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Tke));   // SedKbRaw 가 bBoreKb 분기로 읽음 — 꺼져 있어도 바인딩 필요 (셰이더 검증)
 					if (bSedSkip) { X.ColSel = 1u; AddGridPassInd<FSandGridSedQCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedQ"), ShaderMap, X, CArgs, 0u); }
 					else { AddGridPass<FSandGridSedQCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedQ"), ShaderMap, X, GC); }
-					FRDGBufferRef Se = GraphBuilder.RegisterExternalBuffer(S->SusE);
 					if (P.bSus)
 					{
-						FSandGridParams Su = B; Su.URO = GraphBuilder.CreateSRV(U0); Su.TimeRO = GraphBuilder.CreateSRV(Tm); Su.SusCRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SusC)); Su.SusCRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SusC2)); Su.SusERW = GraphBuilder.CreateUAV(Se); Su.NuRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Nu)); Su.SedDiag0RW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDiag0));
+						FSandGridParams Su = B; Su.SedInt = X.SedInt; Su.URO = GraphBuilder.CreateSRV(U0); Su.TimeRO = GraphBuilder.CreateSRV(Tm); Su.SusCRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SusC)); Su.SusCRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SusC2)); Su.SusERW = GraphBuilder.CreateUAV(Se); Su.NuRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Nu)); Su.SedDiag0RW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDiag0));
 							Su.TkeRO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->Tke));
 						if (bSedSkip) { Su.ColSel = 1u; AddGridPassInd<FSandGridSusCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSus"), ShaderMap, Su, CArgs, 0u); }
 						else { AddGridPass<FSandGridSusCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSus"), ShaderMap, Su, GC); }
 						Swap(S->SusC, S->SusC2);
 					}
-					FSandGridParams Y = B; Y.SusERO = GraphBuilder.CreateSRV(Se); Y.URO = GraphBuilder.CreateSRV(U0); Y.SedQRO = GraphBuilder.CreateSRV(Sq); Y.TimeRO = GraphBuilder.CreateSRV(Tm); Y.DBRW = GraphBuilder.CreateUAV(Db);
+					if (bBedNow)
+					{
+					FSandGridParams Y = B; Y.SedInt = X.SedInt; Y.SusERO = GraphBuilder.CreateSRV(Se); Y.URO = GraphBuilder.CreateSRV(U0); Y.SedQRO = GraphBuilder.CreateSRV(Sq); Y.TimeRO = GraphBuilder.CreateSRV(Tm); Y.DBRW = GraphBuilder.CreateUAV(Db);
 					if (CVarSandGridSedBedTile.GetValueOnRenderThread() != 0) { AddGridPass<FSandGridSedBedTileCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedBed"), ShaderMap, Y, GK); }   // perf-01 c16
 					else { AddGridPass<FSandGridSedBedCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedBed"), ShaderMap, Y, GK); }
 					FSandGridParams Z = B; Z.BCorner = nullptr; Z.DBRO = GraphBuilder.CreateSRV(Db); Z.BCornerRW = GraphBuilder.CreateUAV(BC); Z.B0RO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SedB0)); Z.BDelRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDel));
 					AddGridPass<FSandGridSedApplyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSedApply"), ShaderMap, Z, GK);
 					FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc)); C.SortCntRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SortCnt));
 					AddSedCell(C, RDG_EVENT_NAME("SandGridSedCell"));
+					if (bSedInt) { AddSedClear(); }
+					}
 				}
 				if (P.bGround)
 				{
