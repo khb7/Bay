@@ -1797,6 +1797,7 @@ USpikeSweepCommandlet::USpikeSweepCommandlet()
 
 int32 RunSandGridTest(const FString& Params);
 int32 RunWaveMeasure(const FString& Params);
+int32 RunSandNetTest(const FString& Params);   // mp-01 (Net/SandNetTest.cpp)
 
 int32 USpikeSweepCommandlet::Main(const FString& Params)
 {
@@ -1804,6 +1805,10 @@ int32 USpikeSweepCommandlet::Main(const FString& Params)
 	if (FParse::Param(*Params, TEXT("gridwaves")))
 	{
 		return RunWaveMeasure(Params);   // M3 T3b — 파도 · 장주기파 측정 (Play/SandWaves.cpp)
+	}
+	if (FParse::Param(*Params, TEXT("nettest")))
+	{
+		return RunSandNetTest(Params);   // mp-01 멀티 코어 · GPU bed 리드백/업로드 시험
 	}
 	if (FParse::Param(*Params, TEXT("gridtest")))
 	{
