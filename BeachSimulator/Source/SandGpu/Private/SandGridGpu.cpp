@@ -214,6 +214,7 @@ static TAutoConsoleVariable<int32> CVarSandGridColSkip(TEXT("r.SandGrid.ColSkip"
 static TAutoConsoleVariable<float> CVarSandGridColEps(TEXT("r.SandGrid.ColEps"), 1e-6f, TEXT("SandGrid ColSkip: 젖음 문턱 h (m) — 0 이면 비트까지 같지만 ±1 ulp 땅 칸 때문에 거의 안 건너뜀. 1e-6 은 1 µm 막 차이로 반올림 수준만 달라짐"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridColMargin(TEXT("r.SandGrid.ColMargin"), 8, TEXT("SandGrid ColSkip: 젖은 칸 앞 여유 칸 수"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridFaceIn(TEXT("r.SandGrid.FaceIn"), 1, TEXT("SandGrid FaceXY: 격자 안쪽 그룹은 거울 · 유령 칸 · clamp 없는 경로 (1) / 모든 그룹 같은 경로 (0) — LevelInU 일 때 (perf-01 c18)"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridUpdateIn(TEXT("r.SandGrid.UpdateIn"), 1, TEXT("SandGrid Update: 격자 안쪽 그룹은 Reconstruct 를 거울 · 유령 칸 · clamp 없는 경로로 (1) / 예전 (0) — LevelInU 일 때 (perf-01 c19)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSedBedTile(TEXT("r.SandGrid.SedBedTile"), 1, TEXT("SandGrid SedBed: groupshared 타일 (1) / 꼭짓점마다 직접 읽기 (0) — 결과 같음 (perf-01 c16)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridColSkipSed(TEXT("r.SandGrid.ColSkipSed"), 1, TEXT("SandGrid ColSkip: BoreTke · SedQ · Sus 도 마른 열 건너뛰기 (1) / 격자 전체 (0) — 결과 같음 (perf-01 c12)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSolveHybY(TEXT("r.SandGrid.SolveHybY"), 1, TEXT("SandGrid: 주기 y 줄 풀이 PCR (0) / Thomas-PCR 혼합 · 이웃 줄 8 개 묶음 (1) / 비교 검사 (2) — perf-01 c13"), ECVF_RenderThreadSafe);
@@ -281,23 +282,10 @@ IMPLEMENT_GLOBAL_SHADER(FSandGridUpdateFuseCS, "/Project/Private/SandGrid.usf", 
 GRID_SHADER_LU(FSandGridLevelUCS,      "LevelCS")
 GRID_SHADER_LU(FSandGridFaceXYUCS,     "FaceXYCS")
 GRID_SHADER_LU(FSandGridUpdateFuseUCS, "UpdateCS")
-// perf-01 c18: FaceXY 안쪽 그룹 경로 (FACE_IN) — LU 와 같은 정의 + FACE_IN
-class FSandGridFaceXYInUCS : public FGlobalShader
-{
-public:
-	using FParameters = FSandGridParams;
-	DECLARE_GLOBAL_SHADER(FSandGridFaceXYInUCS);
-	SHADER_USE_PARAMETER_STRUCT(FSandGridFaceXYInUCS, FGlobalShader);
-	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) { return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); }
-	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env)
-	{
-		FGlobalShader::ModifyCompilationEnvironment(Parameters, Env);
-		Env.SetDefine(TEXT("LEVEL_IN_U"), 1);
-		Env.SetDefine(TEXT("UPDATE_FUSE"), 1);
-		Env.SetDefine(TEXT("FACE_IN"), 1);
-	}
-};
-IMPLEMENT_GLOBAL_SHADER(FSandGridFaceXYInUCS, "/Project/Private/SandGrid.usf", "FaceXYCS", SF_Compute);
+// perf-01 c18 · c19: 안쪽 그룹 경로 (FACE_IN) — LU 와 같은 정의 + FACE_IN
+#define GRID_SHADER_LUIN(ClassName, EntryPoint) 	class ClassName : public FGlobalShader 	{ 	public: 		using FParameters = FSandGridParams; 		DECLARE_GLOBAL_SHADER(ClassName); 		SHADER_USE_PARAMETER_STRUCT(ClassName, FGlobalShader); 		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) { return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); } 		static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env) 		{ 			FGlobalShader::ModifyCompilationEnvironment(Parameters, Env); 			Env.SetDefine(TEXT("LEVEL_IN_U"), 1); 			Env.SetDefine(TEXT("UPDATE_FUSE"), 1); 			Env.SetDefine(TEXT("FACE_IN"), 1); 		} 	}; 	IMPLEMENT_GLOBAL_SHADER(ClassName, "/Project/Private/SandGrid.usf", EntryPoint, SF_Compute);
+GRID_SHADER_LUIN(FSandGridFaceXYInUCS,     "FaceXYCS")
+GRID_SHADER_LUIN(FSandGridUpdateFuseInUCS, "UpdateCS")
 GRID_SHADER(FSandGridBreakCS,  "BreakCS")
 GRID_SHADER(FSandGridEddyCS,   "EddyCS")
 GRID_SHADER(FSandGridRollerCS, "RollerCS")
@@ -1152,7 +1140,10 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 						if (bUpFuse)
 						{
 							Up.UOutRW = GraphBuilder.CreateUAV(U0);
-							if (bColSkip) { Up.ColSel = 1u; AddGridPassInd<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, CArgs, 0u); }
+							const bool bUIn = CVarSandGridUpdateIn.GetValueOnRenderThread() != 0;   // perf-01 c19
+							if (bColSkip && bUIn) { Up.ColSel = 1u; AddGridPassInd<FSandGridUpdateFuseInUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, CArgs, 0u); }
+							else if (bColSkip) { Up.ColSel = 1u; AddGridPassInd<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, CArgs, 0u); }
+							else if (bLvU && bUIn) { AddGridPass<FSandGridUpdateFuseInUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, GC); }
 							else if (bLvU) { AddGridPass<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, GC); } else { AddGridPass<FSandGridUpdateFuseCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate2"), ShaderMap, Up, GC); }
 						}
 						else
@@ -1172,7 +1163,10 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					else
 					{
 						Up.UOutRW = GraphBuilder.CreateUAV(Out);
-						if (bColSkip) { Up.ColSel = 2u; AddGridPassInd<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, CArgs, 6u * sizeof(uint32)); }
+						const bool bUIn1 = CVarSandGridUpdateIn.GetValueOnRenderThread() != 0;   // perf-01 c19
+						if (bColSkip && bUIn1) { Up.ColSel = 2u; AddGridPassInd<FSandGridUpdateFuseInUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, CArgs, 6u * sizeof(uint32)); }
+						else if (bColSkip) { Up.ColSel = 2u; AddGridPassInd<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, CArgs, 6u * sizeof(uint32)); }
+						else if (bLvU && bUIn1) { AddGridPass<FSandGridUpdateFuseInUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
 						else if (bLvU) { AddGridPass<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
 						else if (bUpFuse) { AddGridPass<FSandGridUpdateFuseCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
 						else { AddGridPass<FSandGridUpdateCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }

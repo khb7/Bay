@@ -557,9 +557,16 @@ float ScaleF(bool bSelf, bool bNb, uint ni, uint nj, float DrS, float Dt)
 }
 
 [numthreads(8, 8, 1)]
-void UpdateCS(uint3 Tid : SV_DispatchThreadID)
+void UpdateCS(uint3 Tid : SV_DispatchThreadID, uint3 Gid : SV_GroupID)
 {
 	const uint i = Tid.x + ColOff(), j = Tid.y;
+#if FACE_IN
+	// perf-01 c19: 그룹이 읽는 칸 (i0−1 … i0+8, j0−1 … j0+8) 이 모두 격자 안이면 Reconstruct 를 거울 · 유령 · clamp 없는 경로로 (FaceXY c18 과 같음)
+	const int i0 = (int)(Gid.x * 8u + ColOff()), j0 = (int)(Gid.y * 8u);
+	const bool bIn = i0 >= 1 && i0 + 8 <= (int)NX - 1 && j0 >= 1 && j0 + 8 <= (int)NY - 1;
+#else
+	const bool bIn = false;
+#endif
 	if (i >= NX || j >= NY) { return; }
 	const uint k = Idx(i, j);
 	if (ColSel == 2u && i < ColRO[1]) { UOutRW[k] = URO[k]; return; }   // c11: 1 단계 [s8, s) 는 U1 = U0 (2 단계가 s − 2 칸부터 U1 을 읽는다)
@@ -585,7 +592,9 @@ void UpdateCS(uint3 Tid : SV_DispatchThreadID)
 	// 원천 — 잠긴 칸 −g·h̄·ΔB/Δ (Bollermann 2.7), 물가 칸 g/2·(h_E² − h_W²)/Δ (m3-log #2)
 	[unroll] for (uint Axis = 0; Axis < 2; ++Axis)
 	{
-		const FRec R = Reconstruct(Axis, Axis == 0 ? (int)i : (int)j, Axis == 0 ? j : i);
+		FRec R;
+		if (bIn) { R = Reconstruct(Axis, Axis == 0 ? (int)i : (int)j, Axis == 0 ? j : i, true); }
+		else     { R = Reconstruct(Axis, Axis == 0 ? (int)i : (int)j, Axis == 0 ? j : i, false); }
 		const float D = Axis == 0 ? Dx : Dy;
 		const float Hbar = R.wbar - 0.5f * (R.bm + R.bp);
 		const float hE = R.wp - R.bp, hW = R.wm - R.bm;
