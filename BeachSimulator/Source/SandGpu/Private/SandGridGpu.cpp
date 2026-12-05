@@ -20,6 +20,8 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER(uint32, NumStamps)
 	SHADER_PARAMETER(float, StampFloor)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, StampsRO)
+	SHADER_PARAMETER(uint32, NumPatch)                                      // mp-01 바닥 패치
+	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FVector2f>, PatchRO)
 	SHADER_PARAMETER(uint32, NY)
 	SHADER_PARAMETER(float, Dx)
 	SHADER_PARAMETER(float, Dy)
@@ -400,6 +402,7 @@ GRID_SHADER(FSandGridSedClearCS, "SedClearCS")   // perf-01 b1
 GRID_SHADER(FSandGridSortArgsCS, "SortArgsCS")   // perf-01 a1
 GRID_SHADER(FSandGridSedCellCS,  "SedCellCS")
 GRID_SHADER(FSandGridStampBedCS, "StampBedCS")
+GRID_SHADER(FSandGridBedSetCS,   "BedSetCS")     // mp-01
 GRID_SHADER(FSandGridReturnCS,   "ReturnCS")
 GRID_SHADER(FSandGridStampWaterCS, "StampWaterCS")
 GRID_SHADER(FSandGridOccCS, "OccCS")
@@ -415,6 +418,9 @@ struct FSandGridGpu::FState
 	TUniquePtr<FRHIGPUBufferReadback> RbW; bool bRbWBusy = false;              // 비동기 수면 (렌더 스레드)
 	std::atomic<bool> bWantW{ false };
 	FCriticalSection WLock; TArray<float> WReady; bool bWReady = false;
+	TUniquePtr<FRHIGPUBufferReadback> RbBed; bool bRbBedBusy = false;        // mp-01 비동기 바닥
+	std::atomic<bool> bWantBed{ false };
+	FCriticalSection BedLock; TArray<float> BedReady; bool bBedReady = false;
 	TRefCountPtr<FRDGPooledBuffer> BCorner, BSort, SedQ, SedVPrev, SedDiag0, SedDiag1, SedDiag2, SedDiag3, SedDiag4, SedDiag5, SedDiag6, SedDiag7, SedDB, SedB0, SedDel, U0, U1, Level, FX, FY, Drain, AMax, Time, Waves;
 	TRefCountPtr<FRDGPooledBuffer> Dst, UV0, UV1, FsPrev, FsT, Disp;   // T3c 분산
 	TRefCountPtr<FRDGPooledBuffer> Nu, BrkDiag, Tke, Tke2, Foam, Foam2, WPrev;                                // Kennedy 와점성 (D-M3-19)
@@ -751,6 +757,29 @@ bool FSandGridGpu::PollW(TArray<float>& OutW)
 	OutW = MoveTemp(State->WReady); State->WReady.Reset(); State->bWReady = false;
 	return true;
 }
+void FSandGridGpu::RequestBed() { State->bWantBed.store(true, std::memory_order_relaxed); }
+bool FSandGridGpu::PollBed(TArray<float>& OutBCorner)
+{
+	FScopeLock L(&State->BedLock);
+	if (!State->bBedReady) { return false; }
+	OutBCorner = MoveTemp(State->BedReady); State->BedReady.Reset(); State->bBedReady = false;
+	return true;
+}
+void FSandGridGpu::UploadBedPatch(const TArray<float>& BCorner, const TArray<int32>& Tiles, int32 Tile)
+{
+	const int32 NXc = Params.NX + 1, NYc = Params.NY + 1, NTX = FMath::DivideAndRoundUp(NXc, Tile);
+	check(BCorner.Num() == NXc * NYc);
+	for (const int32 T : Tiles)
+	{
+		const int32 tx = T % NTX, ty = T / NTX;
+		for (int32 j = ty * Tile; j < FMath::Min((ty + 1) * Tile, NYc); ++j)
+		for (int32 i = tx * Tile; i < FMath::Min((tx + 1) * Tile, NXc); ++i)
+		{
+			PendingBedPatch.Add(j * NXc + i, BCorner[j * NXc + i]);
+			if (Params.bPeriodicY && j == 0) { PendingBedPatch.Add(Params.NY * NXc + i, BCorner[i]); }   // 줄 NY = 줄 0
+		}
+	}
+}
 TRefCountPtr<FRDGPooledBuffer> FSandGridGpu::GetBedBuffer() const { return State->BCorner; }
 TRefCountPtr<FRDGPooledBuffer> FSandGridGpu::GetStructBuffer() const { return State->SCorner; }
 TRefCountPtr<FRDGPooledBuffer> FSandGridGpu::GetWaterBuffer() const { return State->U0; }
@@ -887,7 +916,10 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 	if (StructN == 0) { bStruct = false; }
 	const float RetScale = ReturnScale;
 	const uint64 Frame = GFrameCounter;
-	ENQUEUE_RENDER_COMMAND(SandGridRun)([S, P, OS, OP, bFixed, DtOrFrame, NumSub, Stamps = MoveTemp(PendingStamps), bDoStruct, RetScale, Sim, Sm, StructN, SUp = MoveTemp(SUp), bSUp, Frame](FRHICommandListImmediate& RHICmdList)
+	TArray<FVector2f> PatchArr;   // mp-01 바닥 패치 (꼭짓점 번호 · 값) — 번호는 float 로 (< 2^24 이라 정확)
+	for (const TPair<int32, float>& E : PendingBedPatch) { PatchArr.Add(FVector2f((float)E.Key, E.Value)); }
+	PendingBedPatch.Reset();
+	ENQUEUE_RENDER_COMMAND(SandGridRun)([S, P, OS, OP, bFixed, DtOrFrame, NumSub, Stamps = MoveTemp(PendingStamps), Patch = MoveTemp(PatchArr), bDoStruct, RetScale, Sim, Sm, StructN, SUp = MoveTemp(SUp), bSUp, Frame](FRHICommandListImmediate& RHICmdList)
 	{
 		const FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIFeatureLevel);
 		// 지난 Run 들의 readback 중 준비된 것 (오래된 순) 만 읽는다 — GPU 를 기다리지 않음 (m3-plan p1).
@@ -904,6 +936,19 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			uint64 A = 0, Bt = 0;
 			if (RHIGetRenderQueryResult(S->RbTs[h][0].GetReference(), A, false) && RHIGetRenderQueryResult(S->RbTs[h][1].GetReference(), Bt, false)) { S->GpuMsSeen.store((float)(Bt - A) * 0.001f, std::memory_order_relaxed); }
 			S->RbHead = (h + 1) % FState::NumRb; --S->RbCount;
+		}
+		if (S->bRbBedBusy && S->RbBed->IsReady())
+		{
+			const int32 Nc = (P.NX + 1) * (P.NY + 1);
+			if (const float* Src = (const float*)S->RbBed->Lock(Nc * sizeof(float)))
+			{
+				FScopeLock L(&S->BedLock);
+				S->BedReady.SetNumUninitialized(Nc);
+				FMemory::Memcpy(S->BedReady.GetData(), Src, Nc * sizeof(float));
+				S->bBedReady = true;
+			}
+			S->RbBed->Unlock();
+			S->bRbBedBusy = false;
 		}
 		if (S->bRbWBusy && S->RbW->IsReady())
 		{
@@ -1061,6 +1106,21 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			};
 			// perf-01 a1: async — 재질이 이 텍스처를 base pass 에서 읽으므로 graphics 에서 지난 프레임 끝 상태로 먼저 내보냄 (화면 1 프레임 늦음). 그 뒤 패스는 async compute
 			if (bAsync) { AddExport(); GSandPass = ERDGPassFlags::AsyncCompute; }
+			if (Patch.Num() > 0)
+			{
+				// mp-01 바닥 패치 (스탬프 앞): DB = 0 → 패치 점만 DB = 목표 − 지금 → 스탬프와 같은 적용 (SedApply · SedCell)
+				FRDGBufferRef Pb = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector2f), Patch.Num()), TEXT("SandGrid.BedPatch"));
+				GraphBuilder.QueueBufferUpload(Pb, Patch.GetData(), Patch.Num() * sizeof(FVector2f), ERDGInitialDataFlags::None);
+				FRDGBufferRef Db = GraphBuilder.RegisterExternalBuffer(S->SedDB), Bs = GraphBuilder.RegisterExternalBuffer(S->BSort);
+				const FIntVector GK(FMath::DivideAndRoundUp(P.NX + 1, 8), FMath::DivideAndRoundUp(P.NY + 1, 8), 1);
+				AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(Db), 0u);
+				FSandGridParams X = B; X.NumPatch = Patch.Num(); X.PatchRO = GraphBuilder.CreateSRV(Pb); X.DBRW = GraphBuilder.CreateUAV(Db);
+				AddGridPass<FSandGridBedSetCS>(GraphBuilder, RDG_EVENT_NAME("SandGridBedSet"), ShaderMap, X, FIntVector(FMath::DivideAndRoundUp(Patch.Num(), 64), 1, 1));
+				FSandGridParams Z = B; Z.BCorner = nullptr; Z.DBRO = GraphBuilder.CreateSRV(Db); Z.BCornerRW = GraphBuilder.CreateUAV(BC); Z.B0RO = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(S->SedB0)); Z.BDelRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedDel));
+				AddGridPass<FSandGridSedApplyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridPatchApply"), ShaderMap, Z, GK);
+				FSandGridParams C = Z; C.B0RO = nullptr; C.BDelRW = nullptr; C.BSort = nullptr; C.UOutRW = GraphBuilder.CreateUAV(U0); C.BSortRW = GraphBuilder.CreateUAV(Bs); C.SedAccRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SedAcc)); C.SortCntRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(S->SortCnt));
+				AddSedCell(C, RDG_EVENT_NAME("SandGridPatchCell"));
+			}
 			if (Stamps.Num() > 0)
 			{
 				// T6 도구 (패스 0): 바닥 = 스탬프 → DB → 모래 패스와 같은 적용 · 물 = 칸 w
@@ -1384,8 +1444,14 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			}
 			GSandPass = ERDGPassFlags::Compute;
 			if (!bAsync) { AddExport(); }
-			auto AddReadbacks = [S, P, U0, Tm, Wr, bAsync](FRDGBuilder& GraphBuilder)
+			auto AddReadbacks = [S, P, U0, BC, Tm, Wr, bAsync](FRDGBuilder& GraphBuilder)
 			{
+				if (!S->bRbBedBusy && S->bWantBed.exchange(false, std::memory_order_relaxed))
+				{
+					if (!S->RbBed.IsValid()) { S->RbBed = MakeUnique<FRHIGPUBufferReadback>(TEXT("SandGrid.RbBed")); }
+					AddEnqueueCopyPass(GraphBuilder, S->RbBed.Get(), BC, (P.NX + 1) * (P.NY + 1) * sizeof(float));
+					S->bRbBedBusy = true;
+				}
 				if (!S->bRbWBusy && S->bWantW.exchange(false, std::memory_order_relaxed))
 				{
 					if (!S->RbW.IsValid()) { S->RbW = MakeUnique<FRHIGPUBufferReadback>(TEXT("SandGrid.RbW")); }

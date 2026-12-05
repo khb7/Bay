@@ -3,6 +3,8 @@
 #include "SandNetCore.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
+#include "SandGridGpu.h"
+#include "RenderingThread.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandNetTest, Log, All);
 
@@ -173,6 +175,83 @@ namespace SandNetTest
 		const bool b2 = T2.Contains(Tx) && T2.Contains(3 * NTX + Tx);   // 줄 0 근처 → 주기라 줄 60–63 (타일 줄 3) 도
 		Report(TEXT("TilesUnder"), b1 && b2, FString::Printf(TEXT("가장자리 %d (%d 개) · 주기 %d (%d 개)"), b1, T.Num(), b2, T2.Num()));
 	}
+	// ---------------------------------------------------------------- Task 2: GPU bed 리드백 · 패치 업로드
+	FSandGridGpuInit DryGrid(int32 NX, int32 NY, float Dx, bool bPeriodic)
+	{
+		FSandGridGpuInit In;
+		In.NX = NX; In.NY = NY; In.Dx = In.Dy = Dx; In.bGround = false; In.bMorph = false; In.bPeriodicY = bPeriodic;
+		In.BCorner.SetNum((NX + 1) * (NY + 1));
+		for (int32 j = 0; j <= NY; ++j) for (int32 i = 0; i <= NX; ++i) { In.BCorner[j * (NX + 1) + i] = 0.5f + 0.05f * i * Dx; }   // 물 없는 경사
+		In.W.SetNum(NX * NY); In.HU.Init(0.f, NX * NY); In.HV.Init(0.f, NX * NY);
+		for (int32 j = 0; j < NY; ++j) for (int32 i = 0; i < NX; ++i) { In.W[j * NX + i] = 0.5f + 0.05f * (i + 0.5f) * Dx; }
+		return In;
+	}
+
+	void GpuBedRoundTrip()
+	{
+		FSandGridGpu G; G.Init(DryGrid(64, 32, 0.05f, false));
+		TArray<float> Sync; G.DownloadBed(Sync);
+		G.RequestBed();
+		TArray<float> Async; bool bGot = false;
+		for (int32 n = 0; n < 10 && !bGot; ++n) { G.StepFixed(1e-3f, 1); FlushRenderingCommands(); bGot = G.PollBed(Async); }
+		Report(TEXT("GpuBedRoundTrip"), bGot && Async == Sync, FString::Printf(TEXT("받음 %d · %d / %d 점"), bGot, Async.Num(), Sync.Num()));
+	}
+
+	void UploadPatch()
+	{
+		const int32 NX = 64, NY = 32, NXc = NX + 1, T = FSandBedCodec::Tile;
+		FSandGridGpu G; G.Init(DryGrid(NX, NY, 0.05f, false));
+		TArray<float> B0; G.DownloadBed(B0);
+		TArray<float> Tgt = B0;
+		for (int32 j = 0; j < T; ++j) for (int32 i = T; i < 2 * T; ++i) { Tgt[j * NXc + i] += 0.1f; }   // 타일 1 (tx 1, ty 0)
+		G.UploadBedPatch(Tgt, { 1 }, T);
+		G.StepFixed(1e-3f, 1);
+		TArray<float> B1; G.DownloadBed(B1);
+		float MaxIn = 0.f, MaxOut = 0.f;
+		for (int32 c = 0; c < B1.Num(); ++c)
+		{
+			const int32 i = c % NXc, j = c / NXc;
+			const bool bIn = j < T && i >= T && i < 2 * T;
+			(bIn ? MaxIn : MaxOut) = FMath::Max(bIn ? MaxIn : MaxOut, FMath::Abs(B1[c] - Tgt[c]));
+		}
+		Report(TEXT("UploadPatch"), B1.Num() == Tgt.Num() && MaxIn < 1e-5f && MaxOut < 1e-6f, FString::Printf(TEXT("타일 안 최대 차 %.2e · 밖 %.2e"), MaxIn, MaxOut));
+	}
+
+	void UploadDerived()
+	{
+		// 마른 칸의 수면 w = 칸 바닥 (수심 0). 업로드한 바닥을 칸 값 (w · BSort) 도 따라가야 한다 — 스탬프 경로와 같게
+		const int32 NX = 64, NY = 32, NXc = NX + 1, T = FSandBedCodec::Tile;
+		FSandGridGpu G; G.Init(DryGrid(NX, NY, 0.05f, false));
+		TArray<float> B0; G.DownloadBed(B0);
+		TArray<float> Tgt = B0;
+		for (int32 j = 0; j < T; ++j) for (int32 i = T; i < 2 * T; ++i) { Tgt[j * NXc + i] += 0.1f; }
+		G.UploadBedPatch(Tgt, { 1 }, T);
+		G.StepFixed(1e-3f, 1);
+		TArray<float> W, HU, HV; G.Download(W, HU, HV);
+		float MaxD = 0.f;
+		for (int32 j = 1; j < T - 2; ++j) for (int32 i = T + 1; i < 2 * T - 2; ++i)   // 타일 안쪽 칸
+		{
+			const int32 c = j * NXc + i;
+			const float Bm = 0.25f * (Tgt[c] + Tgt[c + 1] + Tgt[c + NXc] + Tgt[c + NXc + 1]);
+			MaxD = FMath::Max(MaxD, FMath::Abs(W[j * NX + i] - Bm));
+		}
+		Report(TEXT("UploadDerived"), MaxD < 1e-4f, FString::Printf(TEXT("타일 안 마른 칸 |w − 칸 바닥| 최대 %.2e m"), MaxD));
+	}
+
+	void UploadPeriodicRow()
+	{
+		const int32 NX = 64, NY = 32, NXc = NX + 1, T = FSandBedCodec::Tile;
+		FSandGridGpu G; G.Init(DryGrid(NX, NY, 0.05f, true));
+		TArray<float> B0; G.DownloadBed(B0);
+		TArray<float> Tgt = B0;
+		for (int32 i = 0; i < T; ++i) { Tgt[i] += 0.1f; }   // 줄 0 만 (줄 NY 는 그대로 둔 입력)
+		G.UploadBedPatch(Tgt, { 0 }, T);
+		G.StepFixed(1e-3f, 1);
+		TArray<float> B1; G.DownloadBed(B1);
+		float MaxD = 0.f; for (int32 i = 0; i < T; ++i) { MaxD = FMath::Max(MaxD, FMath::Abs(B1[NY * NXc + i] - B1[i])); }
+		const float Up = B1.Num() > 0 ? B1[3] - B0[3] : 0.f;
+		Report(TEXT("UploadPeriodicRow"), MaxD < 1e-6f && FMath::Abs(Up - 0.1f) < 1e-5f, FString::Printf(TEXT("줄 NY − 줄 0 최대 %.2e · 줄 0 올라감 %.4f"), MaxD, Up));
+	}
 }
 
 int32 RunSandNetTest(const FString& Params)
@@ -190,6 +269,10 @@ int32 RunSandNetTest(const FString& Params)
 	ClockConverges();
 	ClockClamped();
 	TilesUnder();
+	GpuBedRoundTrip();
+	UploadPatch();
+	UploadDerived();
+	UploadPeriodicRow();
 	UE_LOG(LogSandNetTest, Display, TEXT("NETTEST 끝: 실패 %d"), NFail);
 	return NFail > 0 ? 1 : 0;
 }

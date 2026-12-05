@@ -2239,6 +2239,17 @@ void StampBedCS(uint3 Tid : SV_DispatchThreadID)
 	const float Dh = StampHeight(ci * Dx, cj * Dy, 0u);
 	DBRW[cj * (NX + 1) + ci] = max(Dh, min(0.f, StampFloor - BCorner[cj * (NX + 1) + ci]));
 }
+// mp-01 바닥 패치: 패치 점만 DB = 목표 − 지금 (나머지 DB 는 앞에서 0 으로 비움) → SedApplyCS · SedCellCS 는 스탬프와 같은 길
+uint NumPatch;
+StructuredBuffer<float2> PatchRO;   // (꼭짓점 번호 (float), 목표 바닥 m)
+[numthreads(64, 1, 1)]
+void BedSetCS(uint3 Tid : SV_DispatchThreadID)
+{
+	if (Tid.x >= NumPatch) { return; }
+	const float2 Pt = PatchRO[Tid.x];
+	const uint c = (uint)Pt.x;
+	DBRW[c] = Pt.y - BCorner[c];
+}
 [numthreads(8, 8, 1)]
 void StampWaterCS(uint3 Tid : SV_DispatchThreadID)
 {
