@@ -521,6 +521,10 @@ void DtCS(uint3 Tid : SV_DispatchThreadID)
 #define UPDATE_FUSE 0   // perf-01 c9: 1 이면 UpdateCS 가 Drain 을 그 자리에서 · 2 단계 제자리 (FSandGridUpdateFuseCS)
 #endif
 // 칸 (i, j) 의 배수 Δt (Bollermann) — DrainCS 와 c9 합친 Update 가 같은 식을 부른다
+#ifndef UPD_PROBE
+#define UPD_PROBE 0   // perf-01 n20 측정 전용: 1 이면 UpdProbe 비트로 부분을 뺀 Update (결과는 더미 버퍼로) — 1 원천 Reconstruct · 2 배수 Δt · 4 마찰 · 8 배수의 BCell 뺌 · 16 이웃 배수 뺌 (자기 칸만)
+#endif
+uint UpdProbe;
 float DrainAt(uint i, uint j, float Dt)
 {
 	float Dr = Dt;
@@ -528,7 +532,11 @@ float DrainAt(uint i, uint j, float Dt)
 	{
 		const float Out = max(0.f, FaceXRO[j * (NX + 1) + i + 1].x) / Dx + max(0.f, -FaceXRO[j * (NX + 1) + i].x) / Dx
 		                + max(0.f, FaceYRO[(j + 1) * NX + i].x) / Dy + max(0.f, -FaceYRO[j * NX + i].x) / Dy;
+#if UPD_PROBE
+		const float h = URO[Idx(i, j)].x - ((UpdProbe & 8u) != 0u ? 0.f : BCell(i, j));
+#else
 		const float h = URO[Idx(i, j)].x - BCell(i, j);
+#endif
 		if (Out > 0.f) { Dr = min(Dt, max(0.f, h) / Out); }
 	}
 	return Dr;
@@ -553,6 +561,9 @@ float ScaleF(bool bSelf, bool bNb, uint ni, uint nj, float DrS, float Dt)
 {
 	if (!(Dt > 0.f)) { return 1.f; }
 	if (bSelf) { return DrS / Dt; }
+#if UPD_PROBE
+	if ((UpdProbe & 16u) != 0u) { return 1.f; }
+#endif
 	return bNb ? DrainAt(ni, nj, Dt) / Dt : 1.f;
 }
 
@@ -576,9 +587,15 @@ void UpdateCS(uint3 Tid : SV_DispatchThreadID, uint3 Gid : SV_GroupID)
 #if UPDATE_FUSE
 	// 경계 flux 가 양 (+x · +y 로) 이면 상류는 왼쪽 · 아래 칸. 이 칸이 상류인 경계가 있으면 이 칸 값을 한 번만
 	const bool bSXL = !(XL.x >= 0.f), bSXR = XR.x >= 0.f, bSYL = !(YL.x >= 0.f), bSYR = YR.x >= 0.f;
+	float sXL = 1.f, sXR = 1.f, sYL = 1.f, sYR = 1.f;
+#if UPD_PROBE
+	if ((UpdProbe & 2u) == 0u)
+#endif
+	{
 	const float DrS = (bSXL || bSXR || bSYL || bSYR) && Dt > 0.f ? DrainAt(i, j, Dt) : 0.f;
-	const float sXL = ScaleF(bSXL, i > 0, i - 1, j, DrS, Dt), sXR = ScaleF(bSXR, i + 1 < NX, i + 1, j, DrS, Dt);
-	const float sYL = ScaleF(bSYL, j > 0, i, j - 1, DrS, Dt), sYR = ScaleF(bSYR, j + 1 < NY, i, j + 1, DrS, Dt);
+	sXL = ScaleF(bSXL, i > 0, i - 1, j, DrS, Dt); sXR = ScaleF(bSXR, i + 1 < NX, i + 1, j, DrS, Dt);
+	sYL = ScaleF(bSYL, j > 0, i, j - 1, DrS, Dt); sYR = ScaleF(bSYR, j + 1 < NY, i, j + 1, DrS, Dt);
+	}
 	#define U0_AT(k) UOutRW[k]   // 2 단계 제자리: U0 를 이 칸만 읽고 같은 칸에 쓴다
 #else
 	const float sXL = Scale(XL.x, i > 0 ? (int)k - 1 : -1, (int)k, Dt), sXR = Scale(XR.x, (int)k, i + 1 < NX ? (int)k + 1 : -1, Dt);
@@ -590,6 +607,9 @@ void UpdateCS(uint3 Tid : SV_DispatchThreadID, uint3 Gid : SV_GroupID)
 	L.y = -((sXR * XR.y - sXL * XL.y + XR.z - XL.z) / Dx + (sYR * YR.w - sYL * YL.w) / Dy);
 	L.z = -((sYR * YR.y - sYL * YL.y + YR.z - YL.z) / Dy + (sXR * XR.w - sXL * XL.w) / Dx);
 	// 원천 — 잠긴 칸 −g·h̄·ΔB/Δ (Bollermann 2.7), 물가 칸 g/2·(h_E² − h_W²)/Δ (m3-log #2)
+#if UPD_PROBE
+	if ((UpdProbe & 1u) == 0u)
+#endif
 	[unroll] for (uint Axis = 0; Axis < 2; ++Axis)
 	{
 		FRec R;
@@ -614,6 +634,9 @@ void UpdateCS(uint3 Tid : SV_DispatchThreadID, uint3 Gid : SV_GroupID)
 	}
 	if (Stage == 1) { O = float4(U.xyz + Dt * L, 0.f); }
 	else            { const float4 A = U0_AT(k); O = float4(0.5f * (A.xyz + U.xyz + Dt * L), 0.f); }
+#if UPD_PROBE
+	if ((UpdProbe & 4u) != 0u) { UOutRW[k] = O; return; }
+#endif
 	const float h = O.x - BCell(i, j);
 	if (h < HDry) { O.y = 0.f; O.z = 0.f; }
 	else if (CfAt(i, h) > 0.f)

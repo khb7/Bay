@@ -134,6 +134,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float2>, LevelRW)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>, LevelRO)
 	SHADER_PARAMETER(uint32, ColSel)      // perf-01 c11 마른 열 건너뛰기
+	SHADER_PARAMETER(uint32, UpdProbe)    // perf-01 n20 측정 전용 (UPD_PROBE)
 	SHADER_PARAMETER(uint32, bColScan)
 	SHADER_PARAMETER(float, ColEps)
 	SHADER_PARAMETER(uint32, ColMargin)
@@ -215,6 +216,7 @@ static TAutoConsoleVariable<float> CVarSandGridColEps(TEXT("r.SandGrid.ColEps"),
 static TAutoConsoleVariable<int32> CVarSandGridColMargin(TEXT("r.SandGrid.ColMargin"), 8, TEXT("SandGrid ColSkip: 젖은 칸 앞 여유 칸 수"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridFaceIn(TEXT("r.SandGrid.FaceIn"), 1, TEXT("SandGrid FaceXY: 격자 안쪽 그룹은 거울 · 유령 칸 · clamp 없는 경로 (1) / 모든 그룹 같은 경로 (0) — LevelInU 일 때 (perf-01 c18)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridUpdateIn(TEXT("r.SandGrid.UpdateIn"), 1, TEXT("SandGrid Update: 격자 안쪽 그룹은 Reconstruct 를 거울 · 유령 칸 · clamp 없는 경로로 (1) / 예전 (0) — LevelInU 일 때 (perf-01 c19)"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridUpdProbe(TEXT("r.SandGrid.UpdProbe"), 0, TEXT("측정 전용 (perf-01 n20): 1 이면 1 단계 Update 뒤에 부분을 뺀 탐침 Update 5 개 (뺀 것 없음 · 원천 · 배수 · 마찰 · 셋 다) 를 더미 버퍼로 — 물리 그대로, 시간만"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSedBedTile(TEXT("r.SandGrid.SedBedTile"), 1, TEXT("SandGrid SedBed: groupshared 타일 (1) / 꼭짓점마다 직접 읽기 (0) — 결과 같음 (perf-01 c16)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridColSkipSed(TEXT("r.SandGrid.ColSkipSed"), 1, TEXT("SandGrid ColSkip: BoreTke · SedQ · Sus 도 마른 열 건너뛰기 (1) / 격자 전체 (0) — 결과 같음 (perf-01 c12)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSolveHybY(TEXT("r.SandGrid.SolveHybY"), 1, TEXT("SandGrid: 주기 y 줄 풀이 PCR (0) / Thomas-PCR 혼합 · 이웃 줄 8 개 묶음 (1) / 비교 검사 (2) — perf-01 c13"), ECVF_RenderThreadSafe);
@@ -286,6 +288,24 @@ GRID_SHADER_LU(FSandGridUpdateFuseUCS, "UpdateCS")
 #define GRID_SHADER_LUIN(ClassName, EntryPoint) 	class ClassName : public FGlobalShader 	{ 	public: 		using FParameters = FSandGridParams; 		DECLARE_GLOBAL_SHADER(ClassName); 		SHADER_USE_PARAMETER_STRUCT(ClassName, FGlobalShader); 		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) { return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); } 		static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env) 		{ 			FGlobalShader::ModifyCompilationEnvironment(Parameters, Env); 			Env.SetDefine(TEXT("LEVEL_IN_U"), 1); 			Env.SetDefine(TEXT("UPDATE_FUSE"), 1); 			Env.SetDefine(TEXT("FACE_IN"), 1); 		} 	}; 	IMPLEMENT_GLOBAL_SHADER(ClassName, "/Project/Private/SandGrid.usf", EntryPoint, SF_Compute);
 GRID_SHADER_LUIN(FSandGridFaceXYInUCS,     "FaceXYCS")
 GRID_SHADER_LUIN(FSandGridUpdateFuseInUCS, "UpdateCS")
+// perf-01 n20 측정 전용: 부분을 뺀 Update 탐침 (UPD_PROBE) — 결과는 더미 버퍼로, 물리에 영향 없음
+class FSandGridUpdateProbeCS : public FGlobalShader
+{
+public:
+	using FParameters = FSandGridParams;
+	DECLARE_GLOBAL_SHADER(FSandGridUpdateProbeCS);
+	SHADER_USE_PARAMETER_STRUCT(FSandGridUpdateProbeCS, FGlobalShader);
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) { return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); }
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, Env);
+		Env.SetDefine(TEXT("LEVEL_IN_U"), 1);
+		Env.SetDefine(TEXT("UPDATE_FUSE"), 1);
+		Env.SetDefine(TEXT("FACE_IN"), 1);
+		Env.SetDefine(TEXT("UPD_PROBE"), 1);
+	}
+};
+IMPLEMENT_GLOBAL_SHADER(FSandGridUpdateProbeCS, "/Project/Private/SandGrid.usf", "UpdateCS", SF_Compute);
 GRID_SHADER(FSandGridBreakCS,  "BreakCS")
 GRID_SHADER(FSandGridEddyCS,   "EddyCS")
 GRID_SHADER(FSandGridRollerCS, "RollerCS")
@@ -1170,6 +1190,18 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 						else if (bLvU) { AddGridPass<FSandGridUpdateFuseUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
 						else if (bUpFuse) { AddGridPass<FSandGridUpdateFuseCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
 						else { AddGridPass<FSandGridUpdateCS>(GraphBuilder, RDG_EVENT_NAME("SandGridUpdate1"), ShaderMap, Up, GC); }
+						if (CVarSandGridUpdProbe.GetValueOnRenderThread() != 0 && bLvU && bUIn1)   // perf-01 n20 탐침 — 같은 입력, 출력은 더미
+						{
+							FSandGridParams Pr = Up;
+							Pr.UOutRW = GraphBuilder.CreateUAV(GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f), P.NX * P.NY), TEXT("SandGrid.ProbeU")));
+							if (P.bDispersive) { Pr.UVRW = GraphBuilder.CreateUAV(GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector2f), P.NX * P.NY), TEXT("SandGrid.ProbeUV"))); }
+							for (const uint32 Mk : { 0u, 1u, 2u, 4u, 7u, 8u, 16u })
+							{
+								Pr.UpdProbe = Mk;
+								if (bColSkip) { AddGridPassInd<FSandGridUpdateProbeCS>(GraphBuilder, RDG_EVENT_NAME("SandGridProbe%u", Mk), ShaderMap, Pr, CArgs, 6u * sizeof(uint32)); }
+								else { AddGridPass<FSandGridUpdateProbeCS>(GraphBuilder, RDG_EVENT_NAME("SandGridProbe%u", Mk), ShaderMap, Pr, GC); }
+							}
+						}
 					}
 				}
 				if (P.bDispersive && P.BreakMode >= 2)

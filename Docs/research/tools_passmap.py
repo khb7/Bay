@@ -29,6 +29,11 @@ if '--c9' in sys.argv:
 if '--c11' in sys.argv:
     c11 = lambda sub: [m for n in sub for m in ([n, 'I.ColArgs'] if n == 'I.Level1' else [n])]
     IN_SUB = c11(IN_SUB); IN_SUB_C3 = c11(IN_SUB_C3)
+# perf-01 n20 측정 (r.SandGrid.UpdProbe 1): 1 단계 Update 뒤 탐침 5 개 (뺀 비트 0 · 1 원천 · 2 배수 · 4 마찰 · 7 셋 다)
+if '--probe' in sys.argv:
+    PR = lambda p: [p + 'Probe' + m + 'x' for m in ('0', '1', '2', '4', '7', '8', '16')]   # 8 배수의 BCell 뺌 · 16 이웃 배수 뺌   # 끝 x — rstrip('12') 가 비트 번호를 지우지 않게
+    pr = lambda sub: [m for n in sub for m in ([n] + PR(n[:2]) if n == 'I.Update1' else [n])]   # 바깥 1 단계 Update 는 다른 분기라 탐침 없음
+    OUT_SUB = pr(OUT_SUB); IN_SUB = pr(IN_SUB); IN_SUB_C3 = pr(IN_SUB_C3)
 
 def mapseq(n):
     for pre, sub, post in ((OUT_PRE, OUT_SUB, OUT_POST), (IN_PRE, IN_SUB_C3 if C3 else IN_SUB, IN_POST)):
