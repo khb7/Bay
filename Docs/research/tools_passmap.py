@@ -105,3 +105,9 @@ else:
     for o in (True, False):
         t0 = 1000 * R['0'][2][o] / R['0'][3]; t1 = 1000 * R['1'][2][o] / R['1'][3]
         print(f"{'바깥' if o else '안쪽'} 그래프 ms/프레임: {t0:.3f} → {t1:.3f} ({t1-t0:+.3f})")
+    # 장면 (perf-01 s1): GPU 의 Frame · SceneRender 길이를 구간별 중앙값으로 — 장면 설정 cvar A/B 용
+    for nm, d in (('Frame', '0'), ('SceneRender', '1')):
+        V = {a: [float(r['Duration']) for r in rows if r['Depth'] == d and r['TimerName'] == nm and r['ThreadName'].startswith('GPU0-Graphics') and arm_of(float(r['StartTime'])) == a] for a in ('0', '1')}
+        if V['0'] and V['1']:
+            m0, m1 = 1000 * statistics.median(V['0']), 1000 * statistics.median(V['1'])
+            print(f'GPU {nm} 중앙값 ms: {m0:.3f} → {m1:.3f} ({m1-m0:+.3f})  · 개수 {len(V["0"])} / {len(V["1"])}')

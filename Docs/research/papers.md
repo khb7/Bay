@@ -4880,6 +4880,14 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   2. 판정: 51.2 m 풍파 dy 0.5 의 와도가 vB0.05 cg10 대비 −10 % 안 · 처오름 / setup / 쇄파 통계 · V(x) 변화 < 5 % · 진동 · NaN 없음.
   3. θ_y 2 로도 −10 % 에 못 미치면 (극값 clipping · flux 확산이 주원인) → flux 쪽: y 면의 접선 운동량 확산을 줄이는 Kurganov–Lin / LDCU 형 수정 또는 Thornber 형 저 Froude 보정을 다음 문헌 조사 후 시험. 그래도 안 되면 dy 0.25 (aspect 5).
 
+### D-P5. 장면 설정 — VSM 방향광 해상도 bias · TSR 이력 해상도 (2026-12-05, perf-01 s1–s4)
+
+- Epic, *Virtual Shadow Maps in Unreal Engine* (문서): 방향광 clipmap 해상도 감쇠는 Shadow scalability 의 `r.Shadow.Virtual.ResolutionLodBiasDirectional` 로 정한다. 값을 낮추면 해상도가 오르고 page pool overflow 위험이 생긴다. Nanite 를 안 쓰는 프로젝트엔 VSM 이 잘 안 맞을 수 있다고 적혀 있다. https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine
+- Epic tech blog, *Virtual Shadow Maps in Fortnite Battle Royale Chapter 4*: 해 그림자 해상도 목표를 예전 데모의 절반쯤으로 낮춰 60 fps 를 맞췄다. Non-Nanite 물체 (크고 여러 페이지를 덮는 것) 는 성능 문제의 큰 원인이다. 캐시가 안 되는 경우 `r.Shadow.Virtual.Cache.ForceInvalidateDirectional` 로 bookkeeping 을 줄인다. https://www.unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4
+- Epic, *TSR FAQ* · TSR feedback thread: 이력 200 % 는 이력→출력 해상도 resolve 패스가 더해져 비싸다. 콘솔급엔 부적합하다고 Epic 답변에 있다. https://dev.epicgames.com/documentation/en-us/unreal-engine/temporal-super-resolution-frequently-asked-questions-for-unreal-engine · https://forums.unrealengine.com/t/tsr-feedback-thread/883977/5
+- 결정: 두 값을 엔진 High 값으로 둔다 (bias 0, 이력 100). 측정은 장면 −0.60 · −0.50 ms, 화면 차는 평균 2/255.
+- 다음 후보: 캐시가 안 되면 `ForceInvalidateDirectional` 이 bookkeeping 을 줄인다 (위 Fortnite 글).
+
 ### D-P1. GPU 스텐실 — 공유 메모리 타일 · 마른 블록 건너뛰기 (2026-12-01, perf-01 c5)
 - **Brodtkorb & Sætra (2012)**, "Explicit Shallow Water Simulations on GPUs: Guidelines and Best Practices", CMWR 2012 (Urbana-Champaign) ✓ (원문 PDF)
   - 블록 하나가 자기 칸 + 가장자리(apron)를 공유 메모리에 한 번 올려 이웃 읽기를 나눠 쓴다 — 큰 블록이면 스레드당 읽기가 한 개 남짓 (없으면 여덟 개). 블록 크기는 공유 메모리 크기에 묶이고, 최적값은 정하기 어렵다고 함.

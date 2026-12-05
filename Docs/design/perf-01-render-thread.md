@@ -608,6 +608,36 @@ SandGridRun 호출 하나당 중앙값 3.1–3.8 ms, 2878 호출 중 1849 개가
 - 주의: ① 중앙값은 GPU 타임스탬프 눈금 (~1 µs) 에 걸려 작은 차이를 못 본다 → **작은 효과는 평균**. 안 바뀐 패스의 평균 차 ±0.5 µs 가 바닥 잡음. ② 시나리오가 결정적이라 구간 0 · 1 이 늘 같은 시뮬 시각 창을 본다 — 서브스텝 수가 구간마다 다르다 (8.98 · 9.55) → ms/프레임 보다 **호출당 값**을 본다. ③ 실행 중 못 바꾸는 설정 (격자 크기 · 버퍼 크기) 은 예전처럼 실행을 나눈다.
 - 시간: 실행 하나 82–88 s (게임 ~60 s + 내보내기 2 번). A/B 넓음 + 기본 ≈ 3 분 (예전 ~7 분).
 
+## 장면 설정 s1–s4 (2026-12-05) — TSR 이력 · VSM 해상도 → 장면 GPU 6.87 → 5.67 ms
+
+- 분해 (Nsight ngf17 `D3DPERF_EVENTS.xls`, 넓음, 3 프레임 중앙값). Scene 은 6.66 ms 이고, 내역은 다음과 같다.
+
+  | 패스 | ms | 내역 |
+  |---|---|---|
+  | ShadowDepths (VSM) | 1.78 | Non-Nanite 래스터 1.19 · InitializePhysicalPages 0.43. 모래 메시가 매 프레임 바뀌어 캐시가 안 됨 |
+  | PostProcessing | 1.52 | TSR 1.18 (UpdateHistory 0.52 가 3200×1800 = 이력 200 %) |
+  | VolumetricCloud | 0.80 | 334×188 |
+  | BasePass | 0.49 | |
+  | Lighting | 0.39 | |
+  | Translucency | 0.34 | |
+  | Velocity | 0.23 | |
+
+- `tools_passmap.py --ab` 에 구간별 GPU `Frame` · `SceneRender` 중앙값을 추가했다. 대조 (ab1, 격자만 바꿈) 에서 SceneRender 차는 −0.005 ms.
+- A/B 결과 (넓음, `ab_trace.ps1`):
+
+  | 태그 | cvar | 값 | SceneRender ms |
+  |---|---|---|---|
+  | s1 | `r.TSR.History.ScreenPercentage` | 200 → 100 | 6.854 → 6.355 (**−0.50**) |
+  | s2 | `r.Shadow.Virtual.ResolutionLodBiasDirectional` | −1.5 → 0 | 6.870 → 6.271 (**−0.60**) |
+  | s3 | `r.VolumetricCloud.ViewRaySampleMaxCount` | 768 → 256 | +0.003, 상한에 안 걸림 → 안 씀 |
+
+- 화면: 시뮬이 같은 20 s 시점 스크린샷 (`s3_20s` 기준 vs `s12_20s` 둘 다 적용) 의 픽셀 차는 평균 2.1/255, p99 9 이다. 눈으로는 구분 안 됨. 35 · 50 s 는 실행마다 파도 위치가 달라져 비교 불가.
+- 적용: `Config/DefaultEngine.ini` `[SystemSettings]` 에 두 값을 넣었다. 이 섹션은 Scalability 보다 우선이라 Epic 품질에서도 이 값이 쓰인다. 둘 다 엔진 BaseScalability 의 High 값이다.
+- 확인 (s4, 같은 값끼리 대조 A/B): SceneRender 5.664 · 5.672 ms. 예전 6.87 에서 **−1.2 ms**, 두 효과가 거의 그대로 더해졌다. GPU Frame 은 14.6 → 13.5 ms.
+- 주의: 대조 A/B 에서도 구간 1 의 안쪽 그래프가 늘 +0.26 ms 다. 시뮬 시각 창이 달라 서브스텝 수가 다르기 때문이다. 그래서 GPU Frame 차는 장면 cvar 판정에 쓰지 않고, **SceneRender 차를 쓴다**.
+- 근거: Epic VSM 문서 — 방향광 해상도 감쇠는 Shadow scalability 의 이 cvar 로 정한다. Fortnite Ch4 는 해 그림자 해상도를 예전 데모의 절반 수준으로 낮춰 60 fps 를 맞췄다. Epic TSR 포럼 답 — 이력 200 % 는 추가 resolve 패스가 붙어 비싸다. papers.md D-P5 참고.
+- 남은 후보: VSM 캐시가 안 되는 원인 (모래 메시 WPO/동적 갱신) 손보기 — 래스터 1.1 + 페이지 초기화 0.4 ms. 구름 0.8 ms 는 샘플 상한이 아니라 컴포넌트의 ViewSampleCountScale · 해상도 쪽을 봐야 한다.
+
 ## 남은 일
 
 1. ~~계측 스코프~~ (p2 완료) · ~~GPU 단독 재측정~~ (p2) · ~~부하 실험~~ (p3).
