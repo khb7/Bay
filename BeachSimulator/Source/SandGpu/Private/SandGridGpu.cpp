@@ -919,7 +919,8 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 	TArray<FVector2f> PatchArr;   // mp-01 바닥 패치 (꼭짓점 번호 · 값) — 번호는 float 로 (< 2^24 이라 정확)
 	for (const TPair<int32, float>& E : PendingBedPatch) { PatchArr.Add(FVector2f((float)E.Key, E.Value)); }
 	PendingBedPatch.Reset();
-	ENQUEUE_RENDER_COMMAND(SandGridRun)([S, P, OS, OP, bFixed, DtOrFrame, NumSub, Stamps = MoveTemp(PendingStamps), Patch = MoveTemp(PatchArr), bDoStruct, RetScale, Sim, Sm, StructN, SUp = MoveTemp(SUp), bSUp, Frame](FRHICommandListImmediate& RHICmdList)
+	const float SetT = PendingSetTime; PendingSetTime = -1.f;   // mp-01 t6: 늦은 접속 시간 맞춤 (한 번)
+	ENQUEUE_RENDER_COMMAND(SandGridRun)([S, P, OS, OP, bFixed, DtOrFrame, NumSub, SetT, Stamps = MoveTemp(PendingStamps), Patch = MoveTemp(PatchArr), bDoStruct, RetScale, Sim, Sm, StructN, SUp = MoveTemp(SUp), bSUp, Frame](FRHICommandListImmediate& RHICmdList)
 	{
 		const FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIFeatureLevel);
 		// 지난 Run 들의 readback 중 준비된 것 (오래된 순) 만 읽는다 — GPU 를 기다리지 않음 (m3-plan p1).
@@ -989,6 +990,12 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 				GraphBuilder.QueueBufferUpload(T2, Init2, sizeof(Init2), ERDGInitialDataFlags::None);
 				AddCopyBufferPass(GraphBuilder, Tm, 0, T2, 0, 2 * sizeof(float));
 				AddCopyBufferPass(GraphBuilder, Tm, 3 * sizeof(float), T2, 3 * sizeof(float), sizeof(float));
+				if (SetT >= 0.f)
+				{
+					FRDGBufferRef T3 = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(float), 1), TEXT("SandGrid.SetTime"));
+					GraphBuilder.QueueBufferUpload(T3, &SetT, sizeof(float), ERDGInitialDataFlags::None);
+					AddCopyBufferPass(GraphBuilder, Tm, 2 * sizeof(float), T3, 0, sizeof(float));
+				}
 			}
 			FRDGBufferRef NA = GraphBuilder.RegisterExternalBuffer(S->NestA), NB = GraphBuilder.RegisterExternalBuffer(S->NestB);
 			if (OS)

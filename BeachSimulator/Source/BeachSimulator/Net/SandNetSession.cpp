@@ -332,6 +332,15 @@ void FSandNetSession::ClientTick(float SimTime)
 {
 	ASandNetRelay* R = LocalRelay.Get();
 	if (R && StampsToHost.Num() > 0) { TArray<uint8> P; SandNetPackStamps(StampsToHost, P); R->ServerStamps(P); StampsToHost.Reset(); }
+	const double Wall = FPlatformTime::Seconds();
+	if (R && bHello && Wall >= NextPingWall) { R->ServerPing(++PingSeq, Wall); NextPingWall = Wall + 1.0; }   // 5-4: 1 s 마다
+	if (bHello && Wall >= NextClockLogWall)
+	{
+		NextClockLogWall = Wall + 1.0;
+		const float E = Clock.LastError();
+		UE_LOG(LogSandNetSession, Display, TEXT("MP clock: e %+.3f s · RTT %.1f ms · scale %.4f"), E, 1000.f * Clock.LastRtt(), TimeScale());
+		if (bJumpChecked && FMath::Abs(E) > 2.f) { UE_LOG(LogSandNetSession, Warning, TEXT("MP clock: 방장과 %.1f s 벌어짐 — 방장이나 이 PC 가 30 fps 아래? (±2 %% 로 못 따라감 · 파도 위상만 어긋남, 지형은 방장 것)"), E); }
+	}
 	if (SimTime >= NextClockLog)
 	{
 		NextClockLog = FMath::FloorToFloat(SimTime) + 5.f;
@@ -341,4 +350,15 @@ void FSandNetSession::ClientTick(float SimTime)
 
 void FSandNetSession::ClientOnPong(uint32 Seq, double ClientWall, float HostSim)
 {
+	Clock.OnPong(ClientWall, FPlatformTime::Seconds(), HostSim, Now);
+}
+
+bool FSandNetSession::TakeTimeJump(float& OutSimTime)
+{
+	if (NetMode != ESandNetMode::Client || bJumpChecked) { return false; }
+	if (!Clock.HasPong()) { return false; }
+	bJumpChecked = true;
+	if (!Clock.TakeJump(Now, FPlatformTime::Seconds(), OutSimTime)) { return false; }
+	UE_LOG(LogSandNetSession, Display, TEXT("MP clock: 방장 시간으로 한 번 뜀 %.2f → %.2f s (접속 · ±2 %% 로는 못 따라잡음)"), Now, OutSimTime);
+	return true;
 }

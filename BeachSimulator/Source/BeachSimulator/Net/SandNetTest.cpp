@@ -168,6 +168,20 @@ namespace SandNetTest
 		Report(TEXT("ChunkAckOnly"), bDone && Out.Num() == 0 && bNext && Out2.Num() == Big.Num(), FString::Printf(TEXT("빈 묶음 %d · 다음 묶음 %d B"), (int32)bDone, Out2.Num()));
 	}
 
+	void ClockJumpOnce()
+	{
+		// 늦은 접속: 처음 pong 에서 차이가 크면 한 번 뛰고 (±2 % 로는 수천 초), 그 뒤는 배율만
+		FSandNetClock Clk; float J = 0.f;
+		const bool bNone = !Clk.TakeJump(0.f, 0.0, J);                 // pong 전
+		Clk.OnPong(10.0, 10.1, 300.f, 2.f);                              // 방장 300 s · 나 2 s · RTT 0.1
+		const bool bJump = Clk.TakeJump(2.f, 10.2, J);                  // 목표 300 + 0.05 + 0.1
+		const bool bOk1 = bJump && FMath::Abs(J - 300.15f) < 1e-3f;
+		const bool bOnce = !Clk.TakeJump(2.f, 10.2, J);
+		FSandNetClock Small; float J2 = 0.f; Small.OnPong(0.0, 0.1, 5.1f, 5.f);   // 차 0.15 s — 배율로 따라잡음
+		const bool bSmall = !Small.TakeJump(5.f, 0.1, J2);
+		Report(TEXT("ClockJumpOnce"), bNone && bOk1 && bOnce && bSmall, FString::Printf(TEXT("뜀 %d → %.3f · 두 번째 %d · 작은 차 %d"), (int32)bJump, J, (int32)!bOnce, (int32)!bSmall));
+	}
+
 	void ClockConverges()
 	{
 		FSandNetClock Clk;
@@ -216,6 +230,17 @@ namespace SandNetTest
 		In.W.SetNum(NX * NY); In.HU.Init(0.f, NX * NY); In.HV.Init(0.f, NX * NY);
 		for (int32 j = 0; j < NY; ++j) for (int32 i = 0; i < NX; ++i) { In.W[j * NX + i] = 0.5f + 0.05f * (i + 0.5f) * Dx; }
 		return In;
+	}
+
+	void GridSetSimTime()
+	{
+		FSandGridGpu G; G.Init(DryGrid(64, 32, 0.05f, false));
+		G.Advance(0.01f, 64); FlushRenderingCommands();
+		float T0 = 0.f; G.DownloadTime(&T0);
+		G.SetSimTime(300.f);
+		G.Advance(0.01f, 64); FlushRenderingCommands();
+		float T1 = 0.f; G.DownloadTime(&T1);
+		Report(TEXT("GridSetSimTime"), FMath::Abs(T0 - 0.01f) < 1e-4f && FMath::Abs(T1 - 300.01f) < 1e-3f, FString::Printf(TEXT("%.4f → %.4f"), T0, T1));
 	}
 
 	void GpuBedRoundTrip()
@@ -301,11 +326,13 @@ int32 RunSandNetTest(const FString& Params)
 	ChunkAckOnly();
 	ClockConverges();
 	ClockClamped();
+	ClockJumpOnce();
 	TilesUnder();
 	GpuBedRoundTrip();
 	UploadPatch();
 	UploadDerived();
 	UploadPeriodicRow();
+	GridSetSimTime();
 	UE_LOG(LogSandNetTest, Display, TEXT("NETTEST 끝: 실패 %d"), NFail);
 	return NFail > 0 ? 1 : 0;
 }

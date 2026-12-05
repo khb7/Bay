@@ -35,6 +35,8 @@ public:
 	bool SubmitStamp(const FSandResolvedStamp& S);
 	/** 클라이언트 Dt 배율 (1 ± 2 %). Host · Loop 는 1 */
 	float TimeScale() const;
+	/** 클라이언트: 첫 pong 뒤 한 번, 방장과 0.5 s 넘게 다르면 true 와 맞출 시뮬 시간 (늦은 접속). 부르는 쪽이 격자 시간을 바꾼다 */
+	bool TakeTimeJump(float& OutSimTime);
 	/** 진단: 지금 bed 를 Saved/SpikeRuns/mpbed_<host|client>.bin 으로 (sandnet.dumpbed) */
 	void DumpBed() const;
 
@@ -106,8 +108,10 @@ private:
 	TArray<FSandNetStamp> StampsToHost;
 	FSandNetReassembler Reasm;
 	FSandNetClock Clock;
-	float NextPing = 0.f; uint32 PingSeq = 0;
+	uint32 PingSeq = 0;
 	float NextClockLog = 0.f;
+	double NextPingWall = 0.0, NextClockLogWall = 0.0;
+	bool bJumpChecked = false;
 
 	// 통계 (Loop · Host)
 	float NextLog = 1.f;

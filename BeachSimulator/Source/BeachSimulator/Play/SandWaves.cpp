@@ -1273,7 +1273,13 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 		if (SandComp) { SandComp->SetCastShadow((Sm & 8) != 0); }
 	}
 	const bool bAuto = !ShotPath.IsEmpty();
-	const float Dt = bAuto ? 1.f / 60.f : FMath::Min(DeltaTime, 1.f / 30.f);   // 자동 시험은 고정 (프레임 속도와 무관하게 같은 장면)
+	float Dt = bAuto ? 1.f / 60.f : FMath::Min(DeltaTime, 1.f / 30.f);   // 자동 시험은 고정 (프레임 속도와 무관하게 같은 장면)
+	if (Net)   // mp-01 ③ — 클라이언트 시간 보정: 배율은 1/30 상한 뒤에 (5-4) · 접속 때 한 번 방장 시간으로
+	{
+		Dt *= Net->TimeScale();
+		float J = 0.f;
+		if (Net->TakeTimeJump(J)) { Grid->SetSimTime(J); if (GridOuter.IsValid()) { GridOuter->SetSimTime(J); } }
+	}
 	if (!bAuto) { UpdateCamera(PC, Dt); }
 	Sky.Tick(*World, Dt);
 	UpdateTools(PC, PC->IsInputKeyDown(EKeys::LeftShift) ? 3.f : 1.f);

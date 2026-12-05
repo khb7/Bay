@@ -214,6 +214,16 @@ float FSandNetClock::TimeScale(float LocalSim, double NowWall) const
 	return 1.f + FMath::Clamp(K * E, -MaxScale, MaxScale);
 }
 
+bool FSandNetClock::TakeJump(float LocalSim, double NowWall, float& OutTarget)
+{
+	if (!bHave || bJumpUsed) { return false; }
+	bJumpUsed = true;
+	const float Target = TargetSim + (float)(NowWall - TargetWall);
+	if (FMath::Abs(Target - LocalSim) <= JumpMin) { return false; }
+	OutTarget = Target;
+	return true;
+}
+
 // ---------------------------------------------------------------- 깜빡임 막기
 void SandNetTilesUnder(const FSandResolvedStamp& S, float Dx, float Dy, int32 NXc, int32 NYc, bool bPeriodicY, TArray<int32>& OutTiles)
 {

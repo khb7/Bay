@@ -61,10 +61,14 @@ struct FSandNetClock
 	void OnPong(double LocalSendWall, double LocalRecvWall, float HostSim, float LocalSimAtRecv);
 	/** NowWall = 지금 벽시계 (마지막 pong 뒤 흐른 만큼 목표도 전진) */
 	float TimeScale(float LocalSim, double NowWall) const;
+	/** 처음 pong 뒤 한 번만: 차이가 JumpMin 보다 크면 true 와 지금 목표 시간 (늦은 접속 — ±2 % 로는 못 따라잡음). 그 뒤는 늘 false */
+	bool TakeJump(float LocalSim, double NowWall, float& OutTarget);
+	float JumpMin = 0.5f;    // s
 	float LastError() const { return ErrorAtPong; }
 	float LastRtt() const { return Rtt; }
+	bool HasPong() const { return bHave; }
 private:
-	bool bHave = false;
+	bool bHave = false, bJumpUsed = false;
 	double TargetWall = 0.0; float TargetSim = 0.f;
 	float Rtt = 0.f, ErrorAtPong = 0.f;
 };
