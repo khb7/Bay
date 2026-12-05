@@ -213,6 +213,7 @@ static TAutoConsoleVariable<int32> CVarSandGridLevelInU(TEXT("r.SandGrid.LevelIn
 static TAutoConsoleVariable<int32> CVarSandGridColSkip(TEXT("r.SandGrid.ColSkip"), 1, TEXT("SandGrid: 얕은 물 격자 (안쪽) 마른 땅 쪽 열 건너뛰기 (1) / 끔 (0) — LevelInU 필요. 900 s 통계 · 지형 같은 범위 (perf-01 c11)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarSandGridColEps(TEXT("r.SandGrid.ColEps"), 1e-6f, TEXT("SandGrid ColSkip: 젖음 문턱 h (m) — 0 이면 비트까지 같지만 ±1 ulp 땅 칸 때문에 거의 안 건너뜀. 1e-6 은 1 µm 막 차이로 반올림 수준만 달라짐"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridColMargin(TEXT("r.SandGrid.ColMargin"), 8, TEXT("SandGrid ColSkip: 젖은 칸 앞 여유 칸 수"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridFaceIn(TEXT("r.SandGrid.FaceIn"), 1, TEXT("SandGrid FaceXY: 격자 안쪽 그룹은 거울 · 유령 칸 · clamp 없는 경로 (1) / 모든 그룹 같은 경로 (0) — LevelInU 일 때 (perf-01 c18)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSedBedTile(TEXT("r.SandGrid.SedBedTile"), 1, TEXT("SandGrid SedBed: groupshared 타일 (1) / 꼭짓점마다 직접 읽기 (0) — 결과 같음 (perf-01 c16)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridColSkipSed(TEXT("r.SandGrid.ColSkipSed"), 1, TEXT("SandGrid ColSkip: BoreTke · SedQ · Sus 도 마른 열 건너뛰기 (1) / 격자 전체 (0) — 결과 같음 (perf-01 c12)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSolveHybY(TEXT("r.SandGrid.SolveHybY"), 1, TEXT("SandGrid: 주기 y 줄 풀이 PCR (0) / Thomas-PCR 혼합 · 이웃 줄 8 개 묶음 (1) / 비교 검사 (2) — perf-01 c13"), ECVF_RenderThreadSafe);
@@ -280,6 +281,23 @@ IMPLEMENT_GLOBAL_SHADER(FSandGridUpdateFuseCS, "/Project/Private/SandGrid.usf", 
 GRID_SHADER_LU(FSandGridLevelUCS,      "LevelCS")
 GRID_SHADER_LU(FSandGridFaceXYUCS,     "FaceXYCS")
 GRID_SHADER_LU(FSandGridUpdateFuseUCS, "UpdateCS")
+// perf-01 c18: FaceXY 안쪽 그룹 경로 (FACE_IN) — LU 와 같은 정의 + FACE_IN
+class FSandGridFaceXYInUCS : public FGlobalShader
+{
+public:
+	using FParameters = FSandGridParams;
+	DECLARE_GLOBAL_SHADER(FSandGridFaceXYInUCS);
+	SHADER_USE_PARAMETER_STRUCT(FSandGridFaceXYInUCS, FGlobalShader);
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters) { return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); }
+	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& Env)
+	{
+		FGlobalShader::ModifyCompilationEnvironment(Parameters, Env);
+		Env.SetDefine(TEXT("LEVEL_IN_U"), 1);
+		Env.SetDefine(TEXT("UPDATE_FUSE"), 1);
+		Env.SetDefine(TEXT("FACE_IN"), 1);
+	}
+};
+IMPLEMENT_GLOBAL_SHADER(FSandGridFaceXYInUCS, "/Project/Private/SandGrid.usf", "FaceXYCS", SF_Compute);
 GRID_SHADER(FSandGridBreakCS,  "BreakCS")
 GRID_SHADER(FSandGridEddyCS,   "EddyCS")
 GRID_SHADER(FSandGridRollerCS, "RollerCS")
@@ -1090,7 +1108,10 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					{
 						// perf-01 c4: x · y 경계를 한 패스로 (결과 같음). r.SandGrid.FaceFuse 0 이면 예전 두 패스
 						FSandGridParams FXY = F; FXY.FaceYRW = GraphBuilder.CreateUAV(FY);
-						if (bColSkip) { FXY.ColSel = 1u; AddGridPassInd<FSandGridFaceXYUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, CArgs, 3u * sizeof(uint32)); }
+						const bool bFIn = CVarSandGridFaceIn.GetValueOnRenderThread() != 0;   // perf-01 c18
+						if (bColSkip && bFIn) { FXY.ColSel = 1u; AddGridPassInd<FSandGridFaceXYInUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, CArgs, 3u * sizeof(uint32)); }
+						else if (bColSkip) { FXY.ColSel = 1u; AddGridPassInd<FSandGridFaceXYUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, CArgs, 3u * sizeof(uint32)); }
+						else if (bLvU && bFIn) { AddGridPass<FSandGridFaceXYInUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, FIntVector(FMath::DivideAndRoundUp(P.NX + 1, 8), FMath::DivideAndRoundUp(P.NY + 1, 8), 1)); }
 						else if (bLvU) { AddGridPass<FSandGridFaceXYUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, FIntVector(FMath::DivideAndRoundUp(P.NX + 1, 8), FMath::DivideAndRoundUp(P.NY + 1, 8), 1)); }
 						else AddGridPass<FSandGridFaceXYCS>(GraphBuilder, RDG_EVENT_NAME("SandGridFaceXY"), ShaderMap, FXY, FIntVector(FMath::DivideAndRoundUp(P.NX + 1, 8), FMath::DivideAndRoundUp(P.NY + 1, 8), 1));
 					}

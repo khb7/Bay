@@ -148,6 +148,9 @@ void Mirror(int i, int j, out uint oi, out uint oj, out float SgnU, out float Sg
 }
 
 // ---------------------------------------------------------------------------------------------
+#ifndef FACE_IN
+#define FACE_IN 0   // perf-01 c18: 1 이면 FaceXYCS 가 안쪽 그룹을 거울 · 유령 칸 없는 경로로 (FSandGridFaceXYInUCS)
+#endif
 #ifndef LEVEL_IN_U
 #define LEVEL_IN_U 0   // perf-01 c10: 1 이면 Level 을 U.w 에 (물가 칸만 L, 나머지는 LEVEL_NONE — 그 칸 L = w). Level 버퍼 (8 B/칸) 를 안 읽는다
 #endif
@@ -341,9 +344,27 @@ float3 NestWave(float t, float y)
 	return lerp(A, B, s).xyz;
 }
 
-void Fetch(uint Axis, int c, uint m, out float w, out float q, out float r, out float L, out bool bPart, out float bm, out float bp)
+// bIn (perf-01 c18): 호출하는 그룹 전체가 격자 안쪽 (거울 · 유령 칸 · clamp 가 아무 일도 안 함) — 같은 부동소수 식, 인덱스 계산만 뺀다. 호출처에서 상수라 두 벌로 펼쳐진다
+float BFaceXIn(int i, uint j) { const uint c = (uint)(i + 1); return 0.5f * (Bc(c, j) + Bc(c, j + 1)); }
+float BFaceYIn(uint i, int j) { const uint r = (uint)(j + 1); return 0.5f * (Bc(i, r) + Bc(i + 1, r)); }
+void Fetch(uint Axis, int c, uint m, out float w, out float q, out float r, out float L, out bool bPart, out float bm, out float bp, bool bIn)
 {
 	int i = Axis == 0 ? c : (int)m, j = Axis == 0 ? (int)m : c;
+	if (bIn)
+	{
+		const float4 Ui = URO[Idx((uint)i, (uint)j)];
+#if LEVEL_IN_U
+		bPart = asuint(Ui.w) != LEVEL_NONE;
+		w = Ui.x; L = bPart ? Ui.w : Ui.x;
+#else
+		const float2 Lvi = LevelRO[Idx((uint)i, (uint)j)];
+		w = Ui.x; L = Lvi.x; bPart = Lvi.y > 0.5f;
+#endif
+		q = Axis == 0 ? Ui.y : Ui.z; r = Axis == 0 ? Ui.z : Ui.y;
+		if (Axis == 0) { bm = BFaceXIn(c - 1, m); bp = BFaceXIn(c, m); }
+		else           { bm = BFaceYIn(m, c - 1); bp = BFaceYIn(m, c); }
+		return;
+	}
 	if (bOpenEast != 0u && i >= (int)NX)
 	{
 		// 바다 쪽 유령 칸: 안쪽 끝 칸의 나가는 불변량 + 입사파의 들어오는 불변량 (선형 입사 u_i = −η_i·√(g/h₀), −x 로 진행)
@@ -384,13 +405,13 @@ void Fetch(uint Axis, int c, uint m, out float w, out float q, out float r, out 
 	else           { bm = BFaceY(m, clamp(c - 1, -1, (int)NY - 1)); bp = BFaceY(m, clamp(c, -1, (int)NY - 1)); }
 }
 
-FRec Reconstruct(uint Axis, int c, uint m)
+FRec Reconstruct(uint Axis, int c, uint m, bool bIn = false)
 {
 	float w0, q0, r0, l0, w1, q1, r1, l1, w2, q2, r2, l2, bm, bp, a0, a1, c0, c1;
 	bool p0, p1, p2;
-	Fetch(Axis, c - 1, m, w0, q0, r0, l0, p0, a0, a1);
-	Fetch(Axis, c + 1, m, w2, q2, r2, l2, p2, c0, c1);
-	Fetch(Axis, c, m, w1, q1, r1, l1, p1, bm, bp);
+	Fetch(Axis, c - 1, m, w0, q0, r0, l0, p0, a0, a1, bIn);
+	Fetch(Axis, c + 1, m, w2, q2, r2, l2, p2, c0, c1, bIn);
+	Fetch(Axis, c, m, w1, q1, r1, l1, p1, bm, bp, bIn);
 	float Th = Theta;
 	if (Axis != 0u && ThetaY != Theta)
 	{
@@ -421,10 +442,10 @@ FRec Reconstruct(uint Axis, int c, uint m)
 	return R;
 }
 
-float4 FaceFlux(uint Axis, int c, uint m, float D)   // 경계 c+½
+float4 FaceFlux(uint Axis, int c, uint m, float D, bool bIn = false)   // 경계 c+½
 {
-	const FRec L = Reconstruct(Axis, c, m);
-	const FRec R = Reconstruct(Axis, c + 1, m);
+	const FRec L = Reconstruct(Axis, c, m, bIn);
+	const FRec R = Reconstruct(Axis, c + 1, m, bIn);
 	const float Bf = L.bp;
 	const float hL = max(0.f, L.wp - Bf), hR = max(0.f, R.wm - Bf);
 	const float uL = hL > 0.f ? Desing(hL, L.qp) : 0.f, vL = hL > 0.f ? Desing(hL, L.rp) : 0.f;
@@ -465,9 +486,19 @@ void FaceYCS(uint3 Tid : SV_DispatchThreadID)
 
 // FaceX + FaceY 한 패스 (perf-01 c4): 스레드 (a, b) 가 x 경계 (f = a, 줄 b) 와 y 경계 (칸 a, f = b) 를 둘 다. 산술은 위 두 패스와 같음 (같은 FaceFlux)
 [numthreads(8, 8, 1)]
-void FaceXYCS(uint3 Tid : SV_DispatchThreadID)
+void FaceXYCS(uint3 Tid : SV_DispatchThreadID, uint3 Gid : SV_GroupID)
 {
 	const uint a = Tid.x + ColOff(), b = Tid.y;
+#if FACE_IN
+	// perf-01 c18: 그룹이 읽는 칸 (a0−2 … a0+8, b0−2 … b0+8) 이 모두 격자 안이면 거울 · 유령 · clamp 없는 경로 (그룹 단위 균일 분기)
+	const int a0 = (int)(Gid.x * 8u + ColOff()), b0 = (int)(Gid.y * 8u);
+	if (a0 >= 2 && a0 + 8 <= (int)NX - 1 && b0 >= 2 && b0 + 8 <= (int)NY - 1)
+	{
+		FaceXRW[b * (NX + 1) + a] = FaceFlux(0, (int)a - 1, b, Dx, true);
+		FaceYRW[b * NX + a] = FaceFlux(1, (int)b - 1, a, Dy, true);
+		return;
+	}
+#endif
 	if (a <= NX && b < NY) { FaceXRW[b * (NX + 1) + a] = FaceFlux(0, (int)a - 1, b, Dx); }
 	if (a < NX && b <= NY) { FaceYRW[b * NX + a] = FaceFlux(1, (int)b - 1, a, Dy); }
 }
