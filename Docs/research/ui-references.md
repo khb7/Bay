@@ -45,6 +45,19 @@
 
 링크: switchbladegaming.com/cozy-games/tiny-glade-tips-and-tricks/ · pcgamer.com/teardowns-new-creative-mode-update-is-a-major-leap-for-its-thriving-modding-scene · teardown.fandom.com/wiki/Updates
 
+## 6. UI 전부 C++ — 참고할 프로젝트 (2026-12-06 추가 조사)
+
+| 자료 | 내용 | 우리에게 |
+|---|---|---|
+| **Helium Rain** (Deimos Games, Steam 출시) ✓ | 게임 C++ 전체 7 만 줄 공개 (MIT, 에셋 없음 · 빌드 불가 · 참고용). UI 약 2 만 줄이 "전부 Slate · C++" (개발자 포럼 발언). UE 4.19 | **출시된 게임 중 C++ 만으로 UI 를 짠 확인된 사례.** 스타일 세트 · 메뉴 전환 · HUD 구조 참고. UE4 라 CommonUI 없음, 겉모습은 SF 평면풍이라 미감은 빌려오지 않음 |
+| UE5 에디터 Starship 스타일 △ | 에디터 전체 룩이 C++ 스타일 세트로 정의 (엔진 소스 SlateCore/StarshipCoreStyle) | 스타일 세트를 코드로 정리하는 방식의 예. 게임 룩은 아님 |
+| Tom Looman Survival Game · ShooterGame 샘플 △ | C++ 게임이지만 메뉴는 UMG (Looman), ShooterGame 은 Slate 메뉴 (이번에 원문 미확인) | — |
+| 일반 검색 | "Slate 만으로 UI 를 짠 오픈소스 출시작" 은 Helium Rain 외 못 찾음 | — |
+
+결론: **코드 구조 참고 (Helium Rain) 와 미감 참고 (Tiny Glade · Townscaper 등) 는 따로 간다.** C++ 로 짜는 것은 미감을 제한하지 않음 — 미감은 색 · 글꼴 · 아이콘 · 여백 · 움직임에서 나옴.
+
+링크: github.com/niavok/HeliumRain · forums.unrealengine.com/t/full-c-source-code-for-helium-rain-a-realistic-space-sim/69317 · forums.unrealengine.com/t/helium-rain-a-realistic-space-opera-for-pc/34178/56
+
 ## 링크
 - dev.epicgames.com/documentation/en-us/unreal-engine/input-fundamentals-for-commonui-in-unreal-engine
 - dev.epicgames.com/documentation/en-us/unreal-engine/commonui-input-technical-guide-for-unreal-engine
