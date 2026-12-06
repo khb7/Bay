@@ -215,6 +215,7 @@ END_SHADER_PARAMETER_STRUCT()
 static TAutoConsoleVariable<float> CVarSandGridSubMul(TEXT("r.SandGrid.SubMul"), 1.f, TEXT("SandGrid 서브스텝 수 K = ceil(프레임·A/Cfl·SubMul) + SubAdd (perf-01 k1, 기본 1 · 1). 1.25 · 1 = 예전 — 시간 다 쓴 뒤 Δt = 0 서브스텝이 패스를 다 돎. 1 · 0 은 모자란 프레임에 안쪽 · 바깥 시각이 어긋나 900 s 통계가 2 % 움직임"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSubAdd(TEXT("r.SandGrid.SubAdd"), 1, TEXT("SandGrid 서브스텝 K 의 더하는 수 (perf-01 k1)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarSandGridCarry(TEXT("r.SandGrid.Carry"), 0.05f, TEXT("SandGrid 남은 시간을 다음 프레임으로 넘김 — 넘기는 상한 (s, 기본 0.05). 0 = 예전 (매 프레임 버림) (perf-01 k1)"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<float> CVarSandGridCflSumOuter(TEXT("r.SandGrid.CflSumOuter"), 0.f, TEXT("SandGrid 분산 (바깥) 격자의 CflSum (perf-01 o1, papers D-P9). 0 = 예전 min 꼴 Cfl 0.25"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarSandGridCflSum(TEXT("r.SandGrid.CflSum"), 0.5f, TEXT("SandGrid (perf-01 f1, 기본 0.5): >0 이면 Δt = 값/(a_x/Δx + a_y/Δy) — KP07 Thm 3.1 증명을 축 가중 볼록 결합으로 (λa+μb ≤ 1/2). 0 = 예전 Cfl·min(Δx/a, Δy/b)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridFaceFuse(TEXT("r.SandGrid.FaceFuse"), 1, TEXT("SandGrid: FaceX/FaceY 를 한 패스로 (1) / 두 패스 (0)"), ECVF_RenderThreadSafe);
 // perf-01 c8: x 줄 분산 풀이 (64 < NX <= 1024) 를 Thomas-PCR 혼합 (SolveHybCS) 으로. 0 = 예전 PCR · 1 = 혼합 (기본, O.SolveX 60 → 18 µs) · 2 = 둘 다 돌려 비교 (다르면 NaN, 결과는 예전 값)
@@ -985,7 +986,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 
 			FSandGridParams B;
 			B.NX = P.NX; B.NY = P.NY; B.Dx = P.Dx; B.Dy = P.Dy; B.Gravity = P.Gravity; B.Theta = P.Theta; B.ThetaY = P.ThetaY != 0.f ? P.ThetaY : P.Theta; B.ThetaYHMin = P.ThetaYHMin; B.TanUp = (uint32)P.TanUp; B.Cfl = P.Cfl; B.HDry = P.HDry;
-			B.CflSum = P.bDispersive ? 0.f : CVarSandGridCflSum.GetValueOnRenderThread();   // perf-01 f1 — 분산 (바깥) 격자는 그대로
+			B.CflSum = P.bDispersive ? CVarSandGridCflSumOuter.GetValueOnRenderThread() : CVarSandGridCflSum.GetValueOnRenderThread();   // perf-01 f1 · o1 — 분산 (바깥) 격자는 따로
 			B.EpsDesing = P.EpsDesing; B.bWetDry = P.bWetDry ? 1u : 0u; B.bFixedDt = bFixed ? 1u : 0u; B.FixedDt = bFixed ? DtOrFrame : 0.f; B.Manning = P.Manning; B.ManningSwash = P.ManningSwash; B.FricX = P.FricX; B.Ks = P.Ks;
 			FRDGBufferRef Sc = GraphBuilder.RegisterExternalBuffer(S->SCorner);
 			B.SCorner = GraphBuilder.CreateSRV(Sc);
