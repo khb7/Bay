@@ -1,7 +1,7 @@
 ﻿# perf-01 A/B 측정: 게임 한 번 실행 안에서 cvar 를 0/1 로 번갈아 (SandWaves -abcvar) → 트레이스 → 구간별 패스 시간.
 # 사용: powershell -ExecutionPolicy Bypass -File Docs\research\ab_trace.ps1 -Tag t -CVar r.SandGrid.X [-Extra '-inwidth=340 -indy=0.5'] [-V0 0 -V1 1] [-Start 25 -Period 2]
 # 결과: Saved\Traces\<Tag>_cpu.csv (구간 표시) · <Tag>_gpu.csv (그 구간의 GPU 이벤트) · 로그의 "T5 A/B" 줄. 집계는 tools_passmap.py <gpu.csv> --ab <cpu.csv> ...
-param([string]$Tag = "ab1", [string]$CVar = "", [string]$Extra = "", [string]$V0 = "0", [string]$V1 = "1", [float]$Start = 25, [float]$Period = 2, [string]$Dp = "")
+param([string]$Tag = "ab1", [string]$CVar = "", [string]$Extra = "", [string]$V0 = "0", [string]$V1 = "1", [float]$Start = 25, [float]$Period = 2, [string]$Dp = "", [switch]$KeepTrace)
 $ErrorActionPreference = 'Continue'
 $B = 'C:\Users\onebe\Bay\BeachSimulator'
 $E = 'D:\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe'
@@ -30,6 +30,7 @@ $m = Import-Csv $cpu | Where-Object { $_.TimerName -like 'SandAB*' } | ForEach-O
 # 2) 그 구간의 GPU 이벤트
 $gpu = "$B\Saved\Traces\${Tag}_gpu.csv"
 Export-Ins $gpu "-threads=GPU* -columns=* -startTime=$($m.Minimum) -endTime=$($m.Maximum + 0.5)"
+if (-not $KeepTrace) { Remove-Item $ut }   # 원본 .utrace (수백 MB) 는 CSV 를 뽑은 뒤 지운다 — 다시 볼 일 있으면 -KeepTrace
 $env:PYTHONIOENCODING = 'utf-8'
 python C:\Users\onebe\Bay\Docs\research\tools_passmap.py $gpu --c3 --fuse --c9 --c11 --ab $cpu
 $l = Select-String -Path "$B\Saved\Logs\$Tag.log" -Pattern 'T5 ' -Encoding UTF8 | ForEach-Object { $_.Line -replace '.*T5 ', '' }
