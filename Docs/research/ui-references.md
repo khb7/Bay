@@ -34,6 +34,17 @@
 - 시뮬레이션 상태(수분 · 조위 · 파고)를 **숫자 없이 화면으로 읽게 하는** 사례 — From Dust, 기타 시뮬 게임.
 - Game UI Database (gameuidatabase.com) — 화면 유형별 스크린샷 모음 △, 레퍼런스 수집용.
 
+## 5. 비슷한 게임에 있는 기능 점검 (2026-12-06 추가 조사)
+
+| 기능 | 사례 | 우리 흐름에 |
+|---|---|---|
+| **되돌리기** | Tiny Glade: Ctrl+Z 횟수 제한 없음 (공략 글 1 건 △). Teardown 창작 모드: 지우개 없이 되돌리기만 (PC Gamer △) | 없었음 → 결정 필요. 물리 상태 스냅숏이라 비용 큼 |
+| **사진 모드 · HUD 숨기기** | Tiny Glade: F11 로 UI 전부 숨김 + 해 슬라이더 (△). Teardown: 0.7.4 에 freecam · 줌 사진 모드 (fandom 업데이트 기록 △) | 없었음 → 추가 |
+| 시간 조절 | Teardown 은 모드 쪽 time scale (△, 기본 게임 여부 미확인). 우리 설계는 이미 "기다림은 균일 고배속 건너뛰기" (milestones M5) | 흐름에 빠져 있었음 → 추가 |
+| Townscaper 되돌리기 · 저장 슬롯 | 이번 검색으로 확인 못 함 | — |
+
+링크: switchbladegaming.com/cozy-games/tiny-glade-tips-and-tricks/ · pcgamer.com/teardowns-new-creative-mode-update-is-a-major-leap-for-its-thriving-modding-scene · teardown.fandom.com/wiki/Updates
+
 ## 링크
 - dev.epicgames.com/documentation/en-us/unreal-engine/input-fundamentals-for-commonui-in-unreal-engine
 - dev.epicgames.com/documentation/en-us/unreal-engine/commonui-input-technical-guide-for-unreal-engine
