@@ -662,6 +662,13 @@ namespace
 		S.Add(Tap(EKeys::Escape));
 		S.Add(Until(TEXT("PauseOpens"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Menu && ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu); }, 30));
 		S.Add(Wait(3));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayPauseMenu* P = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu);
+			const FString T = P ? P->GetCloseHintText().ToString() : FString();
+			R.Check(TEXT("PauseHintKeyboard"), T == TEXT("Esc 닫기") && R.PC()->GetDevice() == EBayDevice::MouseKeyboard, FString::Printf(TEXT("글자 '%s' · 장치 %d"), *T, (int32)R.PC()->GetDevice()));
+			return true;
+		});
 		S.Add([St](FBayUIScriptRun& R)
 		{
 			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
@@ -794,6 +801,25 @@ namespace
 		// 6. 패드만으로: 메뉴 버튼 → 십자 아래로 "설정" 까지 → A → B (설정 닫기) → B (일시정지 닫기, CommonUI Back) → Game
 		struct FPad { int32 NDown = 0; bool bFocus = false; };
 		TSharedRef<FPad> Pad = MakeShared<FPad>();
+		S.Add(Tap(EKeys::Gamepad_Special_Right));
+		S.Add(Until(TEXT("PadNavigates"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr; }, 30));
+		S.Add(Wait(3));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayPauseMenu* P = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu);
+			const FString T = P ? P->GetCloseHintText().ToString() : FString();
+			R.Check(TEXT("PauseHintPad"), T == TEXT("B 닫기") && R.PC()->GetDevice() == EBayDevice::Gamepad, FString::Printf(TEXT("글자 '%s' · 장치 %d"), *T, (int32)R.PC()->GetDevice()));
+			return true;
+		});
+		// 메뉴 버튼 (Start) 으로도 닫힘 (Esc 와 같은 토글) → 다시 열어 아래 흐름으로
+		S.Add(Tap(EKeys::Gamepad_Special_Right));
+		S.Add(Until(TEXT("PadStartCloses"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Game; }, 30));
+		S.Add(Wait(10));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			R.Check(TEXT("PadStartCloses"), TopLayer(R) == EBayUILayer::Game && !UISub(R)->IsBlocking(), FString::Printf(TEXT("층 %d · 막음 %d (다시 열리면 안 됨)"), (int32)TopLayer(R), UISub(R)->IsBlocking()));
+			return true;
+		});
 		S.Add(Tap(EKeys::Gamepad_Special_Right));
 		S.Add(Until(TEXT("PadNavigates"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr; }, 30));
 		S.Add(Wait(3));

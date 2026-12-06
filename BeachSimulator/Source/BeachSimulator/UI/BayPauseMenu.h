@@ -23,6 +23,7 @@ protected:
 	virtual void BuildTree() override;
 	virtual UWidget* NativeGetDesiredFocusTarget() const override;
 	virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
+	virtual FReply NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
 
 private:
 	UPROPERTY() TObjectPtr<UBayButton> Items[(int32)EBayPauseItem::Count];

@@ -66,3 +66,30 @@ title.png · hud_shovel.png · hud_form.png · wheel.png · pause.png · pause_p
 6. **조작 재지정**: 키 겹침 검사 없음 (같은 키를 두 동작에 줄 수 있음), 스틱의 디지털 방향도 묶을 수 있음, 재시작 뒤 재지정 읽기는 스크립트로 안 봄 (글자 크기만 persist 로 확인). Pause (Esc · Menu) 는 재지정 불가.
 7. PIE 에서는 UI 가 안 뜬다 (`-game` 만). HUD 힌트의 재지정 글자는 짧은 이름 (그림 아이콘은 ui-03).
 8. 알려진 작은 것들: 카메라 처음 안내가 hud · wheel · pause 스크린샷에 같이 찍힘, 패드 드리프트가 처음 안내를 꺼 버릴 수 있음 (Move 데드존), "새 해변" 은 플래그 실행의 장면 인자를 버림, 해변을 다시 열 때 `SyncPoint` ensure 가 찍힘 (이전부터), `-sandplay` 첫 실행은 worktree 마다 바닥 캐시 ~5 분 (회귀 아님).
+
+## 최종 리뷰 수정
+
+최종 리뷰 (`.superpowers/sdd/ui-01-impl/final-review-report.md`) 의 I1 · I2 · M1 · M3 · M4 · M7 를 고침.
+
+- **I1**: `BayShouldShowUI` 에 `-sandsurfacetest` 제외 + 규칙 주석 ("월드 서브시스템이 명령줄 플래그로 켜지는 개발 경로는 UI 없음"). `-uitest` ShouldShowUI 표에 `-sandsurfacetest -sandsim` → false 행.
+- **I2**: `BayGlyph` 에 `Back` 행 (Esc / B). `UBayWidget::SetCloseHint` 가 "{0} 닫기" 를 만들고 활성인 동안 `OnDeviceChanged` 로 다시 씀 (HUD 와 같은 경로). 일시정지 · 설정 화면에 적용 (키 잡기 안내는 그대로).
+- **M1**: `ABayPlayerController::EndPlay` 에서 `UnregisterInputMappingContext(InputSet->Game)` — 등록과 짝.
+- **M3**: 패드 Start (`Gamepad_Special_Right`) 가 일시정지 메뉴를 닫음 (`NativeOnPreviewKeyDown`, 반복 무시).
+- **M4**: README 표 — L3 = 카메라만 (세기는 트리거 깊이), 도구 고르기를 "직접 (1–6)" / "차례로 (LB/RB)" 로 나눔.
+- **M7**: `BayUIScript.h` FromAbs/ToAbs 주석 바로잡음, `BayHud.cpp` 생성자 주석 고침. 파일 분리는 안 함.
+- 미결 5 (`-sandsurfacetest`) 는 I1 로 닫힘.
+
+시험 (시나리오에 추가: `PauseHintKeyboard` · `PauseHintPad` · `PadStartCloses`)
+
+| 항목 | 결과 |
+|---|---|
+| 빌드 | 성공 |
+| `-uitest` | 전부 PASS (ShouldShowUI 새 행 포함), 실패 0 |
+| `-uiscript` pause · title · hud · device · persist | 13/13 · 7/7 · 5/5 · 3/3 · 2/2 |
+| 바이트 비교 (MeshRuns) | 8/8 기준과 같음 |
+| `-wavetooltest` "T6 도구" 줄 | 기준과 글자 같음 |
+
+ui-02 로 이월 (이번에 안 고침)
+- **M2**: 재지정이 재시작 뒤에도 읽히는지 `persist` 시나리오에 추가 (1 회차 Primary→G 저장 / 2 회차 `BayCurrentKey == G`).
+- **M5**: `GameUserSettingsClassName` 교체로 옛 `[/Script/Engine.GameUserSettings]` 값을 안 읽음 — 머지 뒤 master 에서 `-sandwavesshot` 한 번을 perf-01 기준과 대조.
+- **M6**: `IBaySimSource` 날 포인터를 `TWeakObjectPtr` / `TWeakInterfacePtr` 로 (저장 · 불러오기가 월드 수명 밖 콜백을 만들기 전에).

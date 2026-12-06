@@ -25,6 +25,8 @@ void ABayPlayerController::BeginPlay()
 void ABayPlayerController::EndPlay(const EEndPlayReason::Type Reason)
 {
 	if (UCommonInputSubsystem* CIS = UCommonInputSubsystem::Get(GetLocalPlayer())) { CIS->OnInputMethodChangedNative.Remove(MethodHandle); }
+	// TryInitInput 의 RegisterInputMappingContext 짝 — 사용자 설정은 맵을 넘어 살아서 컨트롤러마다 새 IMC 가 쌓이지 않게
+	if (InputSet && InputSet->Game) { if (UEnhancedInputUserSettings* US = GetInputUserSettings()) { US->UnregisterInputMappingContext(InputSet->Game); } }
 	Super::EndPlay(Reason);
 }
 

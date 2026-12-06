@@ -38,7 +38,7 @@ namespace
 
 UBayHud::UBayHud(const FObjectInitializer& ObjectInitializer) : Super(ObjectInitializer)
 {
-	// HUD 는 포커스 · 입력을 잡지 않는다 (게임 뷰포트가 그대로 받음) — 입력 설정도 안 바꿈 (GetDesiredInputConfig 기본 = 없음)
+	// HUD 는 포커스 · 입력을 잡지 않는다 (게임 뷰포트가 그대로 받음) — 입력 설정도 안 바꿈 (GetDesiredInputConfig 는 놀이 설정 GameplayInputConfig — 메뉴가 없을 때 입력 모드를 게임으로 둠)
 	bSupportsActivationFocus = false;
 	SetVisibility(ESlateVisibility::HitTestInvisible);
 }

@@ -20,6 +20,17 @@ TOptional<FUIInputConfig> UBayPauseMenu::GetDesiredInputConfig() const
 	return FUIInputConfig(ECommonInputMode::Menu, EMouseCaptureMode::NoCapture, EMouseLockMode::DoNotLock, false);
 }
 
+FReply UBayPauseMenu::NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
+{
+	// 패드 메뉴 버튼 (Start) 도 연 버튼이라 닫는다 (Esc 와 같은 토글). CommonUI Back 은 Esc · B 뿐
+	if (InKeyEvent.GetKey() == EKeys::Gamepad_Special_Right && !InKeyEvent.IsRepeat())
+	{
+		DeactivateWidget();
+		return FReply::Handled();
+	}
+	return Super::NativeOnPreviewKeyDown(InGeometry, InKeyEvent);
+}
+
 UWidget* UBayPauseMenu::NativeGetDesiredFocusTarget() const
 {
 	return Items[(int32)EBayPauseItem::Resume];
@@ -71,7 +82,9 @@ void UBayPauseMenu::BuildTree()
 		S->SetHorizontalAlignment(HAlign_Fill);
 		S->SetPadding(FMargin(0.f, FBayStyle::Gap * 0.5f));
 	}
-	UVerticalBoxSlot* HS = V->AddChildToVerticalBox(MakeText(FBayStyle::FontSmall, FBayStyle::InkMuted, LOCTEXT("PauseHint", "Esc · B 닫기")));
+	UBayText* Hint = MakeText(FBayStyle::FontSmall, FBayStyle::InkMuted);
+	SetCloseHint(Hint, LOCTEXT("PauseHint", "{0} 닫기"));   // 장치별 Back 글자 (Esc / B)
+	UVerticalBoxSlot* HS = V->AddChildToVerticalBox(Hint);
 	HS->SetHorizontalAlignment(HAlign_Center);
 	HS->SetPadding(FMargin(0.f, 12.f, 0.f, 0.f));
 	WidgetTree->RootWidget = MakeMenuFrame(V, 360.f);

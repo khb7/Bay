@@ -107,6 +107,7 @@ namespace BayUITest
 			{ false, TEXT("-sandwaves -sandwavesshot=x"), false },
 			{ false, TEXT("-sandplay"), false },
 			{ false, TEXT("-sandplay -sandplayshot=x"), false },
+			{ false, TEXT("-sandsurfacetest -sandsim"), false },
 			{ false, TEXT("-sandwaves -noui"), false },
 		};
 		FString Why;

@@ -116,6 +116,7 @@ FText BayGlyph(FName Action, EBayDevice D)
 		{ TEXT("Secondary"), { LOCTEXT("GlyphSecondaryMK", "우클릭"), LOCTEXT("GlyphSecondaryPad", "LT") } },
 		{ TEXT("ToolWheel"), { LOCTEXT("GlyphWheelMK", "Tab"), LOCTEXT("GlyphWheelPad", "Y") } },
 		{ TEXT("Pause"), { LOCTEXT("GlyphPauseMK", "Esc"), LOCTEXT("GlyphPausePad", "메뉴") } },
+		{ TEXT("Back"), { LOCTEXT("GlyphBackMK", "Esc"), LOCTEXT("GlyphBackPad", "B") } },
 		{ TEXT("BrushSize"), { LOCTEXT("GlyphBrushMK", "휠"), LOCTEXT("GlyphBrushPad", "십자 좌우") } },
 		{ TEXT("ToolSlot"), { LOCTEXT("GlyphSlotMK", "1–6"), LOCTEXT("GlyphSlotPad", "LB · RB") } },
 		{ TEXT("ToolPrev"), { FText::GetEmpty(), LOCTEXT("GlyphPrevPad", "LB") } },

@@ -79,12 +79,18 @@ public:
 	void RefreshFonts();
 	/** 시험용: 이 위젯의 글자 하나 (트리 첫 UBayText) 의 지금 크기 */
 	int32 GetFirstTextSize() const;
+	/** 시험용: 닫기 안내 글자 (SetCloseHint 한 것) 의 지금 글 */
+	FText GetCloseHintText() const;
 
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	virtual void NativeOnActivated() override;
+	virtual void NativeOnDeactivated() override;
 	virtual void BuildTree() {}
+
+	/** 닫기 안내: Format 의 {0} 자리에 지금 장치의 Back 글자 (Esc / B). 활성인 동안 장치가 바뀌면 다시 씀 */
+	void SetCloseHint(UBayText* Text, const FText& Format);
 
 	UBayText* MakeText(int32 Size, const FLinearColor& Color, const FText& Content = FText::GetEmpty());
 	UBayButton* MakeButton(const FText& Content, int32 Size = FBayStyle::FontBody, TFunction<void()> OnClick = nullptr, bool bEnabled = true);
@@ -94,5 +100,10 @@ protected:
 	UPROPERTY() TArray<TObjectPtr<UBayButton>> Buttons;
 
 private:
+	void RefreshCloseHint();
 	int32 FontSerial = -1;
+	UPROPERTY() TObjectPtr<UBayText> CloseHintText = nullptr;
+	FText CloseHintFormat;
+	FDelegateHandle CloseHintHandle;
+	TWeakObjectPtr<class ABayPlayerController> CloseHintPC;
 };

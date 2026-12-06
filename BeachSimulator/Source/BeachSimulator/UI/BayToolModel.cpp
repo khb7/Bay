@@ -53,6 +53,9 @@ bool BayShouldShowUI(bool bCommandlet, const TCHAR* Cmd)
 	if (FParse::Param(C, TEXT("noui"))) { return false; }
 	// -sandwavesshot=경로 는 FParse::Param 이 못 잡는다 (뒤가 = 이므로) → 부분 문자열. -sandplay 는 -sandplayshot 도 덮는다
 	if (FCString::Stristr(C, TEXT("-sandwavesshot")) || FCString::Stristr(C, TEXT("-sandplay"))) { return false; }
+	// 규칙: 월드 서브시스템이 명령줄 플래그로 켜지는 개발 경로는 UI 없음 (새 플래그 서브시스템이 생기면 여기에 더한다).
+	// -sandsurfacetest 는 -sandsim 과 함께 화면 시험 스크린샷을 찍는다 — 타이틀이 덮이면 안 됨
+	if (FCString::Stristr(C, TEXT("-sandsurfacetest"))) { return false; }
 	return true;
 }
 

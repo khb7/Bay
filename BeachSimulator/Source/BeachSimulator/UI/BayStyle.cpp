@@ -1,4 +1,6 @@
 #include "BayStyle.h"
+#include "BayInput.h"
+#include "BayPlayerController.h"
 #include "Blueprint/WidgetTree.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/Border.h"
@@ -106,6 +108,43 @@ void UBayWidget::NativeOnActivated()
 {
 	Super::NativeOnActivated();
 	if (FontSerial != FBayStyle::GetTextScaleSerial()) { RefreshFonts(); }   // 통에서 다시 꺼낸 위젯
+	if (CloseHintText)
+	{
+		if (ABayPlayerController* PC = Cast<ABayPlayerController>(GetOwningPlayer()))
+		{
+			CloseHintPC = PC;
+			CloseHintHandle = PC->OnDeviceChanged.AddWeakLambda(this, [this](EBayDevice) { RefreshCloseHint(); });
+		}
+		RefreshCloseHint();
+	}
+}
+
+void UBayWidget::NativeOnDeactivated()
+{
+	if (ABayPlayerController* PC = CloseHintPC.Get()) { PC->OnDeviceChanged.Remove(CloseHintHandle); }
+	CloseHintPC.Reset();
+	CloseHintHandle.Reset();
+	Super::NativeOnDeactivated();
+}
+
+void UBayWidget::SetCloseHint(UBayText* Text, const FText& Format)
+{
+	CloseHintText = Text;
+	CloseHintFormat = Format;
+	RefreshCloseHint();
+}
+
+void UBayWidget::RefreshCloseHint()
+{
+	if (!CloseHintText) { return; }
+	const ABayPlayerController* PC = Cast<ABayPlayerController>(GetOwningPlayer());
+	const EBayDevice D = PC ? PC->GetDevice() : EBayDevice::MouseKeyboard;
+	CloseHintText->SetText(FText::Format(CloseHintFormat, BayGlyph(TEXT("Back"), D)));
+}
+
+FText UBayWidget::GetCloseHintText() const
+{
+	return CloseHintText ? CloseHintText->GetText() : FText::GetEmpty();
 }
 
 UBayText* UBayWidget::MakeText(int32 Size, const FLinearColor& Color, const FText& Content)

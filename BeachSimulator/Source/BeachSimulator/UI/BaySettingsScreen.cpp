@@ -104,7 +104,9 @@ void UBaySettingsScreen::BuildTree()
 
 	// 아래: 적용 · 닫기
 	UHorizontalBox* Bottom = WidgetTree->ConstructWidget<UHorizontalBox>();
-	UHorizontalBoxSlot* HintSlot = Bottom->AddChildToHorizontalBox(MakeText(FBayStyle::FontSmall, FBayStyle::InkMuted, LOCTEXT("SettingsHint", "Esc · B 닫기 (적용 안 한 값은 버림)")));
+	UBayText* CloseHint = MakeText(FBayStyle::FontSmall, FBayStyle::InkMuted);
+	SetCloseHint(CloseHint, LOCTEXT("SettingsHint", "{0} 닫기 (적용 안 한 값은 버림)"));   // 장치별 Back 글자 (Esc / B)
+	UHorizontalBoxSlot* HintSlot = Bottom->AddChildToHorizontalBox(CloseHint);
 	HintSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 	HintSlot->SetVerticalAlignment(VAlign_Center);
 	ApplyButton = MakeButton(LOCTEXT("SettingsApply", "적용"), FBayStyle::FontBody, [this]() { Apply(); });
