@@ -22,7 +22,9 @@ float ThetaY;       // y 재구성 θ (papers D-M7-56)
 uint TanUp;         // 접선 운동량 contact upwind (m3-log #101)
 float ThetaYHMin;   // 그보다 얕거나 반쯤 젖은 칸이 세 칸 중 있으면 θ = 1 (Celeris-WebGPU · Ayog 2021)
 float Cfl;
-float CflSum;   // perf-01 f1: >0 이면 Δt = CflSum/(a_x/Δx + a_y/Δy) — 축별 최대를 AMax[0] · [1] 에 (0 = 예전 min 꼴)
+float CflSum;
+float FrameAdd;   // perf-01 k1: TimeAddCS — 이번 프레임 시간
+float CarryMax;   // perf-01 k1: 넘겨받는 남은 시간 상한 (s)   // perf-01 f1: >0 이면 Δt = CflSum/(a_x/Δx + a_y/Δy) — 축별 최대를 AMax[0] · [1] 에 (0 = 예전 min 꼴)
 float HDry;
 float EpsDesing;
 uint  bWetDry;
@@ -502,6 +504,15 @@ void FaceXYCS(uint3 Tid : SV_DispatchThreadID, uint3 Gid : SV_GroupID)
 #endif
 	if (a <= NX && b < NY) { FaceXRW[b * (NX + 1) + a] = FaceFlux(0, (int)a - 1, b, Dx); }
 	if (a < NX && b <= NY) { FaceYRW[b * NX + a] = FaceFlux(1, (int)b - 1, a, Dy); }
+}
+
+// perf-01 k1: 남은 시간을 다음 프레임으로 넘긴다 — [1] = clamp(지난 남은 시간, 0, CarryMax) + 프레임. 서브스텝이 모자라면 다음 프레임이 따라잡는다
+[numthreads(1, 1, 1)]
+void TimeAddCS(uint3 Tid : SV_DispatchThreadID)
+{
+	TimeRW[0] = 0.f;
+	TimeRW[1] = clamp(TimeRW[1], 0.f, CarryMax) + FrameAdd;
+	TimeRW[3] = 0.f;
 }
 
 [numthreads(1, 1, 1)]

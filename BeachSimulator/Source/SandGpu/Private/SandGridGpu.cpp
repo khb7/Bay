@@ -30,6 +30,8 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER(uint32, TanUp)
 	SHADER_PARAMETER(float, Cfl)
 	SHADER_PARAMETER(float, CflSum)
+	SHADER_PARAMETER(float, FrameAdd)
+	SHADER_PARAMETER(float, CarryMax)
 	SHADER_PARAMETER(float, HDry)
 	SHADER_PARAMETER(float, EpsDesing)
 	SHADER_PARAMETER(uint32, bWetDry)
@@ -210,6 +212,9 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 END_SHADER_PARAMETER_STRUCT()
 
 // perf-01 c4: FaceX · FaceY 를 한 패스로 (1 = 합침, 0 = 예전 두 패스 — 같은 빌드에서 A/B 비교용)
+static TAutoConsoleVariable<float> CVarSandGridSubMul(TEXT("r.SandGrid.SubMul"), 1.f, TEXT("SandGrid 서브스텝 수 K = ceil(프레임·A/Cfl·SubMul) + SubAdd (perf-01 k1, 기본 1 · 1). 1.25 · 1 = 예전 — 시간 다 쓴 뒤 Δt = 0 서브스텝이 패스를 다 돎. 1 · 0 은 모자란 프레임에 안쪽 · 바깥 시각이 어긋나 900 s 통계가 2 % 움직임"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridSubAdd(TEXT("r.SandGrid.SubAdd"), 1, TEXT("SandGrid 서브스텝 K 의 더하는 수 (perf-01 k1)"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<float> CVarSandGridCarry(TEXT("r.SandGrid.Carry"), 0.05f, TEXT("SandGrid 남은 시간을 다음 프레임으로 넘김 — 넘기는 상한 (s, 기본 0.05). 0 = 예전 (매 프레임 버림) (perf-01 k1)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarSandGridCflSum(TEXT("r.SandGrid.CflSum"), 0.5f, TEXT("SandGrid (perf-01 f1, 기본 0.5): >0 이면 Δt = 값/(a_x/Δx + a_y/Δy) — KP07 Thm 3.1 증명을 축 가중 볼록 결합으로 (λa+μb ≤ 1/2). 0 = 예전 Cfl·min(Δx/a, Δy/b)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridFaceFuse(TEXT("r.SandGrid.FaceFuse"), 1, TEXT("SandGrid: FaceX/FaceY 를 한 패스로 (1) / 두 패스 (0)"), ECVF_RenderThreadSafe);
 // perf-01 c8: x 줄 분산 풀이 (64 < NX <= 1024) 를 Thomas-PCR 혼합 (SolveHybCS) 으로. 0 = 예전 PCR · 1 = 혼합 (기본, O.SolveX 60 → 18 µs) · 2 = 둘 다 돌려 비교 (다르면 NaN, 결과는 예전 값)
@@ -254,6 +259,7 @@ GRID_SHADER(FSandGridIncCS,    "IncCS")
 GRID_SHADER(FSandGridFaceYCS,  "FaceYCS")
 GRID_SHADER(FSandGridFaceXYCS, "FaceXYCS")
 GRID_SHADER(FSandGridDtCS,     "DtCS")
+GRID_SHADER(FSandGridTimeAddCS, "TimeAddCS")
 GRID_SHADER(FSandGridDrainCS,  "DrainCS")
 GRID_SHADER(FSandGridColArgsCS, "ColArgsCS")
 GRID_SHADER(FSandGridUpdateCS, "UpdateCS")
@@ -868,7 +874,7 @@ void FSandGridGpu::Advance(float FrameTime, int32 MaxSub)
 	int32 K = MaxSub;
 	const float AMax = State->AMaxSeen.load(std::memory_order_relaxed);   // 비동기 readback (1~3 프레임 전) 또는 동기 Download
 	if (AMax > 0.f) { LastAMax = AMax; }
-	if (LastAMax > 0.f) { K = FMath::Clamp(FMath::CeilToInt(FrameTime * LastAMax / Params.Cfl * 1.25f) + 1, 1, MaxSub); }
+	if (LastAMax > 0.f) { K = FMath::Clamp(FMath::CeilToInt(FrameTime * LastAMax / Params.Cfl * CVarSandGridSubMul.GetValueOnGameThread()) + CVarSandGridSubAdd.GetValueOnGameThread(), 1, MaxSub); }
 	LastSubsteps = K;
 	Run(false, FrameTime, K);
 }
@@ -944,8 +950,20 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 				const float Init2[4] = { 0.f, bFixed ? 0.f : DtOrFrame, -1.f, 0.f };   // [2] 은 아래 복사에서 빼고 [3] 최대 파속은 0 으로
 				FRDGBufferRef T2 = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(float), 4), TEXT("SandGrid.TimeInit"));
 				GraphBuilder.QueueBufferUpload(T2, Init2, sizeof(Init2), ERDGInitialDataFlags::None);
+				const float Carry = bFixed ? 0.f : CVarSandGridCarry.GetValueOnRenderThread();
+				if (Carry > 0.f)
+				{
+					// perf-01 k1: 남은 시간 넘김 — K 를 딱 맞게 잡아도 시간을 잃지 않는다
+					FSandGridParams Ta; Ta.TimeRW = GraphBuilder.CreateUAV(Tm);
+					Ta.FrameAdd = DtOrFrame;
+					Ta.CarryMax = Carry;
+					AddGridPass<FSandGridTimeAddCS>(GraphBuilder, RDG_EVENT_NAME("SandGridTimeAdd"), ShaderMap, Ta, FIntVector(1, 1, 1));
+				}
+				else
+				{
 				AddCopyBufferPass(GraphBuilder, Tm, 0, T2, 0, 2 * sizeof(float));
 				AddCopyBufferPass(GraphBuilder, Tm, 3 * sizeof(float), T2, 3 * sizeof(float), sizeof(float));
+				}
 			}
 			FRDGBufferRef NA = GraphBuilder.RegisterExternalBuffer(S->NestA), NB = GraphBuilder.RegisterExternalBuffer(S->NestB);
 			if (OS)
