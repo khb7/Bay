@@ -1409,11 +1409,13 @@ int32 RunWaveMeasure(const FString& Params)
 		// 순수 계산 시간 (최적화 기준): 진단 · 상태 다운로드 없이 프레임 (1/60 s) 만
 		const int32 Nf = FMath::RoundToInt(Secs * 60.f);
 		double GpuO = 0, GpuI = 0, SubO = 0, SubI = 0;
+		const bool bPtSync = FParse::Param(*Params, TEXT("ptsync"));
 		for (int32 f = 0; f < Nf; ++f)
 		{
 			if (Sc.bNest) { Outer.Advance(1.f / 60.f, 64); GpuO += Outer.LastGpuMs(); SubO += Outer.GetLastSubsteps(); }
 			Grid.Advance(1.f / 60.f, 64); GpuI += Grid.LastGpuMs(); SubI += Grid.GetLastSubsteps();
 			FlushRenderingCommands();   // 게임 프레임처럼 렌더 스레드와 한 프레임씩 맞춤 (GPU 는 기다리지 않음 — 서브스텝 수는 비동기 readback, m3-plan p1)
+			if (bPtSync) { float Tt; Grid.DownloadTime(&Tt); }   // -ptsync: 측정 루프처럼 매 프레임 GPU 를 기다림 (measure-time 진단)
 		}
 		Grid.DownloadTime(&T);   // 끝에 한 번 동기 (GPU 가 다 끝날 때까지)
 		const double Wall = FPlatformTime::Seconds() - T0;
@@ -1424,6 +1426,7 @@ int32 RunWaveMeasure(const FString& Params)
 	// 측정 시간 내역 (tools_runtime.md): [0] 120 s 전 · [1] 뒤 — 제출 (Advance) · 동기 내려받기 · 기록 (CPU 진단 · 추가 내려받기)
 	double TmAdv[2] = { 0, 0 }, TmDl[2] = { 0, 0 }, TmRec[2] = { 0, 0 }; int32 TmN[2] = { 0, 0 }, TmRecN[2] = { 0, 0 };
 	double TmRec0 = 0; int32 TmPh = 0; bool bTmRec = false;
+	const bool bDlAll = FParse::Param(*Params, TEXT("dlall"));
 	auto TmEndRec = [&]() { if (bTmRec) { TmRec[TmPh] += FPlatformTime::Seconds() - TmRec0; ++TmRecN[TmPh]; bTmRec = false; } };
 	while (T < Secs)
 	{
@@ -1432,9 +1435,13 @@ int32 RunWaveMeasure(const FString& Params)
 		if (Sc.bNest) { Outer.Advance(1.f / 60.f, 64); }
 		Grid.Advance(1.f / 60.f, 64); SubSumI += Grid.GetLastSubsteps();   // 서브스텝 합 (readback 1–3 프레임 늦음 — 평균엔 충분, perf-01)
 		const double Tm1 = FPlatformTime::Seconds();
-		Grid.Download(W, HU, HV, &T);   // 동기 — 측정용
+		// 기록 안 하는 프레임은 시간 · 최대 파속 (4 float) 만 동기로 — 다음 서브스텝 수가 전체 내려받기와 같아 결과 바이트 동일 (measure-time 4 절).
+		// -dlall: 예전처럼 매 프레임 격자 전체
+		if (bDlAll) { Grid.Download(W, HU, HV, &T); } else { Grid.DownloadTime(&T); }
+		const bool bRecNow = T + 1e-4f >= NextRec;
+		if (bRecNow && !bDlAll) { Grid.Download(W, HU, HV, &T); }
 		TmPh = T > 120.f ? 1 : 0; TmAdv[TmPh] += Tm1 - Tm0; TmDl[TmPh] += FPlatformTime::Seconds() - Tm1; ++TmN[TmPh];
-		if (T + 1e-4f < NextRec) { continue; }
+		if (!bRecNow) { continue; }
 		TmRec0 = FPlatformTime::Seconds(); bTmRec = true;
 		NextRec += 0.1f;
 		if (Sc.G.bMorph && FMath::FloorToInt(T) != FMath::FloorToInt(T - 0.1f))
