@@ -22,6 +22,7 @@ float ThetaY;       // y 재구성 θ (papers D-M7-56)
 uint TanUp;         // 접선 운동량 contact upwind (m3-log #101)
 float ThetaYHMin;   // 그보다 얕거나 반쯤 젖은 칸이 세 칸 중 있으면 θ = 1 (Celeris-WebGPU · Ayog 2021)
 float Cfl;
+float CflSum;   // perf-01 f1: >0 이면 Δt = CflSum/(a_x/Δx + a_y/Δy) — 축별 최대를 AMax[0] · [1] 에 (0 = 예전 min 꼴)
 float HDry;
 float EpsDesing;
 uint  bWetDry;
@@ -84,7 +85,7 @@ StructuredBuffer<float4>   FaceXRO;
 StructuredBuffer<float4>   FaceYRO;
 RWStructuredBuffer<float>  DrainRW;
 StructuredBuffer<float>    DrainRO;
-RWStructuredBuffer<uint>   AMaxRW;   // [0] 최대 a/Δ 의 float 비트 (양수라 uint 순서 = float 순서)
+RWStructuredBuffer<uint>   AMaxRW;   // [0] 최대 a/Δ ([1] = y 축, CflSum 일 때) 의 float 비트 (양수라 uint 순서 = float 순서)
 StructuredBuffer<uint>     AMaxRO;
 RWStructuredBuffer<float>  TimeRW;   // [0] 이번 Δt · [1] 남은 시간 · [2] 쓴 시간 합
 StructuredBuffer<float>    TimeRO;   // [4] 지난 서브스텝 Δt (분산 F* 시간 외삽)
@@ -454,7 +455,7 @@ float4 FaceFlux(uint Axis, int c, uint m, float D, bool bIn = false)   // 경계
 	const float cL = sqrt(Gravity * hL), cR = sqrt(Gravity * hR);
 	const float ap = max(max(uL + cL, uR + cR), 0.f), am = min(min(uL - cL, uR - cR), 0.f);
 	uint D0;
-	InterlockedMax(AMaxRW[0], asuint(max(ap, -am) / D), D0);
+	InterlockedMax(AMaxRW[CflSum > 0.f ? Axis : 0u], asuint(max(ap, -am) / D), D0);
 	float4 F = 0;
 	if (ap - am > 1e-12f)
 	{
@@ -506,7 +507,8 @@ void FaceXYCS(uint3 Tid : SV_DispatchThreadID, uint3 Gid : SV_GroupID)
 [numthreads(1, 1, 1)]
 void DtCS(uint3 Tid : SV_DispatchThreadID)
 {
-	const float A = asfloat(AMaxRO[0]);
+	float A = asfloat(AMaxRO[0]);
+	if (CflSum > 0.f) { A = (A + asfloat(AMaxRO[1])) * (Cfl / CflSum); }   // 같은 Cfl / A 꼴로 — CPU 서브스텝 식도 그대로
 	float Dt = bFixedDt != 0u ? FixedDt : (A > 0.f ? Cfl / A : 1e-3f);
 	const float Rem = TimeRW[1];
 	if (bFixedDt == 0u) { Dt = min(Dt, max(Rem, 0.f)); }

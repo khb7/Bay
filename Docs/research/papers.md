@@ -4880,6 +4880,14 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   2. 판정: 51.2 m 풍파 dy 0.5 의 와도가 vB0.05 cg10 대비 −10 % 안 · 처오름 / setup / 쇄파 통계 · V(x) 변화 < 5 % · 진동 · NaN 없음.
   3. θ_y 2 로도 −10 % 에 못 미치면 (극값 clipping · flux 확산이 주원인) → flux 쪽: y 면의 접선 운동량 확산을 줄이는 Kurganov–Lin / LDCU 형 수정 또는 Thornber 형 저 Froude 보정을 다음 문헌 조사 후 시험. 그래도 안 되면 dy 0.25 (aspect 5).
 
+### D-P8. 2D CFL — 축별 min 꼴에서 합 꼴로 (2026-12-05, perf-01 f1)
+
+- Kurganov & Petrova 2007 (CMS 5(1), 133–160), Theorem 3.1: 2D 양수 보존 조건은 Δt ≤ min(Δx/4a, Δy/4b) 이다 (a, b 는 축별 최대 국소 속도). 증명은 칸 평균을 x 쪽 반 · y 쪽 반으로 나눠 1D 결과 (λa ≤ 1/2, Thm 2.1) 를 쓴다. 그래서 축마다 1/4 이 된다. Remark 3.2: SSP-RK 도 그대로 성립한다. 우리 `Cfl = 0.25` 가 이 조건이다.
+- Bollermann, Chen, Kurganov & Noelle 2013 (JSC, arXiv 1412.3580): Lemma 4.1 — 반쯤 젖은 칸에서는 어떤 유한 CFL 로도 양수를 보장 못 한다. Thm 4.1 — draining time 으로 나가는 플럭스를 자르면 표준 CFL (λa ≤ 1/2) 로 양수가 보장된다. 전역 Δt 는 줄지 않는다 (Remark 4.3). 실험은 CFL = 0.5 로 돌렸다. 우리 `DrainAt` 가 이 방식이다.
+- 합 꼴 유도 (우리): 선형 재구성에서는 칸 평균 = (동+서 면값)/2 = (남+북 면값)/2 가 둘 다 성립한다. 그래서 반반 대신 가중 α = λa/(λa+μb), 1−α 로 나눌 수 있다 (Perthame & Shu 1996 의 1D 분해와 같은 볼록 결합). 각 1D 부분은 (λ/α)a ≤ 1/2 이면 양수이고, 이 조건은 **λa + μb ≤ 1/2** 이다. 반반 (α = 1/2) 이면 KP07 의 1/4 꼴로 돌아간다. 합 꼴 0.5 는 언제나 min 꼴 0.25 보다 Δt 가 같거나 크다 (a/Δx + b/Δy ≤ 2·max). Δx ≪ Δy 인 넓은 격자 (5 cm × 0.5 m) 는 b/Δy 가 작아서 Δt 가 최대 2 배가 된다.
+- 주의: a, b 는 전역 최대를 따로 잡는다 (위치가 달라도 더함 → 보수적). 분산 (바깥) 격자는 Boussinesq 항의 안정 조건이 따로라 손대지 않는다. 바닥 (Exner) · 마찰 · TKE 는 Δt 가 커져도 같은 식으로 풀리므로 900 s 비교로 확인한다.
+- 결정: `r.SandGrid.CflSum` 기본 0.5 (0 = 예전). 900 s 통계 4 종이 같고 지형 차이 ≤ 1.5 mm (1 %). 넓은 격자 GPU 프레임 −1.5 ms, 정사각 기본 격자는 0 (perf-01 f1).
+
 ### D-P7. async compute 겹침 — 격자를 장면과 (2026-12-05, perf-01 a1–a8)
 
 - NVIDIA, *Advanced API Performance: Async Compute and Overlap*: 그림자 맵 래스터는 ZROP/PROP/RASTER 위주라 compute 와 잘 겹친다. 겹침은 warp 점유가 아니라 단위 처리량으로 판단하라고 한다. async 작업은 sync 큐가 의존하기 전에 끝날 만큼 짧게 하라고 한다. https://developer.nvidia.com/blog/advanced-api-performance-async-compute-and-overlap
