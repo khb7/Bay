@@ -1,4 +1,5 @@
 #include "BayPauseMenu.h"
+#include "BaySession.h"
 #include "BaySettingsScreen.h"
 #include "BayUISubsystem.h"
 #include "Blueprint/WidgetTree.h"
@@ -38,7 +39,7 @@ void UBayPauseMenu::BuildTree()
 		{ LOCTEXT("PausePhoto", "사진 모드"), false },
 		{ LOCTEXT("PauseSave", "저장"), false },          // ui-02
 		{ LOCTEXT("PauseSettings", "설정"), true },
-		{ LOCTEXT("PauseTitleScreen", "타이틀로"), false }, // Task 6 이 켜고 확인창에 잇는다 (R2)
+		{ LOCTEXT("PauseTitleScreen", "타이틀로"), true },  // t6 (R2): 확인창 → 예 → UBaySession::ReturnToTitle
 	};
 	for (int32 k = 0; k < (int32)EBayPauseItem::Count; ++k)
 	{
@@ -49,6 +50,20 @@ void UBayPauseMenu::BuildTree()
 			Click = [this]()
 			{
 				if (UBayUISubsystem* Sub = UBayUISubsystem::Get(this)) { Sub->Push(EBayUILayer::Menu, UBaySettingsScreen::StaticClass()); }   // 같은 Menu 층 위로 쌓임
+			};
+		}
+		else if (k == (int32)EBayPauseItem::Title)
+		{
+			Click = [this]()
+			{
+				UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
+				if (!Sub) { return; }
+				TWeakObjectPtr<UBayPauseMenu> Self(this);
+				Sub->Confirm(LOCTEXT("PauseTitleConfirm", "저장하지 않은 변화는 사라집니다"), [Self](bool bYes)
+				{
+					UBaySession* Ses = bYes && Self.IsValid() ? UBaySession::Get(Self.Get()) : nullptr;
+					if (Ses) { Ses->ReturnToTitle(); }   // 다음 틱에 같은 맵을 다시 엶 → 시뮬 없음 → 타이틀
+				});
 			};
 		}
 		Items[k] = MakeButton(Defs[k].Label, FBayStyle::FontBody, MoveTemp(Click), Defs[k].bEnabled);

@@ -1,11 +1,12 @@
 // ui-01a 화면 시험 실행기 — `-game -uiscript=<이름> [-uishot=<폴더>]`.
 //   시나리오 = 단계 (FBayUIStep) 목록. 단계는 프레임마다 불리고 true 면 다음 단계로. 항목마다 `UITEST <이름> PASS|FAIL <이유>`,
 //   끝에 `UITEST DONE <PASS 수>/<전체>` 를 쓰고 게임을 끝낸다. 시나리오 표는 BayUIScript.cpp 의 GScenarios (이름 → 만드는 함수)
+//   t6: 실행기는 GameInstance 서브시스템 — 맵을 다시 열어도 (타이틀 ↔ 해변) 단계가 이어진다. R.World = 지금 게임 월드 (틱마다 갱신)
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Containers/Ticker.h"
-#include "Subsystems/WorldSubsystem.h"
+#include "Subsystems/GameInstanceSubsystem.h"
 #include "BayUIScript.generated.h"
 
 class ABayPlayerController;
@@ -19,6 +20,7 @@ struct FBayUIScriptRun
 	double StepStart = 0.0;       // 지금 단계 시작 (실시간 s)
 	double StepLimit = 30.0;      // 단계 시간 한도 (넘으면 Timeout FAIL). 단계가 늘릴 수 있음 (perf 60 s)
 	bool bStop = false;           // 단계가 켜면 남은 단계를 건너뛰고 끝냄 (예: UI 없는 실행)
+	TArray<TFunction<void()>> Cleanup;   // 끝날 때 (FAIL 로 멈춰도) 부름 — 시나리오가 바꾼 설정을 되돌림
 
 	ABayPlayerController* PC() const;
 	double StepTime() const { return FPlatformTime::Seconds() - StepStart; }
@@ -42,19 +44,19 @@ namespace BayUIInject
 }
 
 UCLASS()
-class UBayUIScriptSubsystem : public UWorldSubsystem
+class UBayUIScriptSubsystem : public UGameInstanceSubsystem
 {
 	GENERATED_BODY()
 
 public:
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
-	virtual void OnWorldBeginPlay(UWorld& World) override;
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
-protected:
-	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override { return WorldType == EWorldType::Game; }
-
 private:
+	/** 첫 게임 맵이 열리면 시작 (예전 월드 서브시스템의 OnWorldBeginPlay 자리 — PostLoadMapWithWorld 는 BeginPlay 뒤) */
+	void OnPostLoadMap(UWorld* World);
+	void Start(UWorld& World);
 	bool Tick(float DeltaTime);
 	void Finish();
 
@@ -62,4 +64,6 @@ private:
 	TArray<FBayUIStep> Steps;
 	int32 StepIdx = 0, ExitFrames = -1;
 	FTSTicker::FDelegateHandle TickHandle;
+	FDelegateHandle MapHandle;
+	bool bStarted = false;
 };

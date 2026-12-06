@@ -5,6 +5,7 @@
 #include "BayInput.h"
 #include "BayStyle.h"
 #include "BayGameUserSettings.h"
+#include "BaySession.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
 #include "Misc/Parse.h"
@@ -274,6 +275,34 @@ namespace BayUITest
 	}
 }
 
+namespace BayUITest
+{
+	// t6: 세션이 정했으면 세션 인자, 아니면 명령줄. 타이틀로 (빈 인자) 는 플래그 실행에서도 시뮬을 안 만든다
+	void SessionDecides()
+	{
+		struct FCase { bool bDecided; const TCHAR* Args; const TCHAR* Cmd; bool bWant; const TCHAR* WantCmd; };
+		const FCase Cases[] = {
+			{ false, TEXT(""), TEXT("-game -sandwaves -nest"), true, TEXT("-game -sandwaves -nest") },    // 플래그 실행
+			{ false, TEXT(""), TEXT("-game -windowed"), false, TEXT("-game -windowed") },                // 플래그 없음 → 타이틀
+			{ true, UBaySession::DefaultBeachArgs, TEXT("-game -windowed"), true, TEXT("-sandwaves -nest") },   // 새 해변
+			{ true, TEXT(""), TEXT("-game -sandwaves -nest"), false, TEXT("") },                         // 플래그 실행에서 타이틀로
+			{ false, TEXT(""), TEXT("-game -sandwaves -sandwavesshot=x"), true, TEXT("-game -sandwaves -sandwavesshot=x") },
+		};
+		FString Why;
+		for (const FCase& C : Cases)
+		{
+			const FString Args(C.Args);   // 돌려받는 포인터가 이 문자열을 가리킴
+			const TCHAR* Got = BayBeachCmd(C.bDecided, Args, C.Cmd);
+			if (FCString::Strcmp(Got ? Got : TEXT("(null)"), C.WantCmd) != 0 || BayWantsSandWaves(Got) != C.bWant)
+			{
+				Why += FString::Printf(TEXT("[%d '%s' '%s' → '%s' 시뮬 %d] "), C.bDecided, C.Args, C.Cmd, Got ? Got : TEXT("(null)"), BayWantsSandWaves(Got));
+			}
+		}
+		if (FCString::Strcmp(UBaySession::DefaultBeachArgs, TEXT("-sandwaves -nest")) != 0) { Why += TEXT("DefaultBeachArgs "); }
+		Report(TEXT("SessionDecides"), Why.IsEmpty(), Why);
+	}
+}
+
 int32 RunBayUITest(const FString& Params)
 {
 	BayUITest::NFail = 0;
@@ -289,6 +318,7 @@ int32 RunBayUITest(const FString& Params)
 	BayUITest::WheelSlots();
 	BayUITest::TextScaleSettings();
 	BayUITest::RemapNames();
+	BayUITest::SessionDecides();
 	if (FParse::Param(*Params, TEXT("uitestfail"))) { BayUITest::Report(TEXT("ForcedFail"), false, TEXT("-uitestfail (종료 코드 시험)")); }
 	UE_LOG(LogBayUITest, Display, TEXT("UITEST 끝: 실패 %d"), BayUITest::NFail);
 	return BayUITest::NFail > 0 ? 1 : 0;

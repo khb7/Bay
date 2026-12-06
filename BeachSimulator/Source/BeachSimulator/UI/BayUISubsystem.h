@@ -1,4 +1,5 @@
 // ui-01a t3 — UI 바탕: 루트 위젯 (레이어 4 단) 을 만들어 첫 로컬 플레이어 뷰포트에 붙이고, Game 층에 HUD 를 올린다.
+//   t6: 시뮬 소스가 없으면 (플래그 없는 실행 · 타이틀로) HUD 대신 타이틀을 Menu 층에.
 //   BayShouldShowUI 가 참일 때만 (-noui · -sandwavesshot · -sandplay · 커맨드릿은 루트 없음). 시뮬 소스 (IBaySimSource) 등록처
 #pragma once
 
@@ -39,6 +40,7 @@ public:
 
 private:
 	void OnPostLoadMap(UWorld* World);
+	void OnPreLoadMap(const FString& MapName);
 	bool Tick(float DeltaTime);
 	/** Menu · Modal 이 떠 있으면 시뮬 멈춤 + Game 입력 뺌, 다 닫히면 되돌림. Game 층만 남게 되면 놀이 입력 설정 (마우스 가둠 · 포커스) 으로 */
 	void UpdateBlocking();
@@ -46,7 +48,7 @@ private:
 	UPROPERTY()
 	TObjectPtr<UBayUIRoot> Root = nullptr;
 	IBaySimSource* SimSource = nullptr;
-	FDelegateHandle MapHandle;
+	FDelegateHandle MapHandle, PreMapHandle;
 	FTSTicker::FDelegateHandle TickHandle;
 	bool bBlocking = false;
 	EBayUILayer LastTop = EBayUILayer::Game;

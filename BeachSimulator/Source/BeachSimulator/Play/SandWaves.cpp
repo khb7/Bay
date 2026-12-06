@@ -32,6 +32,7 @@
 #include "DrawDebugHelpers.h"
 #include "../UI/BayPlayerController.h"
 #include "../UI/BayUISubsystem.h"
+#include "../UI/BaySession.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
 // perf-01 v1: 그림자 드리우는 메시 고르기 (v2: 바깥 바닥이 VSM 래스터의 대부분 −0.91 ms) (비트 1 안쪽 조각·옆 장 · 2 바깥 · 4 후빈 · 8 모래 블록). WPO 메시는 VSM 캐시가 매 프레임 무효
@@ -379,14 +380,16 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 
 bool USandWavesSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
-	return FString(FCommandLine::Get()).Contains(TEXT("-sandwaves"));
+	// ui-01a t6: 명령줄 -sandwaves, 또는 세션이 정한 해변 (타이틀 "새 해변"). 세션은 Outer 월드의 GameInstance 에서 —
+	//   LoadMap 이 SetGameInstance 를 InitWorld (→ 서브시스템 만듦) 앞에서 부른다. 세션이 "타이틀로" 를 정했으면 명령줄 플래그가 있어도 안 만든다
+	return BayWantsSandWaves(BayBeachCmd(UBaySession::Get(Outer), FCommandLine::Get()));
 }
 
 void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 {
 	Super::OnWorldBeginPlay(World);
 	if (!World.IsGameWorld()) { return; }
-	const TCHAR* Cmd = FCommandLine::Get();
+	const TCHAR* Cmd = BayBeachCmd(UBaySession::Get(&World), FCommandLine::Get());   // ui-01a t6: 세션이 정했으면 그 인자 (기본 해변), 아니면 명령줄. 개발 플래그 (t6profile 등) 는 계속 명령줄
 	FWaveScene Sc;
 	BuildWaveScene(Cmd, Sc);
 	NX = Sc.NX; NY = Sc.NY; Dy = Sc.Dy; BCorner = Sc.BCorner; BCellV = Sc.BCellV; H0 = Sc.H0; Hs = Sc.Hs; bZone = Sc.G.FricX > 0.f; Xs0 = (float)Sc.Xs;

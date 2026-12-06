@@ -1,5 +1,6 @@
 #include "BayHud.h"
 #include "UserSettings/EnhancedInputUserSettings.h"
+#include "BayGameUserSettings.h"
 #include "BayPlayerController.h"
 #include "BayStyle.h"
 #include "BayUISubsystem.h"
@@ -141,6 +142,16 @@ void UBayHud::BuildTree()
 		V->AddChildToVerticalBox(HandRow);
 		Place(Panel(V, PanelPad), HAlign_Right, VAlign_Bottom);
 	}
+	// 위 가운데: 처음 안내 (카메라 조작 한 줄) — 보일지는 NativeConstruct 에서
+	{
+		CameraHint = Text(FBayStyle::FontBody, FBayStyle::Ink);
+		CameraHintBox = Panel(CameraHint, FMargin(18.f, 10.f));
+		CameraHintBox->SetVisibility(ESlateVisibility::Collapsed);
+		UOverlaySlot* S = Root->AddChildToOverlay(CameraHintBox);
+		S->SetHorizontalAlignment(HAlign_Center);
+		S->SetVerticalAlignment(VAlign_Top);
+		S->SetPadding(FMargin(FBayStyle::Margin, FBayStyle::Margin * 4.f, FBayStyle::Margin, 0.f));
+	}
 	Root->SetVisibility(ESlateVisibility::HitTestInvisible);
 	WidgetTree->RootWidget = Root;
 }
@@ -162,6 +173,8 @@ void UBayHud::NativeConstruct()
 	}
 	ShownSec = ShownBrushCm = ShownTide = -1;
 	ShownFill = -1.f;
+	const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+	SetCameraHint(GS && !GS->bSeenCameraHint);
 	RefreshTools();
 }
 
@@ -176,6 +189,22 @@ void UBayHud::NativeDestruct()
 	if (UEnhancedInputUserSettings* US = BoundUS.Get()) { US->OnSettingsChanged.RemoveDynamic(this, &UBayHud::OnInputSettingsChanged); }
 	BoundUS.Reset();
 	Super::NativeDestruct();
+}
+
+bool UBayHud::IsCameraHintShown() const
+{
+	return bCameraHint && CameraHintBox && CameraHintBox->GetVisibility() != ESlateVisibility::Collapsed;
+}
+
+FText UBayHud::GetCameraHintText() const
+{
+	return CameraHintText;
+}
+
+void UBayHud::SetCameraHint(bool bShow)
+{
+	bCameraHint = bShow;
+	if (CameraHintBox) { CameraHintBox->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed); }
 }
 
 bool UBayHud::IsSlotMuted(EBayTool T) const
@@ -202,6 +231,9 @@ void UBayHud::RefreshTools()
 		US->OnSettingsChanged.AddUniqueDynamic(this, &UBayHud::OnInputSettingsChanged);
 		BoundUS = US;
 	}
+	// 처음 안내: 장치별 글자 (재지정 반영 — 여러 키 묶음은 정적 글자)
+	CameraHintText = FText::Format(LOCTEXT("HudCameraHint", "{0} 이동 · {1} 둘러보기"), BayHintGlyph(US, TEXT("Move"), ShownDevice), BayHintGlyph(US, TEXT("Look"), ShownDevice));
+	if (CameraHint) { CameraHint->SetText(CameraHintText); }
 	const FBayToolSlot& S = BayToolSlot(ShownTool);
 	for (int32 a = 0; a < 2; ++a)
 	{
@@ -222,6 +254,17 @@ void UBayHud::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 	{
 		const ABayPlayerController* PC = BayPC();
 		if (PC && PC->GetInputUserSettings()) { RefreshTools(); }   // 입력 설정이 HUD 보다 늦게 생긴 경우 (한 번)
+	}
+	// 처음 안내: 카메라를 처음 움직이면 (이동 · 둘러보기 — 메뉴가 떠 있으면 묶음이 비어 안 걸림) 끄고 저장
+	if (bCameraHint)
+	{
+		const ABayPlayerController* PC = BayPC();
+		const FBayInputFrame* F = PC ? &PC->GetFrame() : nullptr;
+		if (F && (!F->Move.IsNearlyZero() || !F->Look.IsNearlyZero()))
+		{
+			SetCameraHint(false);
+			if (UBayGameUserSettings* GS = UBayGameUserSettings::Get()) { GS->bSeenCameraHint = true; GS->SaveSettings(); }
+		}
 	}
 	const UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
 	const IBaySimSource* Src = Sub ? Sub->GetSimSource() : nullptr;

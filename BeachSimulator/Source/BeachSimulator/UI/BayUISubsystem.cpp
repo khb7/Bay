@@ -2,6 +2,7 @@
 #include "BayConfirm.h"
 #include "BayHud.h"
 #include "BayPlayerController.h"
+#include "BayTitleScreen.h"
 #include "BayToolModel.h"
 #include "CommonActivatableWidget.h"
 #include "Engine/Engine.h"
@@ -23,6 +24,7 @@ void UBayUISubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	if (BayShouldShowUI(IsRunningCommandlet(), FCommandLine::Get()))
 	{
 		MapHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &UBayUISubsystem::OnPostLoadMap);
+		PreMapHandle = FCoreUObjectDelegates::PreLoadMap.AddUObject(this, &UBayUISubsystem::OnPreLoadMap);
 		TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UBayUISubsystem::Tick));
 	}
 }
@@ -30,6 +32,7 @@ void UBayUISubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void UBayUISubsystem::Deinitialize()
 {
 	FCoreUObjectDelegates::PostLoadMapWithWorld.Remove(MapHandle);
+	FCoreUObjectDelegates::PreLoadMap.Remove(PreMapHandle);
 	FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
 	if (Root) { Root->RemoveFromParent(); }
 	Root = nullptr;
@@ -47,8 +50,23 @@ void UBayUISubsystem::OnPostLoadMap(UWorld* World)
 	if (!PC) { UE_LOG(LogBayUI, Warning, TEXT("ui-01a: 로컬 플레이어 컨트롤러 없음 — UI 안 붙임")); return; }
 	Root = CreateWidget<UBayUIRoot>(PC, UBayUIRoot::StaticClass(), TEXT("BayUIRoot"));
 	Root->AddToPlayerScreen(0);   // 슬레이트가 여기서 만들어진다 → 층이 생김
-	Push(EBayUILayer::Game, UBayHud::StaticClass());
-	UE_LOG(LogBayUI, Display, TEXT("ui-01a: UI 루트 · HUD 붙임 (%s)"), *World->GetMapName());
+	// t6: 시뮬 (해변) 이 있으면 HUD, 없으면 타이틀 (플래그 없는 실행 · 타이틀로). 시뮬은 BeginPlay 에서 등록 — PostLoadMapWithWorld 는 그 뒤
+	if (SimSource)
+	{
+		Push(EBayUILayer::Game, UBayHud::StaticClass());
+		UE_LOG(LogBayUI, Display, TEXT("ui-01a: UI 루트 · HUD 붙임 (%s)"), *World->GetMapName());
+	}
+	else
+	{
+		Push(EBayUILayer::Menu, UBayTitleScreen::StaticClass());   // 막음 (Game 입력 뺌) — 멈출 시뮬은 없음
+		UE_LOG(LogBayUI, Display, TEXT("ui-01a: UI 루트 · 타이틀 붙임 (%s · 시뮬 없음)"), *World->GetMapName());
+	}
+}
+
+void UBayUISubsystem::OnPreLoadMap(const FString& MapName)
+{
+	// 맵을 바꾸면 예전 시뮬은 곧 사라진다 — 새 맵의 SandWaves 가 BeginPlay 에서 다시 등록 (안 하면 타이틀). Deinitialize 의 해제에 기대지 않음
+	SimSource = nullptr;
 }
 
 UCommonActivatableWidget* UBayUISubsystem::Push(EBayUILayer L, TSubclassOf<UCommonActivatableWidget> C)

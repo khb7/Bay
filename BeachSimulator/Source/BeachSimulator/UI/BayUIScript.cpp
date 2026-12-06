@@ -4,6 +4,8 @@
 #include "BayHud.h"
 #include "BayPauseMenu.h"
 #include "BaySettingsScreen.h"
+#include "BaySession.h"
+#include "BayTitleScreen.h"
 #include "BayStyle.h"
 #include "BayPlayerController.h"
 #include "BayToolModel.h"
@@ -26,6 +28,8 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "UObject/UObjectGlobals.h"
+#include "Engine/GameInstance.h"
 #include "Slate/SceneViewport.h"
 #include "UnrealClient.h"
 #include "Widgets/SWindow.h"
@@ -883,6 +887,210 @@ namespace
 		});
 	}
 
+	// ---- 시나리오: title — 플래그 없이 (Task 6): 타이틀 (Menu · 시뮬 없음) → 새 해변 (같은 맵 다시 · 시뮬 · Game) → 처음 안내 (장치별 글자 · W 로 사라짐 · 저장)
+	//      → Esc · 타이틀로 · 확인 예 → 타이틀 → 다시 새 해변 (안내 안 뜸). 시작 때 bSeenCameraHint 를 지우고 끝에 원래 값으로 되돌려 저장 (실행 순서 무관) ----
+	bool IsTitleUp(const FBayUIScriptRun& R)
+	{
+		const UBayUISubsystem* Sub = UISub(R);
+		return Sub && Sub->TopActiveLayer() == EBayUILayer::Menu && ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu) && !Sub->GetSimSource() && !R.World->GetSubsystem<USandWavesSubsystem>();
+	}
+
+	FString TitleState(const FBayUIScriptRun& R)
+	{
+		const UBayUISubsystem* Sub = UISub(R);
+		return FString::Printf(TEXT("맵 %s · 층 %d · 타이틀 %d · 시뮬 소스 %d · SandWaves %d · HUD %d"), *R.World->GetMapName(), (int32)TopLayer(R),
+			ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu) != nullptr, Sub && Sub->GetSimSource(), R.World->GetSubsystem<USandWavesSubsystem>() != nullptr, Hud(R) != nullptr);
+	}
+
+	/** 맵이 다시 열려 (월드가 바뀜) Pred 가 참이 될 때까지 (맵 읽기 포함 최대 120 s) */
+	FBayUIStep UntilNewWorld(const TCHAR* Name, TSharedRef<UWorld*> Old, TFunction<bool(FBayUIScriptRun&)> Pred)
+	{
+		return [Name, Old, Pred](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame == 0) { R.StepLimit = 150.0; }
+			if (R.World != *Old && R.PC() && R.PC()->GetInputSet() && Pred(R)) { return true; }
+			if (R.StepTime() < 120.0) { return false; }
+			R.Check(Name, false, FString::Printf(TEXT("120 s 안에 안 됨 (월드 바뀜 %d · %s)"), R.World != *Old, *TitleState(R)));
+			R.bStop = true;
+			return true;
+		};
+	}
+
+	/** Esc → 일시정지 "타이틀로" → 확인 (글) → 예 → 맵 다시 → 타이틀 · 시뮬 없음 · 세션 해변 없음 */
+	void AddBackToTitle(TArray<FBayUIStep>& S, const TCHAR* Name, TSharedRef<UWorld*> Old)
+	{
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(Name, [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr; }));
+		S.Add(Click(TEXT("ClickTitleItem"), [](FBayUIScriptRun& R) -> UWidget* { const UBayPauseMenu* P = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu); return P ? P->GetItem(EBayPauseItem::Title) : nullptr; }));
+		S.Add(Until(Name, [](FBayUIScriptRun& R) { return ActiveOn<UBayConfirm>(R, EBayUILayer::Modal) != nullptr; }));
+		S.Add([Name](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 3) { return false; }
+			const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal);
+			const FString M = C ? C->GetMessage().ToString() : FString();
+			if (M != TEXT("저장하지 않은 변화는 사라집니다")) { R.Check(Name, false, FString::Printf(TEXT("확인 글 '%s'"), *M)); }
+			R.Shot(TEXT("title_confirm"));
+			return true;
+		});
+		S.Add([Old](FBayUIScriptRun& R) { *Old = R.World; return true; });
+		S.Add(Click(TEXT("ClickYes"), [](FBayUIScriptRun& R) -> UWidget* { const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal); return C ? C->GetYes() : nullptr; }));
+		S.Add(UntilNewWorld(Name, Old, [](FBayUIScriptRun& R) { return IsTitleUp(R); }));
+		S.Add([Name](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 10) { return false; }
+			const UBaySession* Ses = UBaySession::Get(R.World);
+			R.Check(Name, IsTitleUp(R) && !Hud(R) && Ses && !Ses->HasBeach() && UISub(R)->IsBlocking(), FString::Printf(TEXT("%s · 세션 해변 %d"), *TitleState(R), Ses && Ses->HasBeach()));
+			R.Shot(TEXT("title_back"));
+			return true;
+		});
+	}
+
+	void BuildTitle(TArray<FBayUIStep>& S)
+	{
+		TSharedRef<UWorld*> Old = MakeShared<UWorld*>(nullptr);
+		auto ClickTitle = [](const TCHAR* Name, EBayTitleItem I)
+		{
+			return Click(Name, [I](FBayUIScriptRun& R) -> UWidget* { const UBayTitleScreen* T = ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu); return T ? T->GetItem(I) : nullptr; });
+		};
+		auto RememberWorld = [Old](FBayUIScriptRun& R) { *Old = R.World; return true; };
+		S.Add(WaitReady(3.0));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			// 앞 실행이 남긴 "본 적 있음" 을 지움 (끝에 실행기가 원래 값으로 되돌림 — Start 의 Cleanup)
+			UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			if (GS) { GS->bSeenCameraHint = false; GS->SaveSettings(); }
+			if (InputUS(R) && BayCurrentKey(InputUS(R), TEXT("Primary")) != EKeys::LeftMouseButton) { BayResetRemaps(InputUS(R)); }
+			BayUIInject::MouseMove(ViewSize(R) * 0.5);   // 장치 = 마우스 · 키보드
+			return true;
+		});
+		// 1. 시작 → 타이틀 (Menu) · 시뮬 없음 · HUD 없음 · 이어하기 비활성
+		S.Add([](FBayUIScriptRun& R)
+		{
+			if (!IsTitleUp(R) && R.StepFrame < 60) { return false; }
+			const UBayTitleScreen* T = ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu);
+			auto On = [T](EBayTitleItem I) { const UBayButton* B = T ? T->GetItem(I) : nullptr; return B ? (int32)B->GetIsEnabled() : -1; };
+			const bool bItems = On(EBayTitleItem::NewBeach) == 1 && On(EBayTitleItem::Continue) == 0 && On(EBayTitleItem::Settings) == 1 && On(EBayTitleItem::Quit) == 1;
+			R.Check(TEXT("TitleShown"), IsTitleUp(R) && !Hud(R) && bItems && UISub(R)->IsBlocking(),
+				FString::Printf(TEXT("%s · 항목 켜짐 %d %d %d %d (기대 1 0 1 1) · 막음 %d"), *TitleState(R), On(EBayTitleItem::NewBeach), On(EBayTitleItem::Continue), On(EBayTitleItem::Settings), On(EBayTitleItem::Quit), UISub(R) && UISub(R)->IsBlocking()));
+			R.Shot(TEXT("title"));
+			return true;
+		});
+		S.Add(Wait(5));
+		// 2. 새 해변 → 같은 맵 다시 → 시뮬 · Game 층 · 5 s 뒤 시뮬 4 s 넘음
+		S.Add(RememberWorld);
+		S.Add(ClickTitle(TEXT("ClickNewBeach"), EBayTitleItem::NewBeach));
+		S.Add(UntilNewWorld(TEXT("StartsBeach"), Old, [](FBayUIScriptRun& R) { return UISub(R) && UISub(R)->GetSimSource() && Hud(R); }));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			if (R.StepTime() < 5.0) { return false; }
+			const UBayUISubsystem* Sub = UISub(R);
+			const UBaySession* Ses = UBaySession::Get(R.World);
+			FBayHudData D;
+			if (Sub && Sub->GetSimSource()) { Sub->GetSimSource()->GetHudData(D); }
+			const bool bOk = Sub && Sub->GetSimSource() && R.World->GetSubsystem<USandWavesSubsystem>() && Sub->TopActiveLayer() == EBayUILayer::Game && !ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu)
+				&& D.SimTime > 4.f && Ses && Ses->HasBeach() && Ses->GetBeachArgs() == UBaySession::DefaultBeachArgs && !Sub->IsBlocking();
+			R.Check(TEXT("StartsBeach"), bOk, FString::Printf(TEXT("%s · 시뮬 %.2f s · 세션 인자 '%s' · 막음 %d"), *TitleState(R), D.SimTime, Ses ? *Ses->GetBeachArgs() : TEXT("(없음)"), Sub && Sub->IsBlocking()));
+			return true;
+		});
+		// 3. 처음 안내: 마우스 글자 → 패드로 바꾸면 패드 글자 → 마우스로 → W 1 초 → 사라짐 · 저장
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayHud* H = Hud(R);
+			const FString T = H ? H->GetCameraHintText().ToString() : FString();
+			if (!(H && H->IsCameraHintShown() && T.Contains(TEXT("WASD"))) && R.StepFrame < 30) { return false; }
+			R.Check(TEXT("CameraHintShown"), H && H->IsCameraHintShown() && T.Contains(TEXT("WASD")) && T.Contains(TEXT("가운데 끌기")), FString::Printf(TEXT("보임 %d · '%s'"), H && H->IsCameraHintShown(), *T));
+			R.Shot(TEXT("camera_hint"));
+			return true;
+		});
+		S.Add(Wait(5));   // 스크린샷은 다음 그림에서 — 장치를 바꾸기 전에
+		S.Add([](FBayUIScriptRun& R)
+		{
+			BayUIInject::Key(EKeys::Gamepad_RightTrigger, true);   // 패드로 (디지털 누름만 — 아날로그 축이 없어 도구가 안 먹고 카메라도 안 움직임)
+			return true;
+		});
+		S.Add([](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame == 1) { BayUIInject::Key(EKeys::Gamepad_RightTrigger, false); }
+			if (R.StepFrame < 1) { return false; }
+			const UBayHud* H = Hud(R);
+			const FString T = H ? H->GetCameraHintText().ToString() : FString();
+			const bool bOk = H && H->IsCameraHintShown() && T.Contains(TEXT("왼 스틱")) && T.Contains(TEXT("오른 스틱"));
+			if (!bOk && R.StepFrame < 30) { return false; }
+			R.Check(TEXT("CameraHintDevice"), bOk, FString::Printf(TEXT("장치 %d · 보임 %d · '%s'"), (int32)R.PC()->GetDevice(), H && H->IsCameraHintShown(), *T));
+			R.Shot(TEXT("camera_hint_pad"));
+			return true;
+		});
+		S.Add(Wait(5));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			BayUIInject::MouseMove(ViewSize(R) * 0.5);   // 마우스로 되돌림 (움직임 아님 — 둘러보기는 가운데 끌기)
+			return true;
+		});
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayHud* H = Hud(R);
+			const bool bBack = R.PC()->GetDevice() == EBayDevice::MouseKeyboard && H && H->IsCameraHintShown() && H->GetCameraHintText().ToString().Contains(TEXT("WASD"));
+			if (!bBack && R.StepFrame < 30) { BayUIInject::MouseMove(ViewSize(R) * 0.5 + FVector2D(R.StepFrame % 2 ? 3.0 : -3.0, 0.0)); return false; }
+			if (!bBack) { R.Check(TEXT("CameraHintDevice"), false, TEXT("마우스로 돌아와도 글자가 안 바뀜 · 또는 안내가 사라짐")); }
+			BayUIInject::Key(EKeys::W, true);
+			return true;
+		});
+		S.Add([](FBayUIScriptRun& R)
+		{
+			if (R.StepTime() < 1.0) { return false; }
+			BayUIInject::Key(EKeys::W, false);
+			return true;
+		});
+		S.Add(Wait(5));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayHud* H = Hud(R);
+			const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			bool bIni = false;
+			GConfig->GetBool(TEXT("/Script/BeachSimulator.BayGameUserSettings"), TEXT("bSeenCameraHint"), bIni, GGameUserSettingsIni);
+			R.Check(TEXT("CameraHintOnce"), H && !H->IsCameraHintShown() && GS && GS->bSeenCameraHint && bIni,
+				FString::Printf(TEXT("보임 %d · 설정 %d · ini %d"), H && H->IsCameraHintShown(), GS && GS->bSeenCameraHint, bIni));
+			R.Shot(TEXT("camera_hint_gone"));
+			return true;
+		});
+		// 4. Esc → 타이틀로 → 확인 (글) → 예 → 타이틀 · 시뮬 없음
+		AddBackToTitle(S, TEXT("BackToTitle"), Old);
+		// 5. 다시 새 해변 → 시뮬 돎 · 안내 안 뜸 (본 적 있음)
+		S.Add(RememberWorld);
+		S.Add(ClickTitle(TEXT("ClickNewBeach"), EBayTitleItem::NewBeach));
+		S.Add(UntilNewWorld(TEXT("BeachAgain"), Old, [](FBayUIScriptRun& R) { return UISub(R) && UISub(R)->GetSimSource() && Hud(R); }));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			if (R.StepTime() < 3.0) { return false; }
+			const UBayUISubsystem* Sub = UISub(R);
+			FBayHudData D;
+			if (Sub && Sub->GetSimSource()) { Sub->GetSimSource()->GetHudData(D); }
+			const UBayHud* H = Hud(R);
+			R.Check(TEXT("BeachAgain"), Sub && Sub->TopActiveLayer() == EBayUILayer::Game && D.SimTime > 2.f && H && !H->IsCameraHintShown(),
+				FString::Printf(TEXT("%s · 시뮬 %.2f s · 안내 보임 %d"), *TitleState(R), D.SimTime, H && H->IsCameraHintShown()));
+			return true;
+		});
+		S.Add(Wait(3));
+	}
+
+	// ---- 시나리오: flagtitle — 플래그 실행 (`-sandwaves -nest`) 은 타이틀 없이 바로 해변, 거기서 타이틀로 → 명령줄 플래그가 있어도 타이틀 (세션이 정함) ----
+	void BuildFlagTitle(TArray<FBayUIStep>& S)
+	{
+		TSharedRef<UWorld*> Old = MakeShared<UWorld*>(nullptr);
+		S.Add(WaitReady(4.0));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayUISubsystem* Sub = UISub(R);
+			const UBaySession* Ses = UBaySession::Get(R.World);
+			R.Check(TEXT("FlagNoTitle"), Sub && Sub->GetSimSource() && Hud(R) && TopLayer(R) == EBayUILayer::Game && !ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu) && Ses && !Ses->HasDecided(),
+				FString::Printf(TEXT("%s · 세션 정함 %d"), *TitleState(R), Ses && Ses->HasDecided()));
+			BayUIInject::MouseMove(ViewSize(R) * 0.5);
+			return true;
+		});
+		S.Add(Wait(3));
+		AddBackToTitle(S, TEXT("FlagBackToTitle"), Old);
+	}
+
 	struct FBayUIScenario { const TCHAR* Name; void (*Build)(TArray<FBayUIStep>&); };
 	/** 시나리오 표 — 뒤 Task 가 hud · wheel · pause · title 을 더한다 */
 	const FBayUIScenario GScenarios[] = {
@@ -894,6 +1102,8 @@ namespace
 		{ TEXT("perf"), &BuildPerf },
 		{ TEXT("pause"), &BuildPause },
 		{ TEXT("persist"), &BuildPersist },
+		{ TEXT("title"), &BuildTitle },
+		{ TEXT("flagtitle"), &BuildFlagTitle },
 	};
 }
 
@@ -902,17 +1112,35 @@ namespace
 bool UBayUIScriptSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
 	FString Name;
-	return FParse::Value(FCommandLine::Get(), TEXT("uiscript="), Name) && Super::ShouldCreateSubsystem(Outer);
+	return !IsRunningCommandlet() && FParse::Value(FCommandLine::Get(), TEXT("uiscript="), Name) && Super::ShouldCreateSubsystem(Outer);
 }
 
-void UBayUIScriptSubsystem::OnWorldBeginPlay(UWorld& World)
+void UBayUIScriptSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
-	Super::OnWorldBeginPlay(World);
+	Super::Initialize(Collection);
+	MapHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &UBayUIScriptSubsystem::OnPostLoadMap);
+}
+
+void UBayUIScriptSubsystem::OnPostLoadMap(UWorld* World)
+{
+	if (!World || World->GetGameInstance() != GetGameInstance() || !World->IsGameWorld()) { return; }
+	Run.World = World;
+	if (!bStarted) { Start(*World); }
+}
+
+void UBayUIScriptSubsystem::Start(UWorld& World)
+{
+	bStarted = true;
 	const TCHAR* Cmd = FCommandLine::Get();
 	FString Name;
 	FParse::Value(Cmd, TEXT("uiscript="), Name);
 	FParse::Value(Cmd, TEXT("uishot="), Run.ShotDir);
 	Run.World = &World;
+	// 시나리오가 처음 안내를 보고 · 지워도 (카메라를 움직이면 참이 됨) 실행 뒤엔 원래 값 — 실행 순서 무관, 사용자 설정을 안 남김
+	if (const UBayGameUserSettings* GS = UBayGameUserSettings::Get())
+	{
+		Run.Cleanup.Add([Seen0 = GS->bSeenCameraHint]() { if (UBayGameUserSettings* G = UBayGameUserSettings::Get(); G && G->bSeenCameraHint != Seen0) { G->bSeenCameraHint = Seen0; G->SaveSettings(); } });
+	}
 	for (const FBayUIScenario& Sc : GScenarios)
 	{
 		if (Name.Equals(Sc.Name, ESearchCase::IgnoreCase)) { Sc.Build(Steps); }
@@ -931,12 +1159,15 @@ void UBayUIScriptSubsystem::OnWorldBeginPlay(UWorld& World)
 
 void UBayUIScriptSubsystem::Deinitialize()
 {
+	FCoreUObjectDelegates::PostLoadMapWithWorld.Remove(MapHandle);
 	FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
 	Super::Deinitialize();
 }
 
 void UBayUIScriptSubsystem::Finish()
 {
+	for (TFunction<void()>& F : Run.Cleanup) { F(); }
+	Run.Cleanup.Reset();
 	UE_LOG(LogBayUIScript, Display, TEXT("UITEST DONE %d/%d"), Run.NPass, Run.NTotal);
 	ExitFrames = 10;   // 마지막 스크린샷이 써질 프레임을 남긴다
 }
@@ -948,6 +1179,7 @@ bool UBayUIScriptSubsystem::Tick(float DeltaTime)
 		if (--ExitFrames < 0) { FPlatformMisc::RequestExit(false); return false; }
 		return true;
 	}
+	Run.World = GetGameInstance()->GetWorld();   // 맵을 다시 열면 새 월드
 	if (StepIdx >= Steps.Num()) { Finish(); return true; }
 	if (Run.bStop) { Finish(); return true; }
 	if (Run.StepTime() > Run.StepLimit)

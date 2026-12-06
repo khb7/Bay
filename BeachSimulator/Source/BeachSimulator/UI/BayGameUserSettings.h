@@ -1,5 +1,5 @@
 // ui-01a t5 — 게임 사용자 설정 (UGameUserSettings 하위, DefaultEngine.ini GameUserSettingsClassName). GameUserSettings.ini 에 저장.
-//   TextScale = 글자 배율 (0.8 · 1.0 · 1.25 · 1.5, 기본 1) — 읽거나 적용할 때 FBayStyle::SetTextScale 로 밀어 넣는다. ObserveColorScheme = ui-03 자리
+//   t6: bSeenCameraHint = 처음 안내를 봤나. TextScale = 글자 배율 (0.8 · 1.0 · 1.25 · 1.5, 기본 1) — 읽거나 적용할 때 FBayStyle::SetTextScale 로 밀어 넣는다. ObserveColorScheme = ui-03 자리
 #pragma once
 
 #include "CoreMinimal.h"
@@ -32,6 +32,10 @@ public:
 	/** 관찰 모드 색 (ui-03 자리 — 설정 화면에선 비활성) */
 	UPROPERTY(Config)
 	int32 ObserveColorScheme = 0;
+
+	/** ui-01a t6: 처음 안내 (카메라 조작 한 줄) 를 본 적 있음 — 해변에서 처음 카메라를 움직이면 참 + 저장. 설정 "기본값" 과 상관없는 진행 기록이라 SetToDefaults 가 안 건드림 */
+	UPROPERTY(Config)
+	bool bSeenCameraHint = false;
 
 protected:
 	UPROPERTY(Config)
