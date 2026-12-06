@@ -26,7 +26,7 @@ namespace
 		return bOn ? FSlateRoundedBoxBrush(FBayStyle::Paper, 8.f, FBayStyle::Accent, 3.f) : FSlateRoundedBoxBrush(FBayStyle::Paper, 8.f, FBayStyle::Paper, 3.f);
 	}
 
-	bool SlotHasAvailable(EBayTool T)
+	bool WheelSlotHasAvailable(EBayTool T)
 	{
 		const FBayToolSlot& S = BayToolSlot(T);
 		return S.bAvailable[0] || S.bAvailable[1];
@@ -154,14 +154,14 @@ void UBayToolWheel::Refresh()
 	for (int32 k = 0; k < (int32)EBayTool::Count; ++k)
 	{
 		if (!SlotBox[k]) { continue; }
-		const bool bAvail = SlotHasAvailable((EBayTool)k);
+		const bool bAvail = WheelSlotHasAvailable((EBayTool)k);
 		SlotBox[k]->SetBrush(CellBrush(k == On));
 		SlotText[k]->SetColorAndOpacity(FSlateColor(!bAvail ? FBayStyle::InkMuted : k == On ? FBayStyle::Accent : FBayStyle::Ink));
 	}
 	if (CenterName)
 	{
 		CenterName->SetText(BayToolSlot((EBayTool)On).Name);
-		CenterNote->SetText(SlotHasAvailable((EBayTool)On) ? FText::GetEmpty() : LOCTEXT("WheelNotReady", "준비 중"));
+		CenterNote->SetText(WheelSlotHasAvailable((EBayTool)On) ? FText::GetEmpty() : LOCTEXT("WheelNotReady", "준비 중"));
 	}
 }
 

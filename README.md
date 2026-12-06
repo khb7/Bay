@@ -72,11 +72,27 @@ AI(Claude Code)와 함께 만들면서, 결과를 그대로 받지 않고 근거
 Unreal Engine 5.8 과 Visual Studio C++ 도구가 필요합니다. `BeachSimulator/BeachSimulator.uproject` 를 빌드한 뒤 실행합니다.
 
 ```bash
-UnrealEditor.exe BeachSimulator/BeachSimulator.uproject -game -sandwaves -nest
+UnrealEditor.exe BeachSimulator/BeachSimulator.uproject -game
 ```
 
-- **조작:** WASD · QE 이동, Shift 빠르게, 가운데 버튼 끌기로 둘러보기, 좌클릭 파기, 우클릭 쌓기, F 물붓기, 휠 반지름
+- **플래그 없이 실행하면 타이틀 화면**이 뜨고, "새 해변" 을 누르면 기본 해변 (`-sandwaves -nest`) 으로 들어갑니다. `-sandwaves -nest` 를 직접 붙이면 타이틀 없이 바로 해변입니다. 화면 UI 를 끄려면 `-noui` 입니다.
 - **모래 지형:** 게임에서는 기본으로 켜집니다. 끄려면 `-nomorph`, 부유사까지 켜려면 `-sus`를 씁니다.
+
+### 조작
+
+도구는 6 칸 (삽 · 형틀 · 손 · 조각칼 · 물 · 마감) 입니다. 지금 쓸 수 있는 것은 삽 (파기 · 쌓기) 과 물 (붓기) 이고, 나머지는 칸만 보이고 비활성입니다. 마지막으로 쓴 장치에 맞춰 화면 힌트 글자가 바뀌고, 설정 → 조작에서 키를 다시 지정할 수 있습니다.
+
+| 동작 | 마우스 · 키보드 | 패드 |
+|---|---|---|
+| 이동 (앞뒤 좌우 · 상하) | WASD · Q/E | 왼 스틱 · 십자 위/아래 |
+| 둘러보기 | 가운데 버튼 끌기 | 오른 스틱 |
+| 빠르게 (카메라 · 세기 ×3) | Shift | 왼 스틱 누르기 |
+| 주 동작 (삽 = 파기 · 물 = 붓기) | 좌클릭 | RT |
+| 보조 동작 (삽 = 쌓기) | 우클릭 | LT |
+| 브러시 반지름 | 휠 | 십자 좌/우 |
+| 도구 고르기 | 1–6 | LB / RB |
+| 도구 원형 메뉴 (누르는 동안) | Tab | Y |
+| 일시정지 · 설정 | Esc | Menu |
 
 화면 없이 파도를 측정하고 분석하려면:
 
