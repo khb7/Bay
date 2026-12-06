@@ -1,0 +1,46 @@
+# UI 뼈대 레퍼런스 (2026-12-06 조사)
+
+> 목적: 출시 기준 UI 뼈대(레이어 · 입력 · 화면 흐름)를 짜기 전 참고 자료 정리.
+> ✓ = 1 차 자료 (공식 문서 · 개발자 발언) 이번 조사에서 확인, △ = 2 차 (리뷰 · 블로그) 또는 이번에 원문 확인 안 함.
+> 전제 (system-design.md §1): 목표 · 점수 없는 샌드박스, 캐릭터 없는 자유 카메라, 연속 브러시 도구 11 종, UE5.
+
+## 1. 엔진 구조 — 뼈대 자체
+
+| 자료 | 내용 | 우리에게 |
+|---|---|---|
+| **CommonUI 입력 기초 / 입력 기술 가이드** (Epic) ✓ | Activatable Widget 트리로 입력 라우팅. 화면 맨 위 위젯만 입력 받음. 비활성 위젯은 라우팅 대상 아님. 위젯별 `GetDesiredInputConfig` (게임/메뉴/둘 다), 비활성 시 이전 설정 복원. Back 동작 자동 처리 | 도구 사용(게임 입력) ↔ 팔레트 · 일시정지(메뉴 입력) 전환의 근간. 지금 `IsInputKeyDown` 직접 폴링 구조를 Enhanced Input + CommonUI 로 옮길지 결정 필요 |
+| **CommonUI 개요** (Epic) ✓ | 멀티플랫폼(마우스 · 패드) UI, 입력 장치별 버튼 아이콘 자동 교체 | 패드 지원 여부와 직결 |
+| **Lyra 샘플 UI 구조** (x157 노트 △, Epic Lyra 문서 ✓) | UI Policy → 전체 레이아웃 1 개 + 우선순위 레이어 (Game → GameMenu → Menu → Modal). 입력은 활성 위젯이 있는 가장 높은 레이어로, 아무도 안 잡으면 Enhanced Input 으로 게임에 전달. UIExtension = HUD 슬롯을 GameplayTag 로 지정, 위젯은 갈아끼움 | 레이어 4 단 구조를 그대로 빌려올 후보. UIExtension 은 도구 11 종의 도구별 HUD 조각(브러시 옵션 등) 갈아끼우기에 맞음. GameFeature 까지는 과함 |
+
+## 2. 같은 장르 — "장난감" 빌더의 UI
+
+| 자료 | 내용 | 우리에게 |
+|---|---|---|
+| **Townscaper** (Stålberg, PC Gamer 인터뷰 ✓) | 스스로 "게임이 아니라 장난감". 조작 = 놓기 · 지우기 · 색 고르기뿐, "radically casual". 후속작들은 UI 옵션 · 도구 · 제스처가 더 많다고 지적 | 도구 11 종은 이미 Townscaper 보다 복잡 → 도구 고르기 UI 가 가장 큰 설계 과제 |
+| **Tiny Glade** (리뷰 · 기사 △) | 글자 대신 아이콘 HUD, 튜토리얼 대신 만지며 발견. 시작 시 카메라 조작만 안내. "디오라마 장난감 상자" | 아이콘 중심 · 최소 HUD 의 직접 선례. 단 "제한적으로 느껴진다"는 비판도 있음 |
+| From Dust (game-references.md §2) △ | 유일한 실시간 퇴적 게임 — 커서 자체가 도구("신의 손") | 브러시 커서가 UI 의 중심이 되는 선례. 원문 UI 분석은 미확인 |
+
+## 3. 출시 요건 — 지키지 않으면 걸리는 것
+
+| 자료 | 기준 | 우리에게 |
+|---|---|---|
+| **Steam Deck 호환성** (Steamworks 문서 ✓) | 30 cm 거리에서 읽힘. 1280×800 에서 가장 작은 글자 **최소 9 px, 권장 12 px**. 버튼 아이콘은 현재 입력 장치와 일치해야 함 (패드 쓰는데 키보드 아이콘 금지). SteamInput API 권장 | 패드 지원 = Deck 대응. 글자 크기 · 아이콘 교체를 뼈대 단계에서 넣어야 나중에 안 뜯음 |
+| **Xbox Accessibility Guidelines** v3.2 (Microsoft ✓) | XAG 101 글자: 최소 기본 크기 + 플레이어가 크기 조절 가능하게. XAG 102 대비. XAG 107 입력: 키 재지정 · 누르기/유지 선택 | 콘솔 안 가도 접근성 기준선으로 씀. 글자 크기 배율 · 키 재지정을 설정 화면 요건에 넣을지 |
+| Game Accessibility Guidelines (gameaccessibilityguidelines.com) △ | 글꼴 크기 조절 등 항목별 기본/중급/고급 | 원문 미확인 |
+
+## 4. 이번에 못 찾은 것 / 다음 조사 후보
+
+- Tiny Glade · Townscaper 개발자의 **UI 설계 발표 원문** (GDC Vault) — 이번 검색에 안 나옴.
+- 시뮬레이션 상태(수분 · 조위 · 파고)를 **숫자 없이 화면으로 읽게 하는** 사례 — From Dust, 기타 시뮬 게임.
+- Game UI Database (gameuidatabase.com) — 화면 유형별 스크린샷 모음 △, 레퍼런스 수집용.
+
+## 링크
+- dev.epicgames.com/documentation/en-us/unreal-engine/input-fundamentals-for-commonui-in-unreal-engine
+- dev.epicgames.com/documentation/en-us/unreal-engine/commonui-input-technical-guide-for-unreal-engine
+- dev.epicgames.com/documentation/en-us/unreal-engine/overview-of-advanced-multiplatform-user-interfaces-with-common-ui-for-unreal-engine
+- dev.epicgames.com/documentation/en-us/unreal-engine/lyra-sample-game-in-unreal-engine
+- x157.github.io/UE5/LyraStarterGame/CommonUI · x157.github.io/UE5/LyraStarterGame/Input/UIPolicy · x157.github.io/UE5/UIExtension
+- pcgamer.com/townscapers-developer-on-how-its-radically-casual-design-is-inspiring-a-new-wave-of-low-stress-builders-to-adapt-the-blueprint
+- pcgamer.com/games/city-builder/tiny-glade-review · spin.atomicobject.com/user-interface-games/
+- partner.steamgames.com/doc/steamdeck/compat
+- learn.microsoft.com/en-us/gaming/accessibility/guidelines · devdocs.xbox.com/build/game-principles/accessibility/xbox-accessibility-guidelines
