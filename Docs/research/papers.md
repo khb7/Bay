@@ -4880,6 +4880,17 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   2. 판정: 51.2 m 풍파 dy 0.5 의 와도가 vB0.05 cg10 대비 −10 % 안 · 처오름 / setup / 쇄파 통계 · V(x) 변화 < 5 % · 진동 · NaN 없음.
   3. θ_y 2 로도 −10 % 에 못 미치면 (극값 clipping · flux 확산이 주원인) → flux 쪽: y 면의 접선 운동량 확산을 줄이는 Kurganov–Lin / LDCU 형 수정 또는 Thornber 형 저 Froude 보정을 다음 문헌 조사 후 시험. 그래도 안 되면 dy 0.25 (aspect 5).
 
+### D-P9. 분산 (Boussinesq) 격자의 CFL — 바깥 격자 (2026-12-06, perf-01 m3 뒤)
+
+- 바깥 격자: Madsen & Sørensen (1992) Boussinesq, Celeris 방식 (KP07 유량 + 분산 시간 미분 항은 줄마다 삼중대각 풀이). SSP-RK2, Cfl 0.25 min 꼴. 칸 dx 0.25 m × dy 1 m 로 4 배 비등방.
+- Shi et al., FUNWAVE-TVD 매뉴얼 (CACR-11-04 v2.0) §3.3 식 (42): Δt = C·min(Δx/(|u|+√(g(h+η))), Δy/(|v|+…)), **C = 0.5** 로 예제를 돌렸다. SSP-RK3, MUSCL-TVD + HLL, 매 RK 단계마다 삼중대각으로 (u, v) 를 푼다. 분산 때문에 따로 거는 Δt 제한은 없다. https://www1.udel.edu/kirby/papers/shi-etal-cacr-11-04-version2.0.pdf
+- Tavakkol, Son & Lynett 2019 (Celeris Advent, arXiv 1909.04153) §3.2.2 식 (22): CFL = Δt·max(max|u±c|/Δx, max|v±c|/Δy) (min 꼴). KP07 이론 한계 0.25, 실제로는 0.5 안전 계수로 **0.125 이하**. 가변 Δt 를 넣은 이유는 가파른 면 처오름에서 유속이 급히 커져 불안정해서였다. 시간 적분은 AB3 (안정 영역이 SSP-RK 보다 작다). https://arxiv.org/pdf/1909.04153
+- 정리:
+  - 두 모델 모두 분산 항은 삼중대각 (암시) 이라 Δt 상한은 쌍곡 CFL 이다. 분산 고유 제한을 적은 곳은 없다.
+  - 두 모델 모두 min 꼴. FUNWAVE 는 0.5 (HLL · RK3), Celeris 는 0.125 (KP07 · AB3, 처오름 안정 여유).
+  - 우리 바깥은 KP07 + SSP-RK2 라 양수 보존 이론은 안쪽과 같다 → D-P8 의 합 꼴 0.5 가 같은 이론 안에 있다. dx:dy = 1:4 라 Δt 가 최대 ~1.6 배.
+  - 위험: Celeris 가 본 처오름 불안정 · 분산 F*_t 외삽 (지난 Δt 로) 이 커진 Δt 에서 어떻게 되는지. → 바깥만 따로 켜는 cvar 로 900 s 비교 · 쇄파 · 처오름 통계로 확인한다.
+
 ### D-P8. 2D CFL — 축별 min 꼴에서 합 꼴로 (2026-12-05, perf-01 f1)
 
 - Kurganov & Petrova 2007 (CMS 5(1), 133–160), Theorem 3.1: 2D 양수 보존 조건은 Δt ≤ min(Δx/4a, Δy/4b) 이다 (a, b 는 축별 최대 국소 속도). 증명은 칸 평균을 x 쪽 반 · y 쪽 반으로 나눠 1D 결과 (λa ≤ 1/2, Thm 2.1) 를 쓴다. 그래서 축마다 1/4 이 된다. Remark 3.2: SSP-RK 도 그대로 성립한다. 우리 `Cfl = 0.25` 가 이 조건이다.
