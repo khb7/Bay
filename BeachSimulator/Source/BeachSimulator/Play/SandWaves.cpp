@@ -31,9 +31,12 @@
 #include "../Mesh/SandSurfaceComponent.h"
 #include "DrawDebugHelpers.h"
 #include "../UI/BayPlayerController.h"
+#include "../UI/BayUISubsystem.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
 // perf-01 v1: 그림자 드리우는 메시 고르기 (v2: 바깥 바닥이 VSM 래스터의 대부분 −0.91 ms) (비트 1 안쪽 조각·옆 장 · 2 바깥 · 4 후빈 · 8 모래 블록). WPO 메시는 VSM 캐시가 매 프레임 무효
+// ui-01a t3: 화면 디버그 글자 (AddOnScreenDebugMessage). −1 = 자동 (UI 가 뜨면 0, 아니면 1 — 측정 · 스크린샷 실행은 그대로). 브러시 원 (DrawDebugCircle) 은 지금 유일한 커서 표시라 늘 그림
+static TAutoConsoleVariable<int32> CVarBayDevHud(TEXT("Bay.DevHud"), -1, TEXT("ui-01a: SandWaves 디버그 글자. -1 자동 (UI 가 뜨면 0, 아니면 1) · 0 끔 · 1 켬"), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarSandWavesShadowMask(TEXT("r.SandWaves.ShadowMask"), 13, TEXT("perf-01 v1: 그림자 드리우는 메시 비트 (1 안쪽 · 2 바깥 · 4 후빈 · 8 모래 블록). 기본 13 = 바깥 (깊은 물 아래 바닥) 끔 — 장면 −0.9 ms, 화면 차 없음"), ECVF_Default);
 
 namespace
@@ -673,10 +676,27 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		Net = FSandNetSession::CreateFromCommandLine(Cmd, World, *Grid, Dx, Dy, G.bPeriodicY, SceneHash, [this](const FSandResolvedStamp& S) { ApplyResolved(S); });
 	}
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USandWavesSubsystem::Tick));
+	bUIShown = BayShouldShowUI(IsRunningCommandlet(), Cmd);
+	if (UBayUISubsystem* UI = UBayUISubsystem::Get(&World)) { UI->SetSimSource(this); }   // ui-01a t3: HUD 값
+}
+
+void USandWavesSubsystem::GetHudData(FBayHudData& Out) const
+{
+	Out.SimTime = SimTime;
+	Out.HandFill01 = HandCapM3 > 0.f ? FMath::Clamp(HandM3 / HandCapM3, 0.f, 1.f) : 0.f;
+	Out.BrushRadiusM = BrushR;
+	Out.bTideKnown = false;   // 조석 M5
+}
+
+bool USandWavesSubsystem::DevHudOn() const
+{
+	const int32 V = CVarBayDevHud.GetValueOnGameThread();
+	return V < 0 ? !bUIShown : V != 0;
 }
 
 void USandWavesSubsystem::Deinitialize()
 {
+	if (UBayUISubsystem* UI = UBayUISubsystem::Get(GetWorld())) { if (UI->GetSimSource() == this) { UI->SetSimSource(nullptr); } }
 	FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
 	if (SandComp) { SandComp->SetParticles({}); }
 	if (Grid.IsValid()) { Grid->SetStructSource(nullptr, FSandGridGpu::FStructMap()); }
@@ -878,7 +898,7 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 		const FColor C = Tool == 0 ? FColor::Red : Tool == 1 ? FColor::Green : Tool == 2 ? FColor::Cyan : FColor::White;
 		DrawDebugCircle(GetWorld(), GridBase + FVector(XY.X * 100.0, XY.Y * 100.0, Z * 100.0 + 1.0), BrushR * 100.f, 48, C, false, -1.f, SDPG_Foreground, 0.5f, FVector(1, 0, 0), FVector(0, 1, 0), false);
 	}
-	if (GEngine)
+	if (GEngine && DevHudOn())
 	{
 		const int32 Fill = FMath::Clamp(FMath::RoundToInt(20.f * HandM3 / HandCapM3), 0, 20);
 		const FBayToolSlot* Slot = BPC ? &BayToolSlot(BPC->Tools.Current) : nullptr;
@@ -1322,7 +1342,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	if (Net) { Net->Tick(SimTime, Dt); }   // mp-01 ②
 	UpdateSand();   // M4 T1: 격자 다음 (이번 프레임 바닥 위에서)
 	UpdateSwash();
-	if (GEngine)
+	if (GEngine && DevHudOn())
 	{
 		GEngine->AddOnScreenDebugMessage(1, 0.f, FColor::White, FString::Printf(TEXT("파도 %.1fs · Hs %.2fm · 격자 GPU %.2f ms (서브스텝 %d) · 가운데 끌기 둘러보기 · WASDQE (Shift 빠르게)"), SimTime, Hs, Grid->LastGpuMs(), Grid->GetLastSubsteps()));
 	}

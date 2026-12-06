@@ -79,3 +79,31 @@ UBayInputSet* UBayInputSet::Create(UObject* Outer)
 	Map(Sys, S->Pause, EKeys::Gamepad_Special_Right);
 	return S;
 }
+
+#define LOCTEXT_NAMESPACE "Bay"
+
+FText BayGlyph(FName Action, EBayDevice D)
+{
+	// 위 키 배치 그대로 (마우스 · 키보드, 패드). 패드 이름은 Xbox 배치 (그림 아이콘 · 기기별 이름은 ui-03)
+	struct FRow { FName Action; FText Glyph[2]; };
+	static const FRow Rows[] = {
+		{ TEXT("Primary"), { LOCTEXT("GlyphPrimaryMK", "좌클릭"), LOCTEXT("GlyphPrimaryPad", "RT") } },
+		{ TEXT("Secondary"), { LOCTEXT("GlyphSecondaryMK", "우클릭"), LOCTEXT("GlyphSecondaryPad", "LT") } },
+		{ TEXT("ToolWheel"), { LOCTEXT("GlyphWheelMK", "Tab"), LOCTEXT("GlyphWheelPad", "Y") } },
+		{ TEXT("Pause"), { LOCTEXT("GlyphPauseMK", "Esc"), LOCTEXT("GlyphPausePad", "메뉴") } },
+		{ TEXT("BrushSize"), { LOCTEXT("GlyphBrushMK", "휠"), LOCTEXT("GlyphBrushPad", "십자 좌우") } },
+		{ TEXT("ToolSlot"), { LOCTEXT("GlyphSlotMK", "1–6"), LOCTEXT("GlyphSlotPad", "LB · RB") } },
+		{ TEXT("ToolPrev"), { FText::GetEmpty(), LOCTEXT("GlyphPrevPad", "LB") } },
+		{ TEXT("ToolNext"), { FText::GetEmpty(), LOCTEXT("GlyphNextPad", "RB") } },
+		{ TEXT("Boost"), { LOCTEXT("GlyphBoostMK", "Shift"), LOCTEXT("GlyphBoostPad", "L3") } },
+		{ TEXT("Look"), { LOCTEXT("GlyphLookMK", "가운데 끌기"), LOCTEXT("GlyphLookPad", "오른 스틱") } },
+		{ TEXT("Move"), { LOCTEXT("GlyphMoveMK", "WASD · QE"), LOCTEXT("GlyphMovePad", "왼 스틱 · 십자 위아래") } },
+	};
+	for (const FRow& R : Rows)
+	{
+		if (R.Action == Action) { return R.Glyph[D == EBayDevice::Gamepad ? 1 : 0]; }
+	}
+	return FText::GetEmpty();
+}
+
+#undef LOCTEXT_NAMESPACE

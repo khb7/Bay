@@ -24,6 +24,9 @@ struct FBayInputFrame
 	EBayDevice Device = EBayDevice::MouseKeyboard;
 };
 
+/** 버튼 글자 (ui-01a 는 글자, 그림 아이콘은 ui-03) — 위 키 배치에서. 동작 이름 = UBayInputSet 필드 이름 ("Primary", "ToolWheel" …). 모르는 동작 = 빈 글자 */
+FText BayGlyph(FName Action, EBayDevice D);
+
 /** 주 · 보조 동작으로 칠 깊이 (트리거 놀이 · 클릭 1) */
 constexpr float BayActionDepthMin = 0.15f;
 

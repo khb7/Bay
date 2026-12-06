@@ -1,0 +1,57 @@
+// ui-01a t3 — Game 층 HUD (설계 §5.3): 아래 가운데 도구 6 칸 · 그 위 현재 도구의 주 / 보조 힌트 · 오른쪽 아래 브러시 cm · 손 막대 ·
+//   왼쪽 위 시계 (mm:ss) 와 조위 자리. 도구 · 힌트는 컨트롤러 알림 (OnToolChanged · OnDeviceChanged) 때만 다시 쓰고,
+//   시뮬 값은 NativeTick 에서 GetHudData 로 읽되 보이는 값 (초 · cm · 막대) 이 바뀔 때만 글자를 만든다 (매 프레임 할당 없음)
+#pragma once
+
+#include "CoreMinimal.h"
+#include "CommonActivatableWidget.h"
+#include "BayInput.h"
+#include "BayToolModel.h"
+#include "BayHud.generated.h"
+
+class ABayPlayerController;
+class UBorder;
+class UProgressBar;
+class UTextBlock;
+
+UCLASS()
+class UBayHud : public UCommonActivatableWidget
+{
+	GENERATED_BODY()
+
+public:
+	UBayHud(const FObjectInitializer& ObjectInitializer);
+
+	// 시험용 (보이는 상태)
+	EBayTool GetShownTool() const { return ShownTool; }
+	const FText& GetHintText(EBayAction A) const { return HintText[(int32)A]; }
+	bool IsSlotMuted(EBayTool T) const;
+	int32 GetShownSec() const { return ShownSec; }
+
+protected:
+	virtual TSharedRef<SWidget> RebuildWidget() override;
+	virtual void NativeConstruct() override;
+	virtual void NativeDestruct() override;
+	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+
+private:
+	void BuildTree();
+	void RefreshTools();   // 도구 · 장치가 바뀔 때
+	ABayPlayerController* BayPC() const;
+
+	UPROPERTY() TObjectPtr<UBorder> SlotBox[(int32)EBayTool::Count];
+	UPROPERTY() TObjectPtr<UTextBlock> SlotText[(int32)EBayTool::Count];
+	UPROPERTY() TObjectPtr<UTextBlock> Hint[2];
+	UPROPERTY() TObjectPtr<UTextBlock> Clock = nullptr;
+	UPROPERTY() TObjectPtr<UTextBlock> Tide = nullptr;
+	UPROPERTY() TObjectPtr<UTextBlock> Brush = nullptr;
+	UPROPERTY() TObjectPtr<UProgressBar> HandBar = nullptr;
+
+	EBayTool ShownTool = EBayTool::Shovel;
+	EBayDevice ShownDevice = EBayDevice::MouseKeyboard;
+	FText HintText[2];
+	int32 ShownSec = -1, ShownBrushCm = -1, ShownTide = -1;
+	float ShownFill = -1.f;
+	FDelegateHandle ToolHandle, DeviceHandle;
+	TWeakObjectPtr<ABayPlayerController> BoundPC;
+};

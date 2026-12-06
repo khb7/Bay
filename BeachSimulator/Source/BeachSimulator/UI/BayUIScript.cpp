@@ -1,5 +1,10 @@
 #include "BayUIScript.h"
+#include "BayHud.h"
 #include "BayPlayerController.h"
+#include "BayToolModel.h"
+#include "BayUISubsystem.h"
+#include "CommonActivatableWidget.h"
+#include "RHI.h"
 #include "../Play/SandWaves.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -276,12 +281,130 @@ namespace
 		S.Add(Wait(3));
 	}
 
+	// ---- 시나리오: hud — 레이어 · HUD 도구 칸 · 힌트 (Task 3). `-sandwaves -nest` 와 같이. -sandwavesshot 를 같이 주면 루트 없음만 본다 ----
+	UBayHud* Hud(const FBayUIScriptRun& R)
+	{
+		const UBayUISubsystem* Sub = UBayUISubsystem::Get(R.World);
+		return Sub ? Cast<UBayHud>(Sub->GetActiveWidget(EBayUILayer::Game)) : nullptr;
+	}
+
+	/** 슬롯 키를 누르고 (다음 프레임 뗌) 컨트롤러 도구가 Want 가 될 때까지 */
+	void AddSelect(TArray<FBayUIStep>& S, FKey Key, EBayTool Want)
+	{
+		S.Add([Key](FBayUIScriptRun& R) { BayUIInject::Key(Key, true); return true; });
+		S.Add([Key, Want](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame == 1) { BayUIInject::Key(Key, false); }
+			return R.StepFrame >= 2 && (R.PC()->Tools.Current == Want || R.StepFrame >= 30);
+		});
+		S.Add(Wait(2));
+	}
+
+	FString HudState(const UBayHud* H)
+	{
+		return H ? FString::Printf(TEXT("HUD 칸 %d · 힌트 '%s' / '%s'"), (int32)H->GetShownTool(), *H->GetHintText(EBayAction::Primary).ToString(), *H->GetHintText(EBayAction::Secondary).ToString()) : FString(TEXT("HUD 없음"));
+	}
+
+	void BuildHud(TArray<FBayUIStep>& S)
+	{
+		if (!BayShouldShowUI(false, FCommandLine::Get()))
+		{
+			S.Add([](FBayUIScriptRun& R)
+			{
+				if (R.StepTime() < 3.0) { return false; }
+				const UBayUISubsystem* Sub = UBayUISubsystem::Get(R.World);
+				R.Check(TEXT("NoUiInShot"), Sub && !Sub->HasRoot(), Sub ? TEXT("루트 있음") : TEXT("UI 서브시스템 없음"));
+				R.bStop = true;
+				return true;
+			});
+			return;
+		}
+		S.Add(WaitReady(3.0));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayUISubsystem* Sub = UBayUISubsystem::Get(R.World);
+			const bool bOk = Sub && Sub->HasRoot() && Sub->TopActiveLayer() == EBayUILayer::Game && Hud(R);
+			R.Check(TEXT("HudLayers"), bOk, Sub ? FString::Printf(TEXT("루트 %d · 맨 위 층 %d · HUD %d"), Sub->HasRoot(), (int32)Sub->TopActiveLayer(), Hud(R) != nullptr) : FString(TEXT("UI 서브시스템 없음")));
+			BayUIInject::MouseMove(ViewSize(R) * 0.5);   // 장치 = 마우스 · 키보드
+			return true;
+		});
+		AddSelect(S, EKeys::One, EBayTool::Shovel);
+		S.Add([](FBayUIScriptRun& R) { R.Shot(TEXT("hud_shovel")); return true; });
+		S.Add(Wait(3));
+		AddSelect(S, EKeys::Five, EBayTool::Water);
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayHud* H = Hud(R);
+			const bool bOk = H && H->GetShownTool() == EBayTool::Water && H->GetHintText(EBayAction::Primary).ToString() == TEXT("좌클릭 붓기")
+				&& H->GetHintText(EBayAction::Secondary).ToString() == TEXT("우클릭 준비 중") && !H->IsSlotMuted(EBayTool::Water);
+			R.Check(TEXT("HudToolHint"), bOk, HudState(H));
+			BayUIInject::Key(EKeys::Gamepad_RightTrigger, true);   // 패드로 바꿈 (디지털 누름만 — 아날로그 축이 없으니 붓지 않음)
+			return true;
+		});
+		S.Add([](FBayUIScriptRun& R)   // 장치 바뀜 알림 → 힌트 글자
+		{
+			if (R.StepFrame == 1) { BayUIInject::Key(EKeys::Gamepad_RightTrigger, false); }
+			if (R.StepFrame < 1) { return false; }
+			const UBayHud* H = Hud(R);
+			const bool bOk = H && H->GetHintText(EBayAction::Primary).ToString() == TEXT("RT 붓기") && H->GetHintText(EBayAction::Secondary).ToString() == TEXT("LT 준비 중");
+			if (!bOk && R.StepFrame < 30) { return false; }
+			R.Check(TEXT("HudGlyphDevice"), bOk, HudState(H));
+			return true;
+		});
+		S.Add(Wait(2));
+		AddSelect(S, EKeys::Two, EBayTool::Form);
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayHud* H = Hud(R);
+			const bool bOk = H && H->GetShownTool() == EBayTool::Form && H->IsSlotMuted(EBayTool::Form)
+				&& H->GetHintText(EBayAction::Primary).ToString().EndsWith(TEXT("준비 중")) && H->GetHintText(EBayAction::Secondary).ToString().EndsWith(TEXT("준비 중"));
+			R.Check(TEXT("HudUnavailableSlot"), bOk, HudState(H));
+			R.Shot(TEXT("hud_form"));
+			return true;
+		});
+		S.Add(Wait(3));
+		S.Add([](FBayUIScriptRun& R)   // 시계가 시뮬 시각을 따라감 (시뮬 소스 등록 확인)
+		{
+			const UBayHud* H = Hud(R);
+			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBayHudData D;
+			if (SW) { SW->GetHudData(D); }
+			if ((!H || H->GetShownSec() < 2) && R.StepTime() < 10.0) { return false; }
+			const bool bOk = H && SW && FMath::Abs(H->GetShownSec() - FMath::FloorToInt(D.SimTime)) <= 1 && H->GetShownSec() >= 2 && D.BrushRadiusM > 0.f;   // 위젯 틱과 한 프레임 어긋날 수 있음
+			R.Check(TEXT("HudSimSource"), bOk, FString::Printf(TEXT("HUD 초 %d · 시뮬 %.2f s · 브러시 %.2f m"), H ? H->GetShownSec() : -1, D.SimTime, D.BrushRadiusM));
+			return true;
+		});
+	}
+
+	// ---- 시나리오: perf — 10 s 기다린 뒤 60 s 동안 게임 스레드 · GPU 프레임 평균 (UI 켬 / -noui 비교, Task 3 · 7) ----
+	void BuildPerf(TArray<FBayUIStep>& S)
+	{
+		struct FState { double Game = 0.0, Gpu = 0.0, Wall = 0.0; int32 N = 0; double Start = 0.0; };
+		TSharedRef<FState> St = MakeShared<FState>();
+		S.Add([](FBayUIScriptRun& R) { return R.StepTime() >= 10.0; });
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame == 0) { R.StepLimit = 90.0; St->Start = FPlatformTime::Seconds(); return false; }
+			St->Game += FPlatformTime::ToMilliseconds(GGameThreadTime);
+			St->Gpu += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles());
+			++St->N;
+			if (R.StepTime() < 60.0) { return false; }
+			const double N = FMath::Max(St->N, 1);
+			UE_LOG(LogBayUIScript, Display, TEXT("UIPERF UI %d · %d 프레임 · 벽 %.3f ms · 게임 스레드 %.3f ms · GPU %.3f ms"), BayShouldShowUI(false, FCommandLine::Get()) ? 1 : 0, St->N,
+				1000.0 * (FPlatformTime::Seconds() - St->Start) / N, St->Game / N, St->Gpu / N);
+			R.Check(TEXT("Perf"), St->N > 0, TEXT("프레임 없음"));
+			return true;
+		});
+	}
+
 	struct FBayUIScenario { const TCHAR* Name; void (*Build)(TArray<FBayUIStep>&); };
 	/** 시나리오 표 — 뒤 Task 가 hud · wheel · pause · title 을 더한다 */
 	const FBayUIScenario GScenarios[] = {
 		{ TEXT("device"), &BuildDevice },
 		{ TEXT("tools"), &BuildTools },
 		{ TEXT("press"), &BuildPress },
+		{ TEXT("hud"), &BuildHud },
+		{ TEXT("perf"), &BuildPerf },
 	};
 }
 
@@ -337,9 +460,10 @@ bool UBayUIScriptSubsystem::Tick(float DeltaTime)
 		return true;
 	}
 	if (StepIdx >= Steps.Num()) { Finish(); return true; }
-	if (Run.StepTime() > 30.0)
+	if (Run.bStop) { Finish(); return true; }
+	if (Run.StepTime() > Run.StepLimit)
 	{
-		Run.Check(TEXT("Timeout"), false, FString::Printf(TEXT("단계 %d 가 30 s 넘음"), StepIdx));
+		Run.Check(TEXT("Timeout"), false, FString::Printf(TEXT("단계 %d 가 %.0f s 넘음"), StepIdx, Run.StepLimit));
 		Finish();
 		return true;
 	}
@@ -348,6 +472,7 @@ bool UBayUIScriptSubsystem::Tick(float DeltaTime)
 		++StepIdx;
 		Run.StepFrame = 0;
 		Run.StepStart = FPlatformTime::Seconds();
+		Run.StepLimit = 30.0;
 	}
 	else { ++Run.StepFrame; }
 	return true;

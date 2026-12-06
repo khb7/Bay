@@ -16,6 +16,7 @@
 #include "SandGridGpu.h"   // TUniquePtr 소멸에 완전한 형 (generated.cpp 에서도)
 #include "BeachSky.h"
 #include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
+#include "../UI/BaySimSource.h"
 #include "SandWaves.generated.h"
 
 /** 파도 장면 (화면 · 측정 커맨드릿이 같이 쓴다) — 명령줄 옵션은 위 주석 */
@@ -42,7 +43,7 @@ struct FSwashZone
 };
 
 UCLASS()
-class USandWavesSubsystem : public UWorldSubsystem
+class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource
 {
 	GENERATED_BODY()
 
@@ -52,6 +53,10 @@ public:
 	virtual void Deinitialize() override;
 	/** 도구 누계 (T6 줄과 같은 값, m³) — ui-01a -uiscript 시험이 읽음 */
 	void GetToolTotals(double& OutDug, double& OutPiled, float& OutWater) const { OutDug = DugM3; OutPiled = PiledM3; OutWater = ToolWaterM3; }
+	// ui-01a t3 IBaySimSource — HUD 값 · 멈춤 (멈춤은 지금 깃발만, Tick 이 따르는 건 Task 5)
+	virtual void GetHudData(FBayHudData& Out) const override;
+	virtual void SetSimPaused(bool b) override { bSimPaused = b; }
+	virtual bool IsSimPaused() const override { return bSimPaused; }
 
 private:
 	bool Tick(float DeltaTime);
@@ -135,6 +140,9 @@ private:
 	int32 AbArm = -1, AbN[2] = { 0, 0 };
 	double AbWall[2] = { 0.0, 0.0 };
 	FTSTicker::FDelegateHandle TickHandle;
+	bool bSimPaused = false;
+	bool bUIShown = false;   // BayShouldShowUI — Bay.DevHud 자동 (−1) 이면 UI 가 뜰 때 디버그 글자를 끔
+	bool DevHudOn() const;
 	// mp-01 멀티 (-mploop · -mphost · -mpjoin 일 때만). 격자보다 뒤에 선언 → 먼저 사라진다
 	TUniquePtr<FSandNetSession> Net;
 };

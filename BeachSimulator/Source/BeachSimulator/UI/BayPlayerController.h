@@ -15,6 +15,7 @@ class ABayPlayerController : public APlayerController
 
 public:
 	const FBayInputFrame& GetFrame() const { return Frame; }
+	EBayDevice GetDevice() const { return Device; }   // 묶음이 아직 안 채워진 첫 프레임에도 맞는 값 (HUD 처음 힌트)
 	FBayToolState Tools;                    // 고르기는 컨트롤러가 처리 (1–6 · LB/RB)
 	void SetGameInputEnabled(bool b);       // 메뉴 위에서는 Game 컨텍스트를 뺌 (Task 5)
 	const UBayInputSet* GetInputSet() const { return InputSet; }

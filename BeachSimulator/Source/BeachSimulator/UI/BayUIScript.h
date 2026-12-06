@@ -17,6 +17,8 @@ struct FBayUIScriptRun
 	int32 NPass = 0, NTotal = 0;
 	int32 StepFrame = 0;          // 지금 단계가 불린 횟수 (처음 0)
 	double StepStart = 0.0;       // 지금 단계 시작 (실시간 s)
+	double StepLimit = 30.0;      // 단계 시간 한도 (넘으면 Timeout FAIL). 단계가 늘릴 수 있음 (perf 60 s)
+	bool bStop = false;           // 단계가 켜면 남은 단계를 건너뛰고 끝냄 (예: UI 없는 실행)
 
 	ABayPlayerController* PC() const;
 	double StepTime() const { return FPlatformTime::Seconds() - StepStart; }

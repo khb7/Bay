@@ -2,6 +2,7 @@
 
 #include "BayToolModel.h"
 #include "BayInput.h"
+#include "BayStyle.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
 #include "UObject/Package.h"
@@ -150,6 +151,40 @@ namespace BayUITest
 		}
 		Report(TEXT("KeyMap"), Why.IsEmpty(), Why);
 	}
+
+	void TextScaleMinPx()
+	{
+		// 글자 배율 0.8 · 1.0 · 1.5 에서 최소 글꼴이 세로 800 (Deck) 에서 12 px 이상 (DPI 곡선 1080 = 1.0 → 800 = 0.741)
+		const float Before = FBayStyle::GetTextScale();
+		FString Why;
+		for (const float S : { 0.8f, 1.0f, 1.5f })
+		{
+			FBayStyle::SetTextScale(S);
+			const float Px = FBayStyle::Font(FBayStyle::MinFont) * 800.f / 1080.f;
+			if (Px < 12.f) { Why += FString::Printf(TEXT("배율 %.1f → %.2f px "), S, Px); }
+		}
+		FBayStyle::SetTextScale(Before);
+		Report(TEXT("TextScaleMinPx"), Why.IsEmpty(), Why);
+	}
+
+	void GlyphTable()
+	{
+		struct FRow { const TCHAR* Action; EBayDevice D; const TCHAR* Want; };
+		static const FRow Rows[] = {
+			{ TEXT("Primary"), EBayDevice::MouseKeyboard, TEXT("좌클릭") }, { TEXT("Primary"), EBayDevice::Gamepad, TEXT("RT") },
+			{ TEXT("Secondary"), EBayDevice::MouseKeyboard, TEXT("우클릭") }, { TEXT("Secondary"), EBayDevice::Gamepad, TEXT("LT") },
+			{ TEXT("ToolWheel"), EBayDevice::MouseKeyboard, TEXT("Tab") }, { TEXT("ToolWheel"), EBayDevice::Gamepad, TEXT("Y") },
+			{ TEXT("Pause"), EBayDevice::MouseKeyboard, TEXT("Esc") },
+		};
+		FString Why;
+		for (const FRow& R : Rows)
+		{
+			const FString Got = BayGlyph(FName(R.Action), R.D).ToString();
+			if (Got != R.Want) { Why += FString::Printf(TEXT("%s/%d '%s' (기대 '%s') "), R.Action, (int32)R.D, *Got, R.Want); }
+		}
+		if (!BayGlyph(TEXT("NoSuchAction"), EBayDevice::Gamepad).IsEmpty()) { Why += TEXT("없는 동작이 빈 글자 아님 "); }
+		Report(TEXT("GlyphTable"), Why.IsEmpty(), Why);
+	}
 }
 
 int32 RunBayUITest(const FString& Params)
@@ -162,6 +197,8 @@ int32 RunBayUITest(const FString& Params)
 	BayUITest::StrengthMul();
 	BayUITest::ShouldShowUI();
 	BayUITest::KeyMap();
+	BayUITest::TextScaleMinPx();
+	BayUITest::GlyphTable();
 	UE_LOG(LogBayUITest, Display, TEXT("UITEST 끝: 실패 %d"), BayUITest::NFail);
 	return BayUITest::NFail > 0 ? 1 : 0;
 }
