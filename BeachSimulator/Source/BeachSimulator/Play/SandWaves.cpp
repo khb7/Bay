@@ -1427,13 +1427,20 @@ int32 RunWaveMeasure(const FString& Params)
 	double TmAdv[2] = { 0, 0 }, TmDl[2] = { 0, 0 }, TmRec[2] = { 0, 0 }; int32 TmN[2] = { 0, 0 }, TmRecN[2] = { 0, 0 };
 	double TmRec0 = 0; int32 TmPh = 0; bool bTmRec = false;
 	const bool bDlAll = FParse::Param(*Params, TEXT("dlall"));
+	const bool bNoOvl = FParse::Param(*Params, TEXT("noovl"));   // 기록 CPU 를 다음 프레임 GPU 와 겹치지 않음 (예전 순서)
+	bool bPreAdv = false;
 	auto TmEndRec = [&]() { if (bTmRec) { TmRec[TmPh] += FPlatformTime::Seconds() - TmRec0; ++TmRecN[TmPh]; bTmRec = false; } };
 	while (T < Secs)
 	{
 		TmEndRec();
 		const double Tm0 = FPlatformTime::Seconds();
-		if (Sc.bNest) { Outer.Advance(1.f / 60.f, 64); }
-		Grid.Advance(1.f / 60.f, 64); SubSumI += Grid.GetLastSubsteps();   // 서브스텝 합 (readback 1–3 프레임 늦음 — 평균엔 충분, perf-01)
+		auto AdvanceFrame = [&]()
+		{
+			if (Sc.bNest) { Outer.Advance(1.f / 60.f, 64); }
+			Grid.Advance(1.f / 60.f, 64); SubSumI += Grid.GetLastSubsteps();   // 서브스텝 합 (readback 1–3 프레임 늦음 — 평균엔 충분, perf-01)
+		};
+		if (!bPreAdv) { AdvanceFrame(); }   // 지난 기록 프레임에서 이미 넘겼으면 건너뜀
+		bPreAdv = false;
 		const double Tm1 = FPlatformTime::Seconds();
 		// 기록 안 하는 프레임은 시간 · 최대 파속 (4 float) 만 동기로 — 다음 서브스텝 수가 전체 내려받기와 같아 결과 바이트 동일 (measure-time 4 절).
 		// -dlall: 예전처럼 매 프레임 격자 전체
@@ -1444,6 +1451,8 @@ int32 RunWaveMeasure(const FString& Params)
 		if (!bRecNow) { continue; }
 		TmRec0 = FPlatformTime::Seconds(); bTmRec = true;
 		NextRec += 0.1f;
+		// 기록에 필요한 GPU 읽기 · 쓰기를 모두 먼저 끝내고 다음 프레임을 GPU 에 넘긴다 → 아래 CPU 기록이 GPU 계산과 겹침.
+		// 다음 Advance 직전 상태 (최대 파속 · 링 readback · 바닥 · 마찰 경계) 가 예전 순서와 같아 결과 바이트 동일 (measure-time 7 절)
 		if (Sc.G.bMorph && FMath::FloorToInt(T) != FMath::FloorToInt(T - 0.1f))
 		{
 			// T4a: 바닥이 움직이면 물가 판정 · 처오름도 지금 바닥으로 (1 s 마다 내려받기)
@@ -1451,18 +1460,24 @@ int32 RunWaveMeasure(const FString& Params)
 			for (int32 j = 0; j < NY; ++j) for (int32 i = 0; i < NX; ++i) { const int32 c = j * (NX + 1) + i; Sc.BCellV[j * NX + i] = 0.25f * (Bc[c] + Bc[c + 1] + Bc[c + NX + 1] + Bc[c + NX + 2]); }
 		}
 		if (T > 120.f && T - 0.1f <= 120.f) { Grid.ResetBreakDiag(); if (Sc.bNest) { Outer.ResetBreakDiag(); } }   // 판정량 진단은 시작 충격 뒤부터
+		if (T > 120.f && bProbe && PI1 >= PI0) { Grid.DownloadSus(SusBuf); }
+		const bool bGwNow = T > 120.f && Sc.G.bGround && FMath::FloorToInt(T) != FMath::FloorToInt(T - 0.1f);
+		if (bGwNow) { Grid.DownloadGround(Gw); }
+		if (Sc.bNest) { Outer.Download(Wo, HUo, HVo); }
+		const bool bNuNow = Sc.bNest && T > 120.f && Sc.GO.BreakMode >= 2;
+		if (bNuNow) { Outer.DownloadNu(NuO); }
+		if (Sc.G.FricX > 0.f) { FricX = Zone.Update(W, Sc.BCellV, NX, NY, Sc.Dx, T); Grid.SetFricX(FricX); }
+		if (!bNoOvl && T < Secs) { AdvanceFrame(); bPreAdv = true; }
 		if (T > 120.f)
 		{
 			// 가운데 줄 수위 시계열 (4 칸마다, float32) — 단면 SS · IG 분리 스펙트럼 (D-M3-16). 마른 칸은 바닥값
 			for (int32 i = 0; i < NX; i += 4) { RowTs.Add(W[Jb * NX + i]); }
 			if (bProbe && PI1 >= PI0)
 			{
-				Grid.DownloadSus(SusBuf);
 				ProbeTs.Add(T);
 				for (int32 i = PI0; i <= PI1; ++i) { const int32 k = Jb * NX + i; ProbeTs.Add(W[k]); ProbeTs.Add(HU[k]); ProbeTs.Add(SusBuf[k]); ProbeTs.Add(Sc.BCellV[k]); }
 			}
 		}
-		if (Sc.G.FricX > 0.f) { FricX = Zone.Update(W, Sc.BCellV, NX, NY, Sc.Dx, T); Grid.SetFricX(FricX); }
 		// 바다 쪽에서 땅 쪽으로: 처음 3 칸 연속 마른 곳 바로 앞의 젖은 칸 수면 (뒤에 남은 웅덩이는 무시)
 		auto Runup = [&](int32 j, float H)
 		{
@@ -1514,10 +1529,9 @@ int32 RunWaveMeasure(const FString& Params)
 				for (int32 j = 0; j < NY; ++j) { RyAll.Add(Runup(j, RunH)); }
 				++RyN;
 			}
-			if (Sc.G.bGround && FMath::FloorToInt(T) != FMath::FloorToInt(T - 0.1f))
+			if (bGwNow)
 			{
-				// 지하수면 단면 (1 초마다, y 평균) — c6
-				Grid.DownloadGround(Gw);
+				// 지하수면 단면 (1 초마다, y 평균) — c6 (내려받기는 위에서)
 				for (int32 j = 0; j < NY; ++j) for (int32 i = 0; i < NX; ++i) { ProfG[i] += Gw[j * NX + i].X; }
 				ProfGn += NY;
 			}
@@ -1530,7 +1544,6 @@ int32 RunWaveMeasure(const FString& Params)
 		Csv += FString::Printf(TEXT(",%.4f,%.4f"), RLo, RHi);
 		if (Sc.bNest)
 		{
-			Outer.Download(Wo, HUo, HVo);
 			{
 				// 진단 (m3-log #21): 바깥 격자에 NaN 이 처음 나오면 직전 상태 (WoPrev) 와 지금을 _nan.bin 으로 저장
 				bool bBad = false; for (const float v : Wo) { if (!FMath::IsFinite(v)) { bBad = true; break; } }
@@ -1547,10 +1560,9 @@ int32 RunWaveMeasure(const FString& Params)
 			Csv += FString::Printf(TEXT(",%.4f,%.4f"), En, Wo[Jo * NXo + IoB]);
 			if (T > 120.f) { EnS.Add(En); }   // 안쪽 경계에 실제로 들어오는 바깥 수위 (m3-log #25)
 			if (T > 120.f) { for (int32 i = 0; i < NXo; ++i) { RowTsO.Add(Wo[Jo * NXo + i]); } }   // 모든 칸 (m3-log #27: 앞면 폭)
-			if (T > 120.f && Sc.GO.BreakMode >= 2)
+			if (bNuNow)
 			{
-				// 바깥 격자 쇄파 진단 (D-M3-20): x 별 ν > 0 비율 · 평균 ν (모든 j)
-				Outer.DownloadNu(NuO);
+				// 바깥 격자 쇄파 진단 (D-M3-20): x 별 ν > 0 비율 · 평균 ν (모든 j) — 내려받기는 위에서
 				if (NuFrac.Num() != NXo) { NuFrac.Init(0.0, NXo); NuMean.Init(0.0, NXo); }
 				for (int32 j = 0; j < Sc.GO.NY; ++j) for (int32 i = 0; i < NXo; ++i) { const float v = NuO[j * NXo + i]; if (v > 0.f) { NuFrac[i] += 1.0; } NuMean[i] += v; }
 				NuN += Sc.GO.NY;
