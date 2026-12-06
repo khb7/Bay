@@ -2,6 +2,7 @@
 #include "BayHud.h"
 #include "BayPlayerController.h"
 #include "BayToolModel.h"
+#include "BayToolWheel.h"
 #include "BayUISubsystem.h"
 #include "CommonActivatableWidget.h"
 #include "RHI.h"
@@ -376,6 +377,75 @@ namespace
 		});
 	}
 
+	// ---- 시나리오: wheel — 도구 원형 메뉴 (Task 4). `-sandwaves -nest` 와 같이: Tab 누름 → 층 · 열려 있는 동안 주 동작이 안 먹음 · 왼쪽 아래 (240°) → 뗌 → 물 ----
+	void BuildWheel(TArray<FBayUIStep>& S)
+	{
+		struct FState { FBayHudData Hud0; double Dug = 0.0, Piled = 0.0; float Water = 0.f; FVector2D Center; };
+		TSharedRef<FState> St = MakeShared<FState>();
+		S.Add(WaitReady(4.0));
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			if (!SW) { R.Check(TEXT("WheelSandWaves"), false, TEXT("-sandwaves 없음")); R.bStop = true; return true; }
+			SW->GetToolTotals(St->Dug, St->Piled, St->Water);
+			SW->GetHudData(St->Hud0);
+			St->Center = ViewSize(R) * 0.5;
+			BayUIInject::MouseMove(St->Center);   // 장치 = 마우스 · 키보드, 커서 = 가운데 (땅 위)
+			return true;
+		});
+		S.Add([](FBayUIScriptRun& R) { return R.StepFrame >= 3; });
+		S.Add([](FBayUIScriptRun& R) { BayUIInject::Key(EKeys::Tab, true); return true; });   // 쥐고 있는다
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayUISubsystem* Sub = UBayUISubsystem::Get(R.World);
+			const bool bOpen = Sub && Sub->TopActiveLayer() == EBayUILayer::GameMenu && Cast<UBayToolWheel>(Sub->GetActiveWidget(EBayUILayer::GameMenu));
+			if (!bOpen && R.StepFrame < 30) { return false; }
+			R.Check(TEXT("WheelOpens"), bOpen && R.PC()->IsWheelOpen(), FString::Printf(TEXT("맨 위 층 %d"), Sub ? (int32)Sub->TopActiveLayer() : -1));
+			BayUIInject::MouseButton(EKeys::LeftMouseButton, true, ViewSize(R) * 0.5);   // 열린 채 주 동작 (삽 = 파기) — 안 먹어야 함
+			return true;
+		});
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 30) { return false; }
+			BayUIInject::MouseButton(EKeys::LeftMouseButton, false, St->Center);
+			return R.StepFrame >= 34;
+		});
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			double D = 0.0, P = 0.0; float W = 0.f;
+			FBayHudData H;
+			if (SW) { SW->GetToolTotals(D, P, W); SW->GetHudData(H); }
+			const bool bOk = SW && R.PC()->IsWheelOpen() && D == St->Dug && P == St->Piled && W == St->Water && H.HandFill01 == St->Hud0.HandFill01;
+			R.Check(TEXT("WheelBlocksTools"), bOk, FString::Printf(TEXT("열림 %d · 파냄 %+.3f L · 손 %.4f → %.4f"), R.PC()->IsWheelOpen(), (D - St->Dug) * 1e3, St->Hud0.HandFill01, H.HandFill01));
+			// 왼쪽 아래 (위에서 시계 방향 240°) 로 커서를 옮김
+			const double Dist = 0.3 * FMath::Min(ViewSize(R).X, ViewSize(R).Y), A = FMath::DegreesToRadians(240.0);
+			BayUIInject::MouseMove(St->Center + FVector2D(Dist * FMath::Sin(A), -Dist * FMath::Cos(A)));
+			return true;
+		});
+		S.Add([](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 5) { return false; }
+			R.Shot(TEXT("wheel"));
+			return true;
+		});
+		S.Add([](FBayUIScriptRun& R)   // 스크린샷이 찍힌 뒤에 뗌
+		{
+			if (R.StepFrame < 10) { return false; }
+			BayUIInject::Key(EKeys::Tab, false);
+			return true;
+		});
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			const UBayUISubsystem* Sub = UBayUISubsystem::Get(R.World);
+			const bool bDone = R.PC()->Tools.Current == EBayTool::Water && Sub && Sub->TopActiveLayer() == EBayUILayer::Game;
+			if (!bDone && R.StepFrame < 30) { return false; }
+			R.Check(TEXT("WheelSelects"), bDone && !R.PC()->IsWheelOpen(), FString::Printf(TEXT("도구 %d · 맨 위 층 %d · 열림 %d"), (int32)R.PC()->Tools.Current, Sub ? (int32)Sub->TopActiveLayer() : -1, R.PC()->IsWheelOpen()));
+			return true;
+		});
+		S.Add(Wait(3));
+	}
+
 	// ---- 시나리오: perf — 10 s 기다린 뒤 60 s 동안 게임 스레드 · GPU 프레임 평균 (UI 켬 / -noui 비교, Task 3 · 7) ----
 	void BuildPerf(TArray<FBayUIStep>& S)
 	{
@@ -404,6 +474,7 @@ namespace
 		{ TEXT("tools"), &BuildTools },
 		{ TEXT("press"), &BuildPress },
 		{ TEXT("hud"), &BuildHud },
+		{ TEXT("wheel"), &BuildWheel },
 		{ TEXT("perf"), &BuildPerf },
 	};
 }

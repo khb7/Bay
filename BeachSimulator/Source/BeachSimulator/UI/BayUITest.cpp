@@ -1,6 +1,7 @@
 // ui-01a 시험 — 커맨드릿 `-run=SpikeSweep -uitest`. 항목마다 `UITEST <이름> PASS|FAIL <이유>`, 하나라도 FAIL 이면 1
 
 #include "BayToolModel.h"
+#include "BayToolWheel.h"
 #include "BayInput.h"
 #include "BayStyle.h"
 #include "InputAction.h"
@@ -167,6 +168,25 @@ namespace BayUITest
 		Report(TEXT("TextScaleMinPx"), Why.IsEmpty(), Why);
 	}
 
+	void WheelSlots()
+	{
+		// 위에서 시계 방향 각도 → 칸. 경계 30° + k·60° 에서 바뀜, 330° 는 다시 0 칸, 길이 0.2 는 안 바꿈
+		struct FRow { float Deg; float Len; int32 Want; };
+		static const FRow Rows[] = {
+			{ 0.f, 1.f, 0 }, { 29.f, 1.f, 0 }, { 31.f, 1.f, 1 }, { 89.f, 1.f, 1 }, { 91.f, 1.f, 2 },
+			{ 149.f, 1.f, 2 }, { 151.f, 1.f, 3 }, { 240.f, 1.f, 4 }, { 330.f, 1.f, 0 }, { 329.f, 1.f, 5 }, { 359.f, 1.f, 0 },
+			{ 240.f, 0.2f, -1 }, { 0.f, 0.f, -1 }, { 240.f, 0.4f, 4 },
+		};
+		FString Why;
+		for (const FRow& R : Rows)
+		{
+			const double A = FMath::DegreesToRadians((double)R.Deg);
+			const int32 Got = UBayToolWheel::SlotFromDirection(FVector2D(FMath::Sin(A), FMath::Cos(A)) * R.Len);
+			if (Got != R.Want) { Why += FString::Printf(TEXT("%.0f° 길이 %.1f → %d (기대 %d) "), R.Deg, R.Len, Got, R.Want); }
+		}
+		Report(TEXT("WheelSlots"), Why.IsEmpty(), Why);
+	}
+
 	void GlyphTable()
 	{
 		struct FRow { const TCHAR* Action; EBayDevice D; const TCHAR* Want; };
@@ -199,6 +219,7 @@ int32 RunBayUITest(const FString& Params)
 	BayUITest::KeyMap();
 	BayUITest::TextScaleMinPx();
 	BayUITest::GlyphTable();
+	BayUITest::WheelSlots();
 	UE_LOG(LogBayUITest, Display, TEXT("UITEST 끝: 실패 %d"), BayUITest::NFail);
 	return BayUITest::NFail > 0 ? 1 : 0;
 }

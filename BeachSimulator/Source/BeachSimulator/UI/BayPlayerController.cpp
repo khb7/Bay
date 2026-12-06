@@ -1,4 +1,5 @@
 #include "BayPlayerController.h"
+#include "BayUISubsystem.h"
 #include "CommonInputSubsystem.h"
 #include "Engine/LocalPlayer.h"
 #include "EnhancedInputSubsystems.h"
@@ -97,7 +98,10 @@ void ABayPlayerController::BuildFrame()
 		F.bAimValid = bMouse;
 	}
 	const UEnhancedPlayerInput* EPI = Cast<UEnhancedPlayerInput>(PlayerInput);
-	if (!EPI || !InputSet || !bGameInput)
+	const bool bUsable = EPI && InputSet && bGameInput;
+	// 원형 메뉴: 쥔 동안 값이 남는 액션이라 GetActionValue 로 읽음 (누를 때 한 번이 아님). 메뉴가 위에 오면 (bGameInput 꺼짐) 취소
+	UpdateWheel(bUsable && EPI->GetActionValue(InputSet->ToolWheel).Get<bool>(), !bUsable);
+	if (!bUsable || Wheel)   // 열려 있는 동안은 묶음이 빔 — 카메라 멈춤 · 도구 안 먹음 · 도구 고르기 안 받음 (조준 위치만 남음)
 	{
 		bWasDragging = false;
 		Frame = F;
@@ -129,4 +133,32 @@ void ABayPlayerController::BuildFrame()
 	if (Fired(InputSet->ToolNext)) { Tools.Cycle(+1); }
 	Frame = F;
 	if (Tools.Current != Before) { OnToolChanged.Broadcast(); }
+}
+
+void ABayPlayerController::UpdateWheel(bool bHeld, bool bCancel)
+{
+	if (bHeld && !Wheel)
+	{
+		UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
+		Wheel = Sub && Sub->HasRoot() ? Cast<UBayToolWheel>(Sub->Push(EBayUILayer::GameMenu, UBayToolWheel::StaticClass())) : nullptr;
+		if (Wheel && Device == EBayDevice::MouseKeyboard)
+		{
+			int32 W = 0, H = 0;
+			GetViewportSize(W, H);
+			SetMouseLocation(W / 2, H / 2);   // 가운데에서 어느 쪽으로 움직였나로 고른다
+		}
+	}
+	else if (Wheel && !bHeld)
+	{
+		if (!bCancel) { Wheel->UpdateFromInput(this); }   // 뗀 프레임의 마지막 방향까지
+		const int32 Sel = bCancel ? -1 : Wheel->GetSelected();
+		Wheel->DeactivateWidget();
+		Wheel = nullptr;
+		if (Sel >= 0 && Tools.Current != (EBayTool)Sel)
+		{
+			Tools.Select((EBayTool)Sel);
+			OnToolChanged.Broadcast();
+		}
+	}
+	else if (Wheel) { Wheel->UpdateFromInput(this); }
 }
