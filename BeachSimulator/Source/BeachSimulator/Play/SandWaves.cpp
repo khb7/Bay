@@ -1421,12 +1421,21 @@ int32 RunWaveMeasure(const FString& Params)
 			T, Wall, T / Wall, 1000.0 * Wall / Nf, GpuI / Nf, SubI / Nf, GpuO / Nf, SubO / Nf);
 		return 0;
 	}
+	// 측정 시간 내역 (tools_runtime.md): [0] 120 s 전 · [1] 뒤 — 제출 (Advance) · 동기 내려받기 · 기록 (CPU 진단 · 추가 내려받기)
+	double TmAdv[2] = { 0, 0 }, TmDl[2] = { 0, 0 }, TmRec[2] = { 0, 0 }; int32 TmN[2] = { 0, 0 }, TmRecN[2] = { 0, 0 };
+	double TmRec0 = 0; int32 TmPh = 0; bool bTmRec = false;
+	auto TmEndRec = [&]() { if (bTmRec) { TmRec[TmPh] += FPlatformTime::Seconds() - TmRec0; ++TmRecN[TmPh]; bTmRec = false; } };
 	while (T < Secs)
 	{
+		TmEndRec();
+		const double Tm0 = FPlatformTime::Seconds();
 		if (Sc.bNest) { Outer.Advance(1.f / 60.f, 64); }
 		Grid.Advance(1.f / 60.f, 64); SubSumI += Grid.GetLastSubsteps();   // 서브스텝 합 (readback 1–3 프레임 늦음 — 평균엔 충분, perf-01)
+		const double Tm1 = FPlatformTime::Seconds();
 		Grid.Download(W, HU, HV, &T);   // 동기 — 측정용
+		TmPh = T > 120.f ? 1 : 0; TmAdv[TmPh] += Tm1 - Tm0; TmDl[TmPh] += FPlatformTime::Seconds() - Tm1; ++TmN[TmPh];
 		if (T + 1e-4f < NextRec) { continue; }
+		TmRec0 = FPlatformTime::Seconds(); bTmRec = true;
 		NextRec += 0.1f;
 		if (Sc.G.bMorph && FMath::FloorToInt(T) != FMath::FloorToInt(T - 0.1f))
 		{
@@ -1544,6 +1553,14 @@ int32 RunWaveMeasure(const FString& Params)
 		Csv += TEXT("\n");
 		if (FMath::FloorToInt(T / 100.f) != FMath::FloorToInt((T - 0.1f) / 100.f)) { UE_LOG(LogSandWaves, Display, TEXT("T3b %.0fs / %.0fs (벽시계 %.0fs)"), T, Secs, FPlatformTime::Seconds() - T0); }
 	}
+	TmEndRec();
+	for (int32 p = 0; p < 2; ++p)
+	{
+		if (TmN[p] == 0) { continue; }
+		UE_LOG(LogSandWaves, Display, TEXT("측정 내역 %s: 프레임 %d · 제출 %.1f s (%.2f ms/프레임) · 동기 내려받기 %.1f s (%.2f ms/프레임) · 기록 %.1f s (%.2f ms/기록, %d 번)"), p ? TEXT("120 s 뒤") : TEXT("120 s 전"),
+			TmN[p], TmAdv[p], 1000.0 * TmAdv[p] / TmN[p], TmDl[p], 1000.0 * TmDl[p] / TmN[p], TmRec[p], TmRecN[p] ? 1000.0 * TmRec[p] / TmRecN[p] : 0.0, TmRecN[p]);
+	}
+	const double TmSave0 = FPlatformTime::Seconds();
 	FFileHelper::SaveStringToFile(Csv, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 	FFileHelper::SaveArrayToFile(TArrayView<const uint8>((const uint8*)RowTs.GetData(), RowTs.Num() * sizeof(float)), *Path.Replace(TEXT(".csv"), TEXT("_row.bin")));
 	if (ProbeTs.Num() > 0)
@@ -1689,6 +1706,7 @@ int32 RunWaveMeasure(const FString& Params)
 		if (Sc.G.bSus) { TArray<float> Su; Grid.DownloadSus(Su); double Sm = 0, Mx = 0; for (float V : Su) { Sm += V; Mx = FMath::Max<double>(Mx, V); } UE_LOG(LogSandWaves, Display, TEXT("T4b 부유사: 물속 ΣhC %.3e m·칸 · 최대 hC %.3e m"), Sm, Mx); }
 		UE_LOG(LogSandWaves, Display, TEXT("T4 모래: Σb 변화 %.3e m·칸 (|Δb| 합 %.3e, 비 %.2e) · 평균 |Δb| %.2f mm"), S1 - S0, Abs, Abs > 0 ? (S1 - S0) / Abs : 0.0, 1000.0 * Abs / ((NX + 1) * NY));
 	}
+	UE_LOG(LogSandWaves, Display, TEXT("측정 내역 끝: 파일 저장 · 마무리 진단 %.1f s"), FPlatformTime::Seconds() - TmSave0);
 	UE_LOG(LogSandWaves, Display, TEXT("T3b 측정 끝 → %s (벽시계 %.0fs) · swash 마찰 경계 x %.2f m"), *Path, FPlatformTime::Seconds() - T0, FricX);
 	return 0;
 }
