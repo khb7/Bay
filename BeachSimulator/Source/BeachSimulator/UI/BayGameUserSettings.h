@@ -1,0 +1,39 @@
+// ui-01a t5 — 게임 사용자 설정 (UGameUserSettings 하위, DefaultEngine.ini GameUserSettingsClassName). GameUserSettings.ini 에 저장.
+//   TextScale = 글자 배율 (0.8 · 1.0 · 1.25 · 1.5, 기본 1) — 읽거나 적용할 때 FBayStyle::SetTextScale 로 밀어 넣는다. ObserveColorScheme = ui-03 자리
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/GameUserSettings.h"
+#include "BayGameUserSettings.generated.h"
+
+UCLASS()
+class UBayGameUserSettings : public UGameUserSettings
+{
+	GENERATED_BODY()
+
+public:
+	UBayGameUserSettings(const FObjectInitializer& ObjectInitializer);
+
+	/** 엔진의 설정 객체 (DefaultEngine.ini 가 이 클래스를 가리킬 때). 없으면 null */
+	static UBayGameUserSettings* Get();
+
+	static constexpr int32 NumTextScaleSteps = 4;
+	static const float TextScaleSteps[NumTextScaleSteps];   // 0.8 · 1.0 · 1.25 · 1.5
+	static constexpr float TextScaleMin = 0.8f, TextScaleMax = 1.5f;
+
+	float GetTextScale() const { return TextScale; }
+	void SetTextScale(float S) { TextScale = FMath::Clamp(S, TextScaleMin, TextScaleMax); }
+
+	virtual void SetToDefaults() override;
+	virtual void ValidateSettings() override;
+	virtual void LoadSettings(bool bForceReload = false) override;
+	virtual void ApplyNonResolutionSettings() override;
+
+	/** 관찰 모드 색 (ui-03 자리 — 설정 화면에선 비활성) */
+	UPROPERTY(Config)
+	int32 ObserveColorScheme = 0;
+
+protected:
+	UPROPERTY(Config)
+	float TextScale = 1.f;
+};

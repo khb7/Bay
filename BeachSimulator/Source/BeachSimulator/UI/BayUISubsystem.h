@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/Ticker.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "BayUIRoot.h"
 #include "BaySimSource.h"
@@ -29,13 +30,24 @@ public:
 	UCommonActivatableWidget* GetActiveWidget(EBayUILayer L) const;
 	bool HasRoot() const { return Root != nullptr; }
 
+	/** 확인창 (Modal 층): Message + 예 · 아니요. 누른 뒤 (창이 닫힌 다음) Done(예?). Back (Esc · B) = 아니요. 루트가 없으면 바로 Done(false) */
+	void Confirm(const FText& Message, TFunction<void(bool)> Done);
+	/** Menu · Modal 층에 뭔가 떠서 시뮬을 멈추고 Game 입력을 뺀 상태인가 */
+	bool IsBlocking() const { return bBlocking; }
+
 	static UBayUISubsystem* Get(const UObject* WorldContext);
 
 private:
 	void OnPostLoadMap(UWorld* World);
+	bool Tick(float DeltaTime);
+	/** Menu · Modal 이 떠 있으면 시뮬 멈춤 + Game 입력 뺌, 다 닫히면 되돌림. Game 층만 남게 되면 놀이 입력 설정 (마우스 가둠 · 포커스) 으로 */
+	void UpdateBlocking();
 
 	UPROPERTY()
 	TObjectPtr<UBayUIRoot> Root = nullptr;
 	IBaySimSource* SimSource = nullptr;
 	FDelegateHandle MapHandle;
+	FTSTicker::FDelegateHandle TickHandle;
+	bool bBlocking = false;
+	EBayUILayer LastTop = EBayUILayer::Game;
 };

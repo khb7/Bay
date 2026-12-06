@@ -4,7 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CommonActivatableWidget.h"
+#include "BayStyle.h"
 #include "BayInput.h"
 #include "BayToolModel.h"
 #include "BayHud.generated.h"
@@ -15,7 +15,7 @@ class UProgressBar;
 class UTextBlock;
 
 UCLASS()
-class UBayHud : public UCommonActivatableWidget
+class UBayHud : public UBayWidget
 {
 	GENERATED_BODY()
 
@@ -27,24 +27,29 @@ public:
 	const FText& GetHintText(EBayAction A) const { return HintText[(int32)A]; }
 	bool IsSlotMuted(EBayTool T) const;
 	int32 GetShownSec() const { return ShownSec; }
+	int32 GetClockFontSize() const;
+
+	/** 놀이 중 입력 설정 (BeginPlay 의 FInputModeGameAndUI 와 같음: 마우스 누르는 동안만 가둠 · 커서 보임 · 안 가둠).
+	 *  메뉴 · 원형 메뉴가 닫혀 Game 층만 남으면 UBayUISubsystem 이 이것으로 되돌린다 (HUD 는 포커스를 안 잡아 CommonUI 가 스스로는 안 고름) */
+	static FUIInputConfig GameplayInputConfig();
 
 protected:
-	virtual TSharedRef<SWidget> RebuildWidget() override;
+	virtual void BuildTree() override;
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+	virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override { return GameplayInputConfig(); }
 
 private:
-	void BuildTree();
 	void RefreshTools();   // 도구 · 장치가 바뀔 때
 	ABayPlayerController* BayPC() const;
 
 	UPROPERTY() TObjectPtr<UBorder> SlotBox[(int32)EBayTool::Count];
-	UPROPERTY() TObjectPtr<UTextBlock> SlotText[(int32)EBayTool::Count];
-	UPROPERTY() TObjectPtr<UTextBlock> Hint[2];
-	UPROPERTY() TObjectPtr<UTextBlock> Clock = nullptr;
-	UPROPERTY() TObjectPtr<UTextBlock> Tide = nullptr;
-	UPROPERTY() TObjectPtr<UTextBlock> Brush = nullptr;
+	UPROPERTY() TObjectPtr<UBayText> SlotText[(int32)EBayTool::Count];
+	UPROPERTY() TObjectPtr<UBayText> Hint[2];
+	UPROPERTY() TObjectPtr<UBayText> Clock = nullptr;
+	UPROPERTY() TObjectPtr<UBayText> Tide = nullptr;
+	UPROPERTY() TObjectPtr<UBayText> Brush = nullptr;
 	UPROPERTY() TObjectPtr<UProgressBar> HandBar = nullptr;
 
 	EBayTool ShownTool = EBayTool::Shovel;

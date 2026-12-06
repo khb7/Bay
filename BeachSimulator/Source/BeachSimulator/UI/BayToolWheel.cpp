@@ -55,23 +55,9 @@ TOptional<FUIInputConfig> UBayToolWheel::GetDesiredInputConfig() const
 	return FUIInputConfig(ECommonInputMode::All, EMouseCaptureMode::NoCapture, EMouseLockMode::DoNotLock, false);
 }
 
-TSharedRef<SWidget> UBayToolWheel::RebuildWidget()
-{
-	if (WidgetTree && !WidgetTree->RootWidget) { BuildTree(); }
-	return Super::RebuildWidget();
-}
-
 void UBayToolWheel::BuildTree()
 {
-	auto Text = [this](int32 Size, const FLinearColor& C)
-	{
-		UTextBlock* T = WidgetTree->ConstructWidget<UTextBlock>();
-		T->SetFont(FBayStyle::FontInfo(Size));
-		T->SetColorAndOpacity(FSlateColor(C));
-		T->SetShadowOffset(FVector2D(1.0, 1.0));
-		T->SetShadowColorAndOpacity(FBayStyle::Shadow);
-		return T;
-	};
+	auto Text = [this](int32 Size, const FLinearColor& C) { return MakeText(Size, C); };
 	UOverlay* Root = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass(), TEXT("Wheel"));
 	// 뒤를 살짝 어둡게
 	UBorder* Dim = WidgetTree->ConstructWidget<UBorder>();

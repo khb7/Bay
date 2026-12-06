@@ -2,6 +2,7 @@
 #include "BayPlayerController.h"
 #include "BayStyle.h"
 #include "BayUISubsystem.h"
+#include "CommonInputModeTypes.h"
 #include "Blueprint/WidgetTree.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/Border.h"
@@ -40,23 +41,19 @@ UBayHud::UBayHud(const FObjectInitializer& ObjectInitializer) : Super(ObjectInit
 	SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
-TSharedRef<SWidget> UBayHud::RebuildWidget()
+FUIInputConfig UBayHud::GameplayInputConfig()
 {
-	if (WidgetTree && !WidgetTree->RootWidget) { BuildTree(); }
-	return Super::RebuildWidget();
+	return FUIInputConfig(ECommonInputMode::All, EMouseCaptureMode::CaptureDuringMouseDown, EMouseLockMode::DoNotLock, false);
+}
+
+int32 UBayHud::GetClockFontSize() const
+{
+	return Clock ? Clock->GetAppliedSize() : -1;
 }
 
 void UBayHud::BuildTree()
 {
-	auto Text = [this](int32 Size, const FLinearColor& C)
-	{
-		UTextBlock* T = WidgetTree->ConstructWidget<UTextBlock>();
-		T->SetFont(FBayStyle::FontInfo(Size));
-		T->SetColorAndOpacity(FSlateColor(C));
-		T->SetShadowOffset(FVector2D(1.0, 1.0));
-		T->SetShadowColorAndOpacity(FBayStyle::Shadow);
-		return T;
-	};
+	auto Text = [this](int32 Size, const FLinearColor& C) { return MakeText(Size, C); };
 	auto Panel = [this](UWidget* Content, const FMargin& Pad)
 	{
 		UBorder* B = WidgetTree->ConstructWidget<UBorder>();
@@ -121,7 +118,7 @@ void UBayHud::BuildTree()
 		Brush = Text(FBayStyle::FontSmall, FBayStyle::Ink);
 		V->AddChildToVerticalBox(Brush);
 		UHorizontalBox* HandRow = WidgetTree->ConstructWidget<UHorizontalBox>();
-		UTextBlock* HandLabel = Text(FBayStyle::FontSmall, FBayStyle::Ink);
+		UBayText* HandLabel = Text(FBayStyle::FontSmall, FBayStyle::Ink);
 		HandLabel->SetText(LOCTEXT("HudHand", "손"));
 		UHorizontalBoxSlot* LS = HandRow->AddChildToHorizontalBox(HandLabel);
 		LS->SetPadding(FMargin(0.f, 0.f, 8.f, 0.f));

@@ -4,7 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CommonActivatableWidget.h"
+#include "BayStyle.h"
 #include "BayToolModel.h"
 #include "BayToolWheel.generated.h"
 
@@ -13,7 +13,7 @@ class UBorder;
 class UTextBlock;
 
 UCLASS()
-class UBayToolWheel : public UCommonActivatableWidget
+class UBayToolWheel : public UBayWidget
 {
 	GENERATED_BODY()
 
@@ -30,19 +30,18 @@ public:
 	int32 GetSelected() const { return Selected; }
 
 protected:
-	virtual TSharedRef<SWidget> RebuildWidget() override;
+	virtual void BuildTree() override;
 	virtual void NativeConstruct() override;
 	virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
 
 private:
-	void BuildTree();
 	void Refresh();
 	ABayPlayerController* BayPC() const;
 
 	UPROPERTY() TObjectPtr<UBorder> SlotBox[(int32)EBayTool::Count];
-	UPROPERTY() TObjectPtr<UTextBlock> SlotText[(int32)EBayTool::Count];
-	UPROPERTY() TObjectPtr<UTextBlock> CenterName = nullptr;
-	UPROPERTY() TObjectPtr<UTextBlock> CenterNote = nullptr;
+	UPROPERTY() TObjectPtr<UBayText> SlotText[(int32)EBayTool::Count];
+	UPROPERTY() TObjectPtr<UBayText> CenterName = nullptr;
+	UPROPERTY() TObjectPtr<UBayText> CenterNote = nullptr;
 
 	int32 Selected = -1;
 };

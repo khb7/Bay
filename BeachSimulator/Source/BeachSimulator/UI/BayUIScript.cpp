@@ -1,14 +1,25 @@
 #include "BayUIScript.h"
+#include "BayConfirm.h"
+#include "BayGameUserSettings.h"
 #include "BayHud.h"
+#include "BayPauseMenu.h"
+#include "BaySettingsScreen.h"
+#include "BayStyle.h"
 #include "BayPlayerController.h"
 #include "BayToolModel.h"
 #include "BayToolWheel.h"
 #include "BayUISubsystem.h"
 #include "CommonActivatableWidget.h"
+#include "CommonInputModeTypes.h"
+#include "Components/ScrollBox.h"
 #include "RHI.h"
 #include "../Play/SandWaves.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
+#include "Input/CommonUIActionRouterBase.h"
+#include "Misc/ConfigCacheIni.h"
+#include "UserSettings/EnhancedInputUserSettings.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Kismet/GameplayStatics.h"
@@ -50,6 +61,16 @@ namespace BayUIInject
 		const FGeometry& G = V->GetCachedGeometry();
 		const FVector2D N(Px.X / V->GetSizeXY().X, Px.Y / V->GetSizeXY().Y);
 		return FVector2D(G.LocalToAbsolute(FVector2f(N * FVector2D(G.GetLocalSize()))));
+	}
+
+	FVector2D FromAbs(const FVector2D& Abs)
+	{
+		FSceneViewport* V = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetGameViewport() : nullptr;
+		if (!V || V->GetSizeXY().X <= 0) { return Abs; }
+		const FGeometry& G = V->GetCachedGeometry();
+		const FVector2D L(G.AbsoluteToLocal(FVector2f(Abs)));
+		const FVector2D Sz(G.GetLocalSize());
+		return FVector2D(L.X / Sz.X * V->GetSizeXY().X, L.Y / Sz.Y * V->GetSizeXY().Y);
 	}
 
 	void MouseMove(const FVector2D& Px)
@@ -377,6 +398,150 @@ namespace
 		});
 	}
 
+	// ---- Task 5 공통: 층 · 키 한 번 · 기다림 · 위젯 클릭 · 놀이 입력 설정 ----
+	UBayUISubsystem* UISub(const FBayUIScriptRun& R) { return UBayUISubsystem::Get(R.World); }
+
+	template<class T> T* ActiveOn(const FBayUIScriptRun& R, EBayUILayer L)
+	{
+		const UBayUISubsystem* S = UISub(R);
+		return S ? Cast<T>(S->GetActiveWidget(L)) : nullptr;
+	}
+
+	EBayUILayer TopLayer(const FBayUIScriptRun& R)
+	{
+		const UBayUISubsystem* S = UISub(R);
+		return S ? S->TopActiveLayer() : EBayUILayer::Game;
+	}
+
+	/** 키 한 번: 프레임 0 누름 · 1 뗌 */
+	FBayUIStep Tap(FKey Key)
+	{
+		return [Key](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame == 0) { BayUIInject::Key(Key, true); return false; }
+			BayUIInject::Key(Key, false);
+			return true;
+		};
+	}
+
+	/** Pred 가 참이 될 때까지 (최대 Frames). 넘으면 FAIL Name 쓰고 남은 단계 건너뜀 */
+	FBayUIStep Until(const TCHAR* Name, TFunction<bool(FBayUIScriptRun&)> Pred, int32 Frames = 60)
+	{
+		return [Name, Pred, Frames](FBayUIScriptRun& R)
+		{
+			if (Pred(R)) { return true; }
+			if (R.StepFrame < Frames) { return false; }
+			R.Check(Name, false, FString::Printf(TEXT("%d 프레임 안에 안 됨 (맨 위 층 %d)"), Frames, (int32)TopLayer(R)));
+			R.bStop = true;
+			return true;
+		};
+	}
+
+	/** 위젯 가운데를 실제 왼쪽 클릭 (커서 이동 → 누름 → 다음 프레임 뗌). 그려진 뒤 (2 프레임) 에 누름. 못 찾으면 FAIL */
+	FBayUIStep Click(const TCHAR* Name, TFunction<UWidget*(FBayUIScriptRun&)> Find)
+	{
+		struct FS { int32 DownFrame = -1; FVector2D Px; };
+		TSharedRef<FS> St = MakeShared<FS>();
+		return [Name, Find, St](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame == 0) { St->DownFrame = -1; }
+			if (St->DownFrame < 0)
+			{
+				UWidget* W = R.StepFrame >= 2 ? Find(R) : nullptr;
+				if (W && R.StepFrame == 2)   // 스크롤 상자 안이면 보이게 굴림 (안 보이는 줄은 크기 0)
+				{
+					for (UWidget* P = W->GetParent(); P; P = P->GetParent())
+					{
+						if (UScrollBox* SB = Cast<UScrollBox>(P)) { SB->ScrollWidgetIntoView(W, false); break; }
+					}
+					return false;
+				}
+				const FGeometry G = W ? W->GetCachedGeometry() : FGeometry();
+				if (!W || G.GetLocalSize().X <= 0.f || !W->GetIsEnabled())
+				{
+					if (R.StepFrame < 60) { return false; }
+					UWidget* W2 = Find(R);
+					R.Check(Name, false, FString::Printf(TEXT("클릭할 위젯 없음 (맨 위 층 %d · 위젯 %d · 켜짐 %d · 크기 %.0f)"), (int32)TopLayer(R), W2 != nullptr, W2 && W2->GetIsEnabled(), W2 ? W2->GetCachedGeometry().GetLocalSize().X : -1.f));
+					R.Shot(TEXT("click_fail"));
+					R.bStop = true;
+					return true;
+				}
+				St->Px = BayUIInject::FromAbs(FVector2D(G.GetAbsolutePositionAtCoordinates(FVector2f(0.5f, 0.5f))));
+				BayUIInject::MouseMove(St->Px);
+				BayUIInject::MouseButton(EKeys::LeftMouseButton, true, St->Px);
+				St->DownFrame = R.StepFrame;
+				return false;
+			}
+			if (R.StepFrame == St->DownFrame + 1) { BayUIInject::MouseButton(EKeys::LeftMouseButton, false, St->Px); }
+			return R.StepFrame >= St->DownFrame + 3;
+		};
+	}
+
+	/** 놀이 입력 설정 (BeginPlay 의 GameAndUI 와 같음) 으로 돌아왔나: 마우스 누르는 동안만 가둠 · 안 가둠 · 커서 보임 · Game 입력 켬 · CommonUI All */
+	bool GameplayInputBack(FBayUIScriptRun& R, FString& Why)
+	{
+		UGameViewportClient* GVC = GEngine ? GEngine->GameViewport : nullptr;
+		ABayPlayerController* PC = R.PC();
+		const UCommonUIActionRouterBase* Router = PC && PC->GetLocalPlayer() ? PC->GetLocalPlayer()->GetSubsystem<UCommonUIActionRouterBase>() : nullptr;
+		if (!GVC || !PC) { Why = TEXT("뷰포트 · 컨트롤러 없음"); return false; }
+		const EMouseCaptureMode Cap = GVC->GetMouseCaptureMode();
+		const EMouseLockMode Lock = GVC->GetMouseLockMode();
+		const ECommonInputMode Mode = Router ? Router->GetActiveInputMode() : ECommonInputMode::All;
+		Why = FString::Printf(TEXT("가둠 %d (기대 %d) · 잠금 %d · 가둘 때 커서 숨김 %d · 입력 무시 %d · Game 입력 %d · 커서 %d · CommonUI 모드 %d"),
+			(int32)Cap, (int32)EMouseCaptureMode::CaptureDuringMouseDown, (int32)Lock, GVC->HideCursorDuringCapture(), GVC->IgnoreInput(), PC->IsGameInputEnabled(), PC->ShouldShowMouseCursor(), (int32)Mode);
+		return Cap == EMouseCaptureMode::CaptureDuringMouseDown && Lock == EMouseLockMode::DoNotLock && !GVC->HideCursorDuringCapture() && !GVC->IgnoreInput()
+			&& PC->IsGameInputEnabled() && PC->ShouldShowMouseCursor() && Mode == ECommonInputMode::All;
+	}
+
+	UEnhancedInputUserSettings* InputUS(const FBayUIScriptRun& R) { return R.PC() ? R.PC()->GetInputUserSettings() : nullptr; }
+
+	/** Back 키 (Esc · B) 를 6 프레임마다 눌러 Menu · Modal 을 하나씩 닫아 Game 까지 (최대 90 프레임) */
+	void AddCloseAll(TArray<FBayUIStep>& S, const TCHAR* Name, FKey Back = EKeys::Escape)
+	{
+		S.Add([Name, Back](FBayUIScriptRun& R)
+		{
+			const int32 Phase = R.StepFrame % 6;
+			if (Phase == 1) { BayUIInject::Key(Back, false); }
+			if (TopLayer(R) == EBayUILayer::Game && Phase != 0) { return true; }
+			if (Phase == 0 && TopLayer(R) != EBayUILayer::Game) { BayUIInject::Key(Back, true); }
+			if (R.StepFrame < 90) { return false; }
+			R.Check(Name, false, FString::Printf(TEXT("Back 으로 Game 까지 안 닫힘 (층 %d)"), (int32)TopLayer(R)));
+			R.bStop = true;
+			return true;
+		});
+	}
+
+	/** Esc → 일시정지 → "설정" → 탭 */
+	void AddOpenSettings(TArray<FBayUIStep>& S, EBaySettingsTab Tab)
+	{
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("PauseOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr; }));
+		S.Add(Click(TEXT("ClickSettings"), [](FBayUIScriptRun& R) -> UWidget* { const UBayPauseMenu* P = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu); return P ? P->GetItem(EBayPauseItem::Settings) : nullptr; }));
+		S.Add(Until(TEXT("SettingsOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu) != nullptr; }));
+		S.Add(Click(TEXT("ClickTab"), [Tab](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu); return W ? W->GetTabButton(Tab) : nullptr; }));
+		S.Add(Until(TEXT("SettingsTab"), [Tab](FBayUIScriptRun& R) { const UBaySettingsScreen* W = ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu); return W && W->GetTab() == Tab; }));
+		S.Add(Wait(2));
+	}
+
+	/** 게임에서 Key 를 쥐고 PrimaryDepth 최대 (Frames 프레임) */
+	FBayUIStep HoldPrimary(FKey Key, TSharedRef<float> MaxDepth, int32 Frames = 20)
+	{
+		return [Key, MaxDepth, Frames](FBayUIScriptRun& R)
+		{
+			const FVector2D C = ViewSize(R) * 0.5;
+			if (R.StepFrame == 0)
+			{
+				*MaxDepth = 0.f;
+				if (Key.IsMouseButton()) { BayUIInject::MouseButton(Key, true, C); } else { BayUIInject::Key(Key, true); }
+				return false;
+			}
+			*MaxDepth = FMath::Max(*MaxDepth, R.PC()->GetFrame().PrimaryDepth);
+			if (R.StepFrame < Frames) { return false; }
+			if (Key.IsMouseButton()) { BayUIInject::MouseButton(Key, false, C); } else { BayUIInject::Key(Key, false); }
+			return true;
+		};
+	}
+
 	// ---- 시나리오: wheel — 도구 원형 메뉴 (Task 4). `-sandwaves -nest` 와 같이: Tab 누름 → 층 · 열려 있는 동안 주 동작이 안 먹음 · 왼쪽 아래 (240°) → 뗌 → 물 ----
 	void BuildWheel(TArray<FBayUIStep>& S)
 	{
@@ -391,6 +556,12 @@ namespace
 			SW->GetHudData(St->Hud0);
 			St->Center = ViewSize(R) * 0.5;
 			BayUIInject::MouseMove(St->Center);   // 장치 = 마우스 · 키보드, 커서 = 가운데 (땅 위)
+			return true;
+		});
+		S.Add([](FBayUIScriptRun& R) { return R.StepFrame >= 3; });
+		S.Add([St](FBayUIScriptRun& R)   // t5: 커서를 오른쪽 (90° = 형틀 칸) 에 둔 채 연다 — 연 프레임의 옛 커서를 읽으면 형틀이 골라짐
+		{
+			BayUIInject::MouseMove(St->Center + FVector2D(0.3 * FMath::Min(ViewSize(R).X, ViewSize(R).Y), 0.0));
 			return true;
 		});
 		S.Add([](FBayUIScriptRun& R) { return R.StepFrame >= 3; });
@@ -418,6 +589,8 @@ namespace
 			if (SW) { SW->GetToolTotals(D, P, W); SW->GetHudData(H); }
 			const bool bOk = SW && R.PC()->IsWheelOpen() && D == St->Dug && P == St->Piled && W == St->Water && H.HandFill01 == St->Hud0.HandFill01;
 			R.Check(TEXT("WheelBlocksTools"), bOk, FString::Printf(TEXT("열림 %d · 파냄 %+.3f L · 손 %.4f → %.4f"), R.PC()->IsWheelOpen(), (D - St->Dug) * 1e3, St->Hud0.HandFill01, H.HandFill01));
+			const UBayToolWheel* Wh = ActiveOn<UBayToolWheel>(R, EBayUILayer::GameMenu);
+			R.Check(TEXT("WheelIgnoresStaleCursor"), Wh && Wh->GetSelected() == -1, FString::Printf(TEXT("연 뒤 고른 칸 %d (기대 -1 — 커서는 가운데로 옮겨짐)"), Wh ? Wh->GetSelected() : -2));
 			// 왼쪽 아래 (위에서 시계 방향 240°) 로 커서를 옮김
 			const double Dist = 0.3 * FMath::Min(ViewSize(R).X, ViewSize(R).Y), A = FMath::DegreesToRadians(240.0);
 			BayUIInject::MouseMove(St->Center + FVector2D(Dist * FMath::Sin(A), -Dist * FMath::Cos(A)));
@@ -443,7 +616,231 @@ namespace
 			R.Check(TEXT("WheelSelects"), bDone && !R.PC()->IsWheelOpen(), FString::Printf(TEXT("도구 %d · 맨 위 층 %d · 열림 %d"), (int32)R.PC()->Tools.Current, Sub ? (int32)Sub->TopActiveLayer() : -1, R.PC()->IsWheelOpen()));
 			return true;
 		});
+		S.Add([](FBayUIScriptRun& R)   // t5: 닫힌 뒤 놀이 입력 설정으로 돌아옴
+		{
+			if (R.StepFrame < 5) { return false; }
+			FString Why;
+			R.Check(TEXT("InputRestoredWheel"), GameplayInputBack(R, Why), Why);
+			return true;
+		});
 		S.Add(Wait(3));
+	}
+
+	// ---- 시나리오: pause — 일시정지 · 설정 · 확인창 (Task 5). `-sandwaves -nest` 와 같이. 끝에 글자 1.5 를 남김 → 다음 실행 `-uiscript=persist` 가 읽고 되돌림 ----
+	void BuildPause(TArray<FBayUIStep>& S)
+	{
+		struct FState { FBayHudData Hud0; double Dug = 0.0, Piled = 0.0; float Water = 0.f; float SimT = 0.f; };
+		TSharedRef<FState> St = MakeShared<FState>();
+		TSharedRef<float> Depth = MakeShared<float>(0.f), Depth2 = MakeShared<float>(0.f);
+		S.Add(WaitReady(4.0));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			if (!R.World->GetSubsystem<USandWavesSubsystem>() || !UISub(R) || !UISub(R)->HasRoot()) { R.Check(TEXT("PauseSetup"), false, TEXT("-sandwaves · UI 루트 없음")); R.bStop = true; return true; }
+			// 앞 실행이 남긴 값 지움 (글자 1 · 조작 기본값)
+			if (UBayGameUserSettings* GS = UBayGameUserSettings::Get(); GS && GS->GetTextScale() != 1.f) { GS->SetTextScale(1.f); GS->ApplySettings(true); }
+			if (BayCurrentKey(InputUS(R), TEXT("Primary")) != EKeys::LeftMouseButton) { BayResetRemaps(InputUS(R)); }
+			BayUIInject::MouseMove(ViewSize(R) * 0.5);   // 장치 = 마우스 · 키보드
+			return true;
+		});
+		S.Add(Wait(3));
+		// 1. Esc → Menu · 시뮬 멈춤 · 도구 안 먹음
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("PauseOpens"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Menu && ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu); }, 30));
+		S.Add(Wait(3));
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			SW->GetToolTotals(St->Dug, St->Piled, St->Water);
+			SW->GetHudData(St->Hud0);
+			St->SimT = St->Hud0.SimTime;
+			R.Shot(TEXT("pause"));
+			const FVector2D P(ViewSize(R).X * 0.08, ViewSize(R).Y * 0.5);   // 판 밖 (어두운 바탕) — 버튼을 안 누름
+			BayUIInject::MouseMove(P);
+			BayUIInject::MouseButton(EKeys::LeftMouseButton, true, P);
+			return true;
+		});
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame == 120) { BayUIInject::MouseButton(EKeys::LeftMouseButton, false, FVector2D(ViewSize(R).X * 0.08, ViewSize(R).Y * 0.5)); }
+			if (R.StepFrame < 124) { return false; }
+			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBayHudData H; SW->GetHudData(H);
+			double D, P; float W; SW->GetToolTotals(D, P, W);
+			const UBayUISubsystem* Sub = UISub(R);
+			R.Check(TEXT("PauseFreezesSim"), H.SimTime == St->SimT && TopLayer(R) == EBayUILayer::Menu && Sub->IsBlocking() && SW->IsSimPaused() && !R.PC()->IsGameInputEnabled(),
+				FString::Printf(TEXT("시뮬 %.3f → %.3f s · 층 %d · 막음 %d · 멈춤 %d · Game 입력 %d"), St->SimT, H.SimTime, (int32)TopLayer(R), Sub->IsBlocking(), SW->IsSimPaused(), R.PC()->IsGameInputEnabled()));
+			R.Check(TEXT("PauseBlocksTools"), D == St->Dug && P == St->Piled && W == St->Water && H.HandFill01 == St->Hud0.HandFill01,
+				FString::Printf(TEXT("파냄 %+.3f L · 쌓음 %+.3f L · 물 %+.3f L · 손 %.4f → %.4f"), (D - St->Dug) * 1e3, (P - St->Piled) * 1e3, (W - St->Water) * 1e3, St->Hud0.HandFill01, H.HandFill01));
+			return true;
+		});
+		// 2. Esc → Game · 시뮬 다시 돎 · 놀이 입력 설정
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("PauseCloses"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Game; }, 30));
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 30) { return false; }
+			FBayHudData H; R.World->GetSubsystem<USandWavesSubsystem>()->GetHudData(H);
+			R.Check(TEXT("ResumeRuns"), H.SimTime > St->SimT && !UISub(R)->IsBlocking(), FString::Printf(TEXT("시뮬 %.3f → %.3f s · 막음 %d"), St->SimT, H.SimTime, UISub(R)->IsBlocking()));
+			FString Why;
+			R.Check(TEXT("InputRestoredPause"), GameplayInputBack(R, Why), Why);
+			return true;
+		});
+		// 3. 설정 → 글자 1.5 → 적용 → 다시 그림 (설정 · HUD) · 저장
+		AddOpenSettings(S, EBaySettingsTab::Text);
+		S.Add(Click(TEXT("ClickScale150"), [](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu); return W ? W->GetTextScaleButton(3) : nullptr; }));
+		S.Add(Click(TEXT("ClickApply"), [](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu); return W ? W->GetApplyButton() : nullptr; }));
+		S.Add(Wait(5));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			const UBaySettingsScreen* W = ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu);
+			FString Saved;
+			GConfig->GetString(TEXT("/Script/BeachSimulator.BayGameUserSettings"), TEXT("TextScale"), Saved, GGameUserSettingsIni);
+			const int32 Want = FBayStyle::Font(FBayStyle::FontTitle);
+			R.Check(TEXT("SettingsApplyScale"), GS && GS->GetTextScale() == 1.5f && FBayStyle::GetTextScale() == 1.5f && W && W->GetFirstTextSize() == Want && Want == 42 && FCString::Atof(*Saved) == 1.5f,
+				FString::Printf(TEXT("설정 %.2f · 스타일 %.2f · 설정 화면 제목 %d (기대 %d) · ini '%s'"), GS ? GS->GetTextScale() : -1.f, FBayStyle::GetTextScale(), W ? W->GetFirstTextSize() : -1, Want, *Saved));
+			R.Shot(TEXT("settings_scale150"));
+			return true;
+		});
+		S.Add(Wait(5));
+		AddCloseAll(S, TEXT("SettingsCloses"));
+		S.Add(Wait(5));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayHud* H = Hud(R);
+			R.Check(TEXT("HudRescales"), H && H->GetClockFontSize() == FBayStyle::Font(FBayStyle::FontBody) && H->GetClockFontSize() == 30, FString::Printf(TEXT("HUD 시계 글꼴 %d (기대 30)"), H ? H->GetClockFontSize() : -1));
+			R.Shot(TEXT("hud_scale150"));
+			return true;
+		});
+		S.Add(Wait(5));
+		// 4. 조작 → 주 동작 (마우스 · 키보드) 을 G 로 → 게임에서 G = 주, 좌클릭 = 아님
+		AddOpenSettings(S, EBaySettingsTab::Controls);
+		S.Add(Click(TEXT("ClickPrimaryKey"), [](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu); return W ? W->GetKeyButton(TEXT("Primary")) : nullptr; }));
+		S.Add(Until(TEXT("RemapCapture"), [](FBayUIScriptRun& R) { const UBaySettingsScreen* W = ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu); return W && W->IsCapturing(); }, 10));
+		S.Add(Wait(2));
+		S.Add(Tap(EKeys::G));
+		S.Add(Wait(3));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const FKey K = BayCurrentKey(InputUS(R), TEXT("Primary"));
+			if (K != EKeys::G) { R.Check(TEXT("RemapWorks"), false, FString::Printf(TEXT("주 동작 키 %s (G 아님)"), *K.ToString())); }
+			R.Shot(TEXT("settings_controls"));
+			return true;
+		});
+		AddCloseAll(S, TEXT("RemapCloses"));
+		S.Add(Wait(5));
+		S.Add(HoldPrimary(EKeys::G, Depth));
+		S.Add(Wait(5));
+		S.Add(HoldPrimary(EKeys::LeftMouseButton, Depth2));
+		S.Add([Depth, Depth2](FBayUIScriptRun& R)
+		{
+			R.Check(TEXT("RemapWorks"), *Depth > 0.f && *Depth2 == 0.f && BayCurrentKey(InputUS(R), TEXT("Primary")) == EKeys::G, FString::Printf(TEXT("G → 주 %.2f · 좌클릭 → 주 %.2f"), *Depth, *Depth2));
+			return true;
+		});
+		S.Add(Wait(5));
+		// 5. 기본값 되돌리기 → 확인창 (Back = 아니요 → 그대로 · 예 → 기본값) → 좌클릭 다시 주
+		AddOpenSettings(S, EBaySettingsTab::Controls);
+		S.Add(Click(TEXT("ClickReset"), [](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu); return W ? W->GetResetControlsButton() : nullptr; }));
+		S.Add(Until(TEXT("ConfirmOpens"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Modal && ActiveOn<UBayConfirm>(R, EBayUILayer::Modal); }, 30));
+		S.Add([](FBayUIScriptRun& R) { if (R.StepFrame < 3) { return false; } R.Shot(TEXT("confirm")); return true; });
+		S.Add(Wait(3));
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("ConfirmBackCloses"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Menu; }, 30));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 3) { return false; }
+			R.Check(TEXT("ConfirmBackIsNo"), BayCurrentKey(InputUS(R), TEXT("Primary")) == EKeys::G && ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu) && UISub(R)->IsBlocking(),
+				FString::Printf(TEXT("주 동작 키 %s · 설정 %d"), *BayCurrentKey(InputUS(R), TEXT("Primary")).ToString(), ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu) != nullptr));
+			return true;
+		});
+		S.Add(Click(TEXT("ClickReset"), [](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu); return W ? W->GetResetControlsButton() : nullptr; }));
+		S.Add(Until(TEXT("ConfirmOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayConfirm>(R, EBayUILayer::Modal) != nullptr; }, 30));
+		S.Add(Click(TEXT("ClickYes"), [](FBayUIScriptRun& R) -> UWidget* { const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal); return C ? C->GetYes() : nullptr; }));
+		S.Add(Until(TEXT("ConfirmYesCloses"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Menu; }, 30));
+		AddCloseAll(S, TEXT("ResetCloses"));
+		S.Add(Wait(5));
+		S.Add(HoldPrimary(EKeys::LeftMouseButton, Depth));
+		S.Add(Wait(5));
+		S.Add(HoldPrimary(EKeys::G, Depth2));
+		S.Add([Depth, Depth2](FBayUIScriptRun& R)
+		{
+			R.Check(TEXT("RemapReset"), *Depth > 0.f && *Depth2 == 0.f && BayCurrentKey(InputUS(R), TEXT("Primary")) == EKeys::LeftMouseButton, FString::Printf(TEXT("좌클릭 → 주 %.2f · G → 주 %.2f"), *Depth, *Depth2));
+			return true;
+		});
+		S.Add(Wait(5));
+		// 6. 패드만으로: 메뉴 버튼 → 십자 아래로 "설정" 까지 → A → B (설정 닫기) → B (일시정지 닫기, CommonUI Back) → Game
+		struct FPad { int32 NDown = 0; bool bFocus = false; };
+		TSharedRef<FPad> Pad = MakeShared<FPad>();
+		S.Add(Tap(EKeys::Gamepad_Special_Right));
+		S.Add(Until(TEXT("PadNavigates"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr; }, 30));
+		S.Add(Wait(3));
+		S.Add([Pad](FBayUIScriptRun& R)
+		{
+			const UBayPauseMenu* P = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu);
+			const UBayButton* B = P ? P->GetItem(EBayPauseItem::Settings) : nullptr;
+			if (B && B->HasKeyboardFocus()) { Pad->bFocus = true; return true; }
+			const int32 Phase = R.StepFrame % 4;   // 4 프레임마다 십자 아래 한 번
+			if (Phase == 0) { BayUIInject::Key(EKeys::Gamepad_DPad_Down, true); ++Pad->NDown; }
+			else if (Phase == 1) { BayUIInject::Key(EKeys::Gamepad_DPad_Down, false); }
+			return Pad->NDown > 8 && Phase == 3;
+		});
+		S.Add([Pad](FBayUIScriptRun& R)
+		{
+			if (!Pad->bFocus) { R.Check(TEXT("PadNavigates"), false, FString::Printf(TEXT("십자 아래 %d 번에도 '설정' 포커스 아님 · 장치 %d"), Pad->NDown, (int32)R.PC()->GetDevice())); R.bStop = true; }
+			return true;
+		});
+		S.Add([](FBayUIScriptRun& R) { R.Shot(TEXT("pause_pad")); return true; });
+		S.Add(Tap(EKeys::Gamepad_FaceButton_Bottom));
+		S.Add(Until(TEXT("PadNavigates"), [](FBayUIScriptRun& R) { return ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu) != nullptr; }, 30));
+		S.Add(Wait(3));
+		S.Add(Tap(EKeys::Gamepad_FaceButton_Right));
+		S.Add(Until(TEXT("PadNavigates"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr; }, 30));
+		S.Add(Wait(3));
+		S.Add(Tap(EKeys::Gamepad_FaceButton_Right));
+		S.Add(Until(TEXT("PadNavigates"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Game; }, 30));
+		S.Add([Pad](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 5) { return false; }
+			FString Why;
+			const bool bIn = GameplayInputBack(R, Why);
+			R.Check(TEXT("PadNavigates"), Pad->bFocus && TopLayer(R) == EBayUILayer::Game && !UISub(R)->IsBlocking() && R.PC()->GetDevice() == EBayDevice::Gamepad && bIn,
+				FString::Printf(TEXT("십자 %d 번 · 층 %d · 장치 %d · %s"), Pad->NDown, (int32)TopLayer(R), (int32)R.PC()->GetDevice(), *Why));
+			BayUIInject::MouseMove(ViewSize(R) * 0.5);   // 마우스로 되돌림
+			return true;
+		});
+		S.Add(Wait(3));
+	}
+
+	// ---- 시나리오: persist — pause 다음 실행: 글자 1.5 가 GameUserSettings.ini 에서 읽혀 HUD 가 처음부터 1.5. 끝에 기본값 (1.0 · 조작) 으로 되돌려 저장 ----
+	void BuildPersist(TArray<FBayUIStep>& S)
+	{
+		S.Add(WaitReady(3.0));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			const UBayHud* H = Hud(R);
+			R.Check(TEXT("SettingsPersist"), GS && GS->GetTextScale() == 1.5f && FBayStyle::GetTextScale() == 1.5f && H && H->GetClockFontSize() == 30,
+				FString::Printf(TEXT("설정 %.2f · 스타일 %.2f · HUD 시계 글꼴 %d (기대 30)"), GS ? GS->GetTextScale() : -1.f, FBayStyle::GetTextScale(), H ? H->GetClockFontSize() : -1));
+			R.Shot(TEXT("hud_persist150"));
+			return true;
+		});
+		S.Add(Wait(5));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			if (GS) { GS->SetTextScale(1.f); GS->ApplySettings(true); }
+			BayResetRemaps(InputUS(R));
+			return true;
+		});
+		S.Add(Wait(3));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			const UBayHud* H = Hud(R);
+			R.Check(TEXT("SettingsRestored"), GS && GS->GetTextScale() == 1.f && H && H->GetClockFontSize() == FBayStyle::FontBody && BayCurrentKey(InputUS(R), TEXT("Primary")) == EKeys::LeftMouseButton,
+				FString::Printf(TEXT("설정 %.2f · HUD 시계 글꼴 %d"), GS ? GS->GetTextScale() : -1.f, H ? H->GetClockFontSize() : -1));
+			return true;
+		});
 	}
 
 	// ---- 시나리오: perf — 10 s 기다린 뒤 60 s 동안 게임 스레드 · GPU 프레임 평균 (UI 켬 / -noui 비교, Task 3 · 7) ----
@@ -476,6 +873,8 @@ namespace
 		{ TEXT("hud"), &BuildHud },
 		{ TEXT("wheel"), &BuildWheel },
 		{ TEXT("perf"), &BuildPerf },
+		{ TEXT("pause"), &BuildPause },
+		{ TEXT("persist"), &BuildPersist },
 	};
 }
 

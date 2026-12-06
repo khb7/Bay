@@ -1,4 +1,5 @@
 #include "BayPlayerController.h"
+#include "BayPauseMenu.h"
 #include "BayUISubsystem.h"
 #include "CommonInputSubsystem.h"
 #include "Engine/LocalPlayer.h"
@@ -6,6 +7,7 @@
 #include "EnhancedPlayerInput.h"
 #include "InputAction.h"
 #include "Misc/CommandLine.h"
+#include "UserSettings/EnhancedInputUserSettings.h"
 
 void ABayPlayerController::BeginPlay()
 {
@@ -33,6 +35,8 @@ bool ABayPlayerController::TryInitInput()
 	UEnhancedInputLocalPlayerSubsystem* EIS = LP ? LP->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>() : nullptr;
 	if (!EIS) { return false; }
 	InputSet = UBayInputSet::Create(this);
+	// 재지정: Game 컨텍스트를 사용자 설정에 등록해야 저장된 키 (SaveGames) 가 매핑을 다시 만들 때 쓰인다 (코드로 만든 컨텍스트도 같음)
+	if (UEnhancedInputUserSettings* US = EIS->GetUserSettings()) { US->RegisterInputMappingContext(InputSet->Game); }
 	EIS->AddMappingContext(InputSet->System, 1);
 	if (bGameInput) { EIS->AddMappingContext(InputSet->Game, 0); }
 	if (UCommonInputSubsystem* CIS = UCommonInputSubsystem::Get(LP))
@@ -64,11 +68,26 @@ void ABayPlayerController::SetGameInputEnabled(bool b)
 	else { EIS->RemoveMappingContext(InputSet->Game); }
 }
 
+UEnhancedInputUserSettings* ABayPlayerController::GetInputUserSettings() const
+{
+	const UEnhancedInputLocalPlayerSubsystem* EIS = GetLocalPlayer() ? GetLocalPlayer()->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>() : nullptr;
+	return EIS ? EIS->GetUserSettings() : nullptr;
+}
+
 void ABayPlayerController::PlayerTick(float DeltaTime)
 {
 	Super::PlayerTick(DeltaTime);   // 입력 처리 (Enhanced Input 평가) 뒤에 묶음을 채운다
 	TryInitInput();
 	BuildFrame();
+	// 멈춤: 누를 때 한 번 (트리거). 메뉴가 떠 있으면 CommonUI 가 게임 입력을 막고 Esc · B 는 메뉴의 Back 으로 간다
+	if (InputSet && bGameInput && ActionTriggered(InputSet->Pause)) { OpenPause(); }
+}
+
+void ABayPlayerController::OpenPause()
+{
+	UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
+	if (!Sub || !Sub->HasRoot() || Sub->GetActiveWidget(EBayUILayer::Menu)) { return; }
+	Sub->Push(EBayUILayer::Menu, UBayPauseMenu::StaticClass());   // 서브시스템이 시뮬 멈춤 · Game 입력 뺌
 }
 
 bool ABayPlayerController::ActionTriggered(const UInputAction* A) const
@@ -141,6 +160,7 @@ void ABayPlayerController::UpdateWheel(bool bHeld, bool bCancel)
 	{
 		UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
 		Wheel = Sub && Sub->HasRoot() ? Cast<UBayToolWheel>(Sub->Push(EBayUILayer::GameMenu, UBayToolWheel::StaticClass())) : nullptr;
+		WheelOpenFrame = GFrameCounter;
 		if (Wheel && Device == EBayDevice::MouseKeyboard)
 		{
 			int32 W = 0, H = 0;
@@ -150,7 +170,7 @@ void ABayPlayerController::UpdateWheel(bool bHeld, bool bCancel)
 	}
 	else if (Wheel && !bHeld)
 	{
-		if (!bCancel) { Wheel->UpdateFromInput(this); }   // 뗀 프레임의 마지막 방향까지
+		if (!bCancel && GFrameCounter > WheelOpenFrame + 1) { Wheel->UpdateFromInput(this); }   // 뗀 프레임의 마지막 방향까지
 		const int32 Sel = bCancel ? -1 : Wheel->GetSelected();
 		Wheel->DeactivateWidget();
 		Wheel = nullptr;
@@ -160,5 +180,5 @@ void ABayPlayerController::UpdateWheel(bool bHeld, bool bCancel)
 			OnToolChanged.Broadcast();
 		}
 	}
-	else if (Wheel) { Wheel->UpdateFromInput(this); }
+	else if (Wheel && GFrameCounter > WheelOpenFrame + 1) { Wheel->UpdateFromInput(this); }   // 연 프레임 · 그 다음 프레임은 건너뜀 (커서를 옮긴 게 아직 안 보임)
 }

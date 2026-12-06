@@ -4,10 +4,13 @@
 
 #include "CoreMinimal.h"
 #include "UObject/Object.h"
+#include "CommonInputBaseTypes.h"
 #include "BayInput.generated.h"
 
 class UInputAction;
 class UInputMappingContext;
+class UEnhancedInputUserSettings;
+class UDataTable;
 
 enum class EBayDevice : uint8 { MouseKeyboard, Gamepad };
 
@@ -26,6 +29,23 @@ struct FBayInputFrame
 
 /** 버튼 글자 (ui-01a 는 글자, 그림 아이콘은 ui-03) — 위 키 배치에서. 동작 이름 = UBayInputSet 필드 이름 ("Primary", "ToolWheel" …). 모르는 동작 = 빈 글자 */
 FText BayGlyph(FName Action, EBayDevice D);
+
+/** 설정 조작 탭 한 줄: 이름 · 마우스 · 키보드 매핑 이름 · 패드 매핑 이름 (NAME_None = 칸 없음). 매핑 이름은 UBayInputSet::Create 의 Game 컨텍스트 */
+struct FBayRemapRow { FText Label; FName MouseKeyboard; FName Gamepad; };
+TConstArrayView<FBayRemapRow> BayRemapRows();
+/** 설정 칸의 짧은 키 이름 (패드 = Xbox 글자 · 마우스 = 한국어 · 그 밖 엔진 짧은 이름) */
+FText BayKeyLabel(const FKey& Key);
+/** 이 기본 키 자리를 다른 키로 바꿀 수 있나 (버튼 · 트리거만) */
+bool BayCanRebind(const FKey& DefaultKey);
+/** 잡은 키를 묶을 키로 (트리거 디지털 → 축) */
+FKey BayNormalizeCapturedKey(const FKey& Key);
+/** 재지정 (Enhanced Input User Settings, 지금 키 프로필 · 슬롯 First). 지금 키 · 기본 키 (없으면 Invalid) */
+FKey BayCurrentKey(const UEnhancedInputUserSettings* US, FName MappingName);
+FKey BayDefaultKey(const UEnhancedInputUserSettings* US, FName MappingName);
+/** 바꾸고 바로 저장 (Enhanced Input 저장 슬롯). 그런 매핑이 없으면 false */
+bool BayRemap(UEnhancedInputUserSettings* US, FName MappingName, const FKey& NewKey);
+/** 지금 프로필 전부 기본값 + 저장 */
+void BayResetRemaps(UEnhancedInputUserSettings* US);
 
 /** 주 · 보조 동작으로 칠 깊이 (트리거 놀이 · 클릭 1) */
 constexpr float BayActionDepthMin = 0.15f;
@@ -54,4 +74,16 @@ public:
 
 	UPROPERTY() TObjectPtr<UInputMappingContext> Game = nullptr;
 	UPROPERTY() TObjectPtr<UInputMappingContext> System = nullptr;
+};
+
+/** CommonUI 입력 자료 (Back = Esc · B, Click = Enter · A) — 에셋 대신 C++ CDO. DefaultGame.ini [/Script/CommonInput.CommonInputSettings] InputData */
+UCLASS()
+class UBayCommonUIInputData : public UCommonUIInputData
+{
+	GENERATED_BODY()
+
+public:
+	UBayCommonUIInputData();
+
+	UPROPERTY() TObjectPtr<UDataTable> Actions = nullptr;
 };

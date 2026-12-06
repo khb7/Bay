@@ -1335,13 +1335,21 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 		if (Net->TakeTimeJump(J)) { Grid->SetSimTime(J); if (GridOuter.IsValid()) { GridOuter->SetSimTime(J); } }
 	}
 	if (!bAuto) { UpdateCamera(PC, Dt); }
-	Sky.Tick(*World, Dt);
-	UpdateTools(PC, PC->IsInputKeyDown(EKeys::LeftShift) ? 3.f : 1.f);
-	if (GridOuter.IsValid()) { GridOuter->Advance(Dt, 64); }   // 바깥 먼저 (안쪽 경계가 이 프레임 끝 값을 쓴다)
-	Grid->Advance(Dt, 64);
-	if (Net) { Net->Tick(SimTime, Dt); }   // mp-01 ②
-	UpdateSand();   // M4 T1: 격자 다음 (이번 프레임 바닥 위에서)
-	UpdateSwash();
+	// ui-01a t5: 메뉴 · 확인창이 떠 있으면 시뮬 멈춤 (하늘 · 도구 · 격자 · 모래 · 물가 건너뜀, 화면은 마지막 그대로). UI 없는 실행은 늘 false
+	const bool bRun = !bSimPaused;
+	if (bRun)
+	{
+		Sky.Tick(*World, Dt);
+		UpdateTools(PC, PC->IsInputKeyDown(EKeys::LeftShift) ? 3.f : 1.f);
+		if (GridOuter.IsValid()) { GridOuter->Advance(Dt, 64); }   // 바깥 먼저 (안쪽 경계가 이 프레임 끝 값을 쓴다)
+		Grid->Advance(Dt, 64);
+	}
+	if (Net) { Net->Tick(SimTime, Dt); }   // mp-01 ② (멈춘 동안에도 접속 · 메시지는 돈다)
+	if (bRun)
+	{
+		UpdateSand();   // M4 T1: 격자 다음 (이번 프레임 바닥 위에서)
+		UpdateSwash();
+	}
 	if (GEngine && DevHudOn())
 	{
 		GEngine->AddOnScreenDebugMessage(1, 0.f, FColor::White, FString::Printf(TEXT("파도 %.1fs · Hs %.2fm · 격자 GPU %.2f ms (서브스텝 %d) · 가운데 끌기 둘러보기 · WASDQE (Shift 빠르게)"), SimTime, Hs, Grid->LastGpuMs(), Grid->GetLastSubsteps()));

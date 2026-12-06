@@ -1,10 +1,15 @@
 #include "BayUISubsystem.h"
+#include "BayConfirm.h"
 #include "BayHud.h"
+#include "BayPlayerController.h"
 #include "BayToolModel.h"
 #include "CommonActivatableWidget.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Input/CommonUIActionRouterBase.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/CommandLine.h"
 #include "UObject/UObjectGlobals.h"
@@ -18,12 +23,14 @@ void UBayUISubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	if (BayShouldShowUI(IsRunningCommandlet(), FCommandLine::Get()))
 	{
 		MapHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &UBayUISubsystem::OnPostLoadMap);
+		TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UBayUISubsystem::Tick));
 	}
 }
 
 void UBayUISubsystem::Deinitialize()
 {
 	FCoreUObjectDelegates::PostLoadMapWithWorld.Remove(MapHandle);
+	FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
 	if (Root) { Root->RemoveFromParent(); }
 	Root = nullptr;
 	SimSource = nullptr;
@@ -34,6 +41,8 @@ void UBayUISubsystem::OnPostLoadMap(UWorld* World)
 {
 	if (!World || World->GetGameInstance() != GetGameInstance()) { return; }
 	if (Root) { Root->RemoveFromParent(); Root = nullptr; }   // 맵을 다시 읽으면 새로
+	bBlocking = false;
+	LastTop = EBayUILayer::Game;
 	APlayerController* PC = GetGameInstance()->GetFirstLocalPlayerController(World);
 	if (!PC) { UE_LOG(LogBayUI, Warning, TEXT("ui-01a: 로컬 플레이어 컨트롤러 없음 — UI 안 붙임")); return; }
 	Root = CreateWidget<UBayUIRoot>(PC, UBayUIRoot::StaticClass(), TEXT("BayUIRoot"));
@@ -45,7 +54,52 @@ void UBayUISubsystem::OnPostLoadMap(UWorld* World)
 UCommonActivatableWidget* UBayUISubsystem::Push(EBayUILayer L, TSubclassOf<UCommonActivatableWidget> C)
 {
 	UCommonActivatableWidgetStack* S = Root ? Root->GetLayer(L) : nullptr;
-	return S && C ? S->AddWidget<UCommonActivatableWidget>(C) : nullptr;
+	UCommonActivatableWidget* W = S && C ? S->AddWidget<UCommonActivatableWidget>(C) : nullptr;
+	UpdateBlocking();   // 연 프레임부터 시뮬 멈춤 (닫힘은 틱에서)
+	return W;
+}
+
+void UBayUISubsystem::Confirm(const FText& Message, TFunction<void(bool)> Done)
+{
+	UBayConfirm* C = Cast<UBayConfirm>(Push(EBayUILayer::Modal, UBayConfirm::StaticClass()));
+	if (!C)
+	{
+		if (Done) { Done(false); }
+		return;
+	}
+	C->Setup(Message, MoveTemp(Done));
+}
+
+bool UBayUISubsystem::Tick(float DeltaTime)
+{
+	UpdateBlocking();
+	return true;
+}
+
+void UBayUISubsystem::UpdateBlocking()
+{
+	if (!Root) { return; }
+	UWorld* World = Root->GetWorld();
+	ABayPlayerController* PC = World ? Cast<ABayPlayerController>(GetGameInstance()->GetFirstLocalPlayerController(World)) : nullptr;
+	const bool bBlock = GetActiveWidget(EBayUILayer::Menu) || GetActiveWidget(EBayUILayer::Modal);
+	if (bBlock != bBlocking || (SimSource && SimSource->IsSimPaused() != bBlock))
+	{
+		bBlocking = bBlock;
+		if (SimSource) { SimSource->SetSimPaused(bBlock); }
+		if (PC) { PC->SetGameInputEnabled(!bBlock); }
+	}
+	// 원형 메뉴 · 메뉴가 닫혀 Game 층만 남음 → 놀이 입력 설정으로. HUD 는 포커스를 안 잡아 CommonUI 의 활성 루트가 못 되므로
+	// 마지막 메뉴의 설정 (Menu · NoCapture) 이 남는다 — 여기서 직접 되돌린다
+	const EBayUILayer Top = TopActiveLayer();
+	if (Top == EBayUILayer::Game && LastTop != EBayUILayer::Game && PC)
+	{
+		if (UCommonUIActionRouterBase* Router = PC->GetLocalPlayer() ? PC->GetLocalPlayer()->GetSubsystem<UCommonUIActionRouterBase>() : nullptr)
+		{
+			Router->SetActiveUIInputConfig(UBayHud::GameplayInputConfig());
+		}
+		FSlateApplication::Get().SetAllUserFocusToGameViewport();
+	}
+	LastTop = Top;
 }
 
 UCommonActivatableWidget* UBayUISubsystem::GetActiveWidget(EBayUILayer L) const

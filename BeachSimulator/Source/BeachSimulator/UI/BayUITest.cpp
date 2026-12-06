@@ -4,8 +4,10 @@
 #include "BayToolWheel.h"
 #include "BayInput.h"
 #include "BayStyle.h"
+#include "BayGameUserSettings.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
+#include "Misc/Parse.h"
 #include "UObject/Package.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogBayUITest, Log, All);
@@ -205,6 +207,71 @@ namespace BayUITest
 		if (!BayGlyph(TEXT("NoSuchAction"), EBayDevice::Gamepad).IsEmpty()) { Why += TEXT("없는 동작이 빈 글자 아님 "); }
 		Report(TEXT("GlyphTable"), Why.IsEmpty(), Why);
 	}
+
+	void TextScaleSettings()
+	{
+		// 설정 글자 크기 단계 0.8 · 1.0 · 1.25 · 1.5, 기본 1, 범위 밖은 자름, 관찰 모드 색 기본 0
+		UBayGameUserSettings* S = NewObject<UBayGameUserSettings>(GetTransientPackage());
+		FString Why;
+		const float Want[] = { 0.8f, 1.0f, 1.25f, 1.5f };
+		if (UBayGameUserSettings::NumTextScaleSteps != 4) { Why += FString::Printf(TEXT("단계 %d 개 "), UBayGameUserSettings::NumTextScaleSteps); }
+		for (int32 k = 0; k < 4 && k < UBayGameUserSettings::NumTextScaleSteps; ++k)
+		{
+			if (UBayGameUserSettings::TextScaleSteps[k] != Want[k]) { Why += FString::Printf(TEXT("[%d] %.2f "), k, UBayGameUserSettings::TextScaleSteps[k]); }
+		}
+		S->SetToDefaults();
+		if (S->GetTextScale() != 1.f || S->ObserveColorScheme != 0) { Why += FString::Printf(TEXT("기본 %.2f / %d "), S->GetTextScale(), S->ObserveColorScheme); }
+		S->SetTextScale(3.f);
+		if (S->GetTextScale() != 1.5f) { Why += FString::Printf(TEXT("3 → %.2f "), S->GetTextScale()); }
+		S->SetTextScale(0.1f);
+		if (S->GetTextScale() != 0.8f) { Why += FString::Printf(TEXT("0.1 → %.2f "), S->GetTextScale()); }
+		// 배율 번호: 바뀌면 늘고 같은 값은 그대로 (이미 만든 위젯이 글꼴을 다시 쓰는 신호)
+		const float Before = FBayStyle::GetTextScale();
+		const int32 N0 = FBayStyle::GetTextScaleSerial();
+		FBayStyle::SetTextScale(Before);
+		const int32 N1 = FBayStyle::GetTextScaleSerial();
+		FBayStyle::SetTextScale(Before == 1.5f ? 1.f : 1.5f);
+		const int32 N2 = FBayStyle::GetTextScaleSerial();
+		FBayStyle::SetTextScale(Before);
+		if (N1 != N0 || N2 != N0 + 1) { Why += FString::Printf(TEXT("배율 번호 %d %d %d "), N0, N1, N2); }
+		Report(TEXT("TextScaleSettings"), Why.IsEmpty(), Why);
+	}
+
+	void RemapNames()
+	{
+		// 재지정: Game 컨텍스트의 묶음마다 고유한 매핑 이름 (슬롯 First 하나), System (멈춤) 은 재지정 안 함. 설정 표의 이름은 모두 Game 에 있음
+		UBayInputSet* Set = UBayInputSet::Create(GetTransientPackage());
+		FString Why;
+		TSet<FName> Names;
+		for (const FEnhancedActionKeyMapping& M : Set->Game->GetMappings())
+		{
+			const FName N = M.GetMappingName();
+			if (!M.IsPlayerMappable() || N.IsNone()) { Why += FString::Printf(TEXT("%s 재지정 안 됨 "), *M.Key.ToString()); continue; }
+			bool bDup = false;
+			Names.Add(N, &bDup);
+			if (bDup) { Why += FString::Printf(TEXT("%s 이름 겹침 "), *N.ToString()); }
+		}
+		for (const FEnhancedActionKeyMapping& M : Set->System->GetMappings())
+		{
+			if (M.IsPlayerMappable()) { Why += FString::Printf(TEXT("System %s 재지정됨 "), *M.Key.ToString()); }
+		}
+		int32 NCells = 0;
+		for (const FBayRemapRow& R : BayRemapRows())
+		{
+			for (const FName N : { R.MouseKeyboard, R.Gamepad })
+			{
+				if (N.IsNone()) { continue; }
+				++NCells;
+				if (!Names.Contains(N)) { Why += FString::Printf(TEXT("표 %s 없음 "), *N.ToString()); }
+			}
+		}
+		if (NCells != Names.Num()) { Why += FString::Printf(TEXT("표 칸 %d / 매핑 %d "), NCells, Names.Num()); }
+		// 바꿀 수 있는 키: 버튼 · 트리거 (스틱 · 휠 축은 아님). 트리거 디지털은 축으로 묶음
+		const bool bRebind = BayCanRebind(EKeys::LeftMouseButton) && BayCanRebind(EKeys::Gamepad_RightTriggerAxis) && BayCanRebind(EKeys::G)
+			&& !BayCanRebind(EKeys::Gamepad_Left2D) && !BayCanRebind(EKeys::MouseWheelAxis) && BayNormalizeCapturedKey(EKeys::Gamepad_RightTrigger) == EKeys::Gamepad_RightTriggerAxis;
+		if (!bRebind) { Why += TEXT("BayCanRebind 규칙 "); }
+		Report(TEXT("RemapNames"), Why.IsEmpty(), Why);
+	}
 }
 
 int32 RunBayUITest(const FString& Params)
@@ -220,6 +287,9 @@ int32 RunBayUITest(const FString& Params)
 	BayUITest::TextScaleMinPx();
 	BayUITest::GlyphTable();
 	BayUITest::WheelSlots();
+	BayUITest::TextScaleSettings();
+	BayUITest::RemapNames();
+	if (FParse::Param(*Params, TEXT("uitestfail"))) { BayUITest::Report(TEXT("ForcedFail"), false, TEXT("-uitestfail (종료 코드 시험)")); }
 	UE_LOG(LogBayUITest, Display, TEXT("UITEST 끝: 실패 %d"), BayUITest::NFail);
 	return BayUITest::NFail > 0 ? 1 : 0;
 }
