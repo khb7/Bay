@@ -65,11 +65,18 @@ namespace BayUIInject
 		else { S.ProcessMouseButtonUpEvent(E); }
 	}
 
-	void Key(const FKey& Key, bool bDown)
+	void Key(const FKey& Key, bool bDown, bool bRepeat)
 	{
-		const FKeyEvent E(Key, FSlateApplication::Get().GetModifierKeys(), 0, false, 0, 0);
+		const FKeyEvent E(Key, FSlateApplication::Get().GetModifierKeys(), 0, bRepeat, 0, 0);
 		if (bDown) { FSlateApplication::Get().ProcessKeyDownEvent(E); }
 		else { FSlateApplication::Get().ProcessKeyUpEvent(E); }
+	}
+
+	void Wheel(float Notches, const FVector2D& Px)
+	{
+		FSlateApplication& S = FSlateApplication::Get();
+		const FVector2D A = ToAbs(Px);
+		S.ProcessMouseWheelOrGestureEvent(FPointerEvent(0, 0, A, A, S.GetPressedMouseButtons(), EKeys::Invalid, Notches, S.GetModifierKeys()), nullptr);
 	}
 
 	void Analog(const FKey& Key, float Value)
@@ -214,11 +221,67 @@ namespace
 		S.Add(Wait(3));
 	}
 
+	// ---- 시나리오: press — "누를 때 한 번" 액션은 쥐고 있어도 한 번 (Task 2 수정 I1) ----
+	/** Key 를 Frames 프레임 쥐고 (반복 누름 포함) 떼고 2 프레임 더 — 그동안 묶음의 BrushSteps 를 *Sum 에 더함 */
+	FBayUIStep HoldKey(FKey Key, int32 Frames, TSharedRef<int32> Sum)
+	{
+		return [Key, Frames, Sum](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame > 0) { *Sum += R.PC()->GetFrame().BrushSteps; }   // 이전 프레임 주입분부터
+			if (R.StepFrame == 0) { *Sum = 0; BayUIInject::Key(Key, true); }
+			else if (R.StepFrame < Frames) { BayUIInject::Key(Key, true, true); }
+			else if (R.StepFrame == Frames) { BayUIInject::Key(Key, false); }
+			return R.StepFrame >= Frames + 2;
+		};
+	}
+
+	void BuildPress(TArray<FBayUIStep>& S)
+	{
+		struct FState { EBayTool T0 = EBayTool::Shovel; int32 NChanged = 0; FDelegateHandle H; };
+		TSharedRef<FState> St = MakeShared<FState>();
+		TSharedRef<int32> Sum = MakeShared<int32>(0);
+		S.Add(WaitReady(2.0));
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			St->T0 = R.PC()->Tools.Current;
+			St->H = R.PC()->OnToolChanged.AddLambda([St]() { ++St->NChanged; });
+			return true;
+		});
+		S.Add(HoldKey(EKeys::Gamepad_RightShoulder, 10, Sum));
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			FBayToolState Want; Want.Select(St->T0); Want.Cycle(+1);
+			const EBayTool Now = R.PC()->Tools.Current;
+			R.Check(TEXT("HoldToolNextOnce"), Now == Want.Current && St->NChanged == 1, FString::Printf(TEXT("처음 %d → 지금 %d (기대 %d) · 바뀜 알림 %d 번"), (int32)St->T0, (int32)Now, (int32)Want.Current, St->NChanged));
+			R.PC()->OnToolChanged.Remove(St->H);
+			return true;
+		});
+		S.Add(HoldKey(EKeys::Gamepad_DPad_Right, 10, Sum));
+		S.Add([Sum](FBayUIScriptRun& R) { R.Check(TEXT("HoldBrushOnce"), *Sum == 1, FString::Printf(TEXT("십자 우 10 프레임 → 반지름 %d 단계"), *Sum)); return true; });
+		S.Add([Sum](FBayUIScriptRun& R)   // 마우스로 돌아와 휠 한 칸
+		{
+			const FVector2D C = ViewSize(R) * 0.5;
+			BayUIInject::MouseMove(C);
+			BayUIInject::Wheel(1.f, C);
+			*Sum = 0;
+			return true;
+		});
+		S.Add([Sum](FBayUIScriptRun& R)
+		{
+			*Sum += R.PC()->GetFrame().BrushSteps;
+			if (R.StepFrame < 5) { return false; }
+			R.Check(TEXT("WheelOneStep"), *Sum == 1 && R.PC()->GetFrame().Device == EBayDevice::MouseKeyboard, FString::Printf(TEXT("휠 한 칸 → %d 단계 · 장치 %d"), *Sum, (int32)R.PC()->GetFrame().Device));
+			return true;
+		});
+		S.Add(Wait(3));
+	}
+
 	struct FBayUIScenario { const TCHAR* Name; void (*Build)(TArray<FBayUIStep>&); };
 	/** 시나리오 표 — 뒤 Task 가 hud · wheel · pause · title 을 더한다 */
 	const FBayUIScenario GScenarios[] = {
 		{ TEXT("device"), &BuildDevice },
 		{ TEXT("tools"), &BuildTools },
+		{ TEXT("press"), &BuildPress },
 	};
 }
 

@@ -32,7 +32,8 @@ namespace BayUIInject
 {
 	void MouseMove(const FVector2D& Px);                    // OS 커서도 옮긴다 (Slate 가 프레임마다 실제 커서로 합성 이동을 만듦)
 	void MouseButton(const FKey& Key, bool bDown, const FVector2D& Px);
-	void Key(const FKey& Key, bool bDown);
+	void Key(const FKey& Key, bool bDown, bool bRepeat = false);   // bRepeat: 쥔 동안 오는 반복 누름 (실제 패드 · 키보드처럼)
+	void Wheel(float Notches, const FVector2D& Px);                 // 휠 칸 (+ 위)
 	void Analog(const FKey& Key, float Value);
 }
 

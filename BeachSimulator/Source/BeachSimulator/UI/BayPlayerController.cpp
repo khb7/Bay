@@ -70,6 +70,13 @@ void ABayPlayerController::PlayerTick(float DeltaTime)
 	BuildFrame();
 }
 
+bool ABayPlayerController::ActionTriggered(const UInputAction* A) const
+{
+	const UEnhancedPlayerInput* EPI = Cast<UEnhancedPlayerInput>(PlayerInput);
+	const FInputActionInstance* I = EPI && A ? EPI->FindActionInstanceData(A) : nullptr;
+	return I && I->GetTriggerEvent() == ETriggerEvent::Triggered;
+}
+
 void ABayPlayerController::BuildFrame()
 {
 	FBayInputFrame F;
@@ -97,13 +104,14 @@ void ABayPlayerController::BuildFrame()
 		return;
 	}
 	auto Value = [EPI](const UInputAction* A) { return EPI->GetActionValue(A); };
+	auto Fired = [this](const UInputAction* A) { return ActionTriggered(A); };
 	const FVector M = Value(InputSet->Move).Get<FVector>();
 	F.Move = FVector(FMath::Clamp(M.X, -1.0, 1.0), FMath::Clamp(M.Y, -1.0, 1.0), FMath::Clamp(M.Z, -1.0, 1.0));
 	F.bBoost = Value(InputSet->Boost).Get<bool>();
 	F.PrimaryDepth = FMath::Clamp(Value(InputSet->Primary).Get<float>(), 0.f, 1.f);
 	F.SecondaryDepth = FMath::Clamp(Value(InputSet->Secondary).Get<float>(), 0.f, 1.f);
 	F.bAnalog = Device == EBayDevice::Gamepad;
-	F.BrushSteps = FMath::RoundToInt(Value(InputSet->BrushSize).Get<float>());
+	F.BrushSteps = Fired(InputSet->BrushSize) ? FMath::RoundToInt(Value(InputSet->BrushSize).Get<float>()) : 0;   // 값은 쥔 동안에도 남는다 — 트리거가 걸린 프레임만
 	// 둘러보기: 가운데 버튼을 쥔 프레임 사이 마우스 픽셀 차 (예전 SandWaves 와 같음), 아니면 오른 스틱
 	const bool bDrag = bMouse && Value(InputSet->LookDrag).Get<bool>();
 	if (bDrag && bWasDragging) { F.Look = Mouse - LastMouse; }
@@ -115,10 +123,10 @@ void ABayPlayerController::BuildFrame()
 	const EBayTool Before = Tools.Current;
 	for (int32 k = 0; k < 6; ++k)
 	{
-		if (Value(InputSet->ToolSlot[k]).Get<bool>()) { Tools.Select((EBayTool)k); }
+		if (Fired(InputSet->ToolSlot[k])) { Tools.Select((EBayTool)k); }
 	}
-	if (Value(InputSet->ToolPrev).Get<bool>()) { Tools.Cycle(-1); }
-	if (Value(InputSet->ToolNext).Get<bool>()) { Tools.Cycle(+1); }
+	if (Fired(InputSet->ToolPrev)) { Tools.Cycle(-1); }
+	if (Fired(InputSet->ToolNext)) { Tools.Cycle(+1); }
 	Frame = F;
 	if (Tools.Current != Before) { OnToolChanged.Broadcast(); }
 }

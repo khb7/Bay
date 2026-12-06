@@ -881,7 +881,8 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 	if (GEngine)
 	{
 		const int32 Fill = FMath::Clamp(FMath::RoundToInt(20.f * HandM3 / HandCapM3), 0, 20);
-		const FString Keys = BPC ? FString::Printf(TEXT("도구 %s (1–6) · 좌 %s · 우 %s"), *BayToolSlot(BPC->Tools.Current).Name.ToString(), *BayToolSlot(BPC->Tools.Current).ActionName[0].ToString(), *BayToolSlot(BPC->Tools.Current).ActionName[1].ToString()) : FString(TEXT("좌 파기 · 우 쌓기 · F 물붓기"));
+		const FBayToolSlot* Slot = BPC ? &BayToolSlot(BPC->Tools.Current) : nullptr;
+		const FString Keys = Slot ? FString::Printf(TEXT("도구 %s (1–6) · 좌 %s · 우 %s"), *Slot->Name.ToString(), *Slot->ActionName[0].ToString(), *Slot->ActionName[1].ToString()) : FString(TEXT("좌 파기 · 우 쌓기 · F 물붓기"));
 		GEngine->AddOnScreenDebugMessage(2, 0.f, FColor::Green, FString::Printf(TEXT("%s · 휠 반지름 %.0f cm · Shift ×3 · 손 [%s%s] %.1f L"), *Keys, BrushR * 100.f, *FString::ChrN(Fill, TEXT('#')), *FString::ChrN(20 - Fill, TEXT('.')), HandM3 * 1e3f));
 	}
 }

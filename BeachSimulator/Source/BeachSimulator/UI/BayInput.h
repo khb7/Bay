@@ -42,8 +42,8 @@ public:
 	UPROPERTY() TObjectPtr<UInputAction> Boost = nullptr;
 	UPROPERTY() TObjectPtr<UInputAction> Primary = nullptr;    // Axis1D (클릭 1 · 트리거 깊이)
 	UPROPERTY() TObjectPtr<UInputAction> Secondary = nullptr;
-	UPROPERTY() TObjectPtr<UInputAction> BrushSize = nullptr;  // Axis1D, 휠 · 십자 좌우 (누른 프레임만)
-	UPROPERTY() TObjectPtr<UInputAction> ToolSlot[6] = {};
+	UPROPERTY() TObjectPtr<UInputAction> BrushSize = nullptr;  // Axis1D, 휠 · 십자 좌우 (십자는 Pressed 트리거 — ActionTriggered 로 읽음)
+	UPROPERTY() TObjectPtr<UInputAction> ToolSlot[6] = {};      // ToolSlot · ToolPrev/Next · Pause = Pressed 트리거 (ActionTriggered 로 읽음)
 	UPROPERTY() TObjectPtr<UInputAction> ToolPrev = nullptr;
 	UPROPERTY() TObjectPtr<UInputAction> ToolNext = nullptr;
 	UPROPERTY() TObjectPtr<UInputAction> ToolWheel = nullptr;  // 누르는 동안 원형 메뉴 (Task 4)

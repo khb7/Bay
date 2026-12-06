@@ -18,6 +18,9 @@ public:
 	FBayToolState Tools;                    // 고르기는 컨트롤러가 처리 (1–6 · LB/RB)
 	void SetGameInputEnabled(bool b);       // 메뉴 위에서는 Game 컨텍스트를 뺌 (Task 5)
 	const UBayInputSet* GetInputSet() const { return InputSet; }
+	/** 이번 프레임 트리거가 걸렸나 (ETriggerEvent::Triggered). "누를 때 한 번" 액션 (ToolSlot · ToolPrev/Next · BrushSize 십자 · Pause) 은
+	 *  반드시 이것으로 읽는다 — GetActionValue 는 트리거와 상관없이 쥔 동안 값을 돌려준다. */
+	bool ActionTriggered(const UInputAction* A) const;
 
 	FSimpleMulticastDelegate OnToolChanged;
 	DECLARE_EVENT_OneParam(ABayPlayerController, FOnDeviceChanged, EBayDevice);
