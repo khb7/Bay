@@ -32,6 +32,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER(float, CflSum)
 	SHADER_PARAMETER(float, FrameAdd)
 	SHADER_PARAMETER(float, CarryMax)
+	SHADER_PARAMETER(uint32, SubGate)
 	SHADER_PARAMETER(float, HDry)
 	SHADER_PARAMETER(float, EpsDesing)
 	SHADER_PARAMETER(uint32, bWetDry)
@@ -215,6 +216,7 @@ END_SHADER_PARAMETER_STRUCT()
 static TAutoConsoleVariable<float> CVarSandGridSubMul(TEXT("r.SandGrid.SubMul"), 1.f, TEXT("SandGrid 서브스텝 수 K = ceil(프레임·A/Cfl·SubMul) + SubAdd (perf-01 k1, 기본 1 · 1). 1.25 · 1 = 예전 — 시간 다 쓴 뒤 Δt = 0 서브스텝이 패스를 다 돎. 1 · 0 은 모자란 프레임에 안쪽 · 바깥 시각이 어긋나 900 s 통계가 2 % 움직임"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridSubAdd(TEXT("r.SandGrid.SubAdd"), 1, TEXT("SandGrid 서브스텝 K 의 더하는 수 (perf-01 k1)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarSandGridCarry(TEXT("r.SandGrid.Carry"), 0.05f, TEXT("SandGrid 남은 시간을 다음 프레임으로 넘김 — 넘기는 상한 (s, 기본 0.05). 0 = 예전 (매 프레임 버림) (perf-01 k1)"), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarSandGridSubSkip(TEXT("r.SandGrid.SubSkip"), 1, TEXT("SandGrid (perf-01 s1, 기본 1): 1 이면 시간 다 쓴 서브스텝 (Δt = 0) 에서 흐름 · 분산 · 지하수 패스가 바로 끝남. 상태를 번갈아 쓰는 Break · Tke · 퇴적 · Sus 는 그대로. 0 = 예전"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarSandGridCflSumOuter(TEXT("r.SandGrid.CflSumOuter"), 0.f, TEXT("SandGrid 분산 (바깥) 격자의 CflSum (perf-01 o1, papers D-P9). 0 = 예전 min 꼴 Cfl 0.25"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarSandGridCflSum(TEXT("r.SandGrid.CflSum"), 0.5f, TEXT("SandGrid (perf-01 f1, 기본 0.5): >0 이면 Δt = 값/(a_x/Δx + a_y/Δy) — KP07 Thm 3.1 증명을 축 가중 볼록 결합으로 (λa+μb ≤ 1/2). 0 = 예전 Cfl·min(Δx/a, Δy/b)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridFaceFuse(TEXT("r.SandGrid.FaceFuse"), 1, TEXT("SandGrid: FaceX/FaceY 를 한 패스로 (1) / 두 패스 (0)"), ECVF_RenderThreadSafe);
@@ -261,6 +263,7 @@ GRID_SHADER(FSandGridFaceYCS,  "FaceYCS")
 GRID_SHADER(FSandGridFaceXYCS, "FaceXYCS")
 GRID_SHADER(FSandGridDtCS,     "DtCS")
 GRID_SHADER(FSandGridTimeAddCS, "TimeAddCS")
+GRID_SHADER(FSandGridSubLiveCS, "SubLiveCS")
 GRID_SHADER(FSandGridDrainCS,  "DrainCS")
 GRID_SHADER(FSandGridColArgsCS, "ColArgsCS")
 GRID_SHADER(FSandGridUpdateCS, "UpdateCS")
@@ -717,7 +720,7 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 		S->AMax = MakeBuffer(GraphBuilder, sizeof(uint32), 2, TEXT("SandGrid.AMax"));
 		{ const uint32 C0[3] = { 0xFFFFFFFFu, 0u, 0u }; S->ColMin = MakeBuffer(GraphBuilder, sizeof(uint32), 1, TEXT("SandGrid.ColMin"), C0); S->Col = MakeBuffer(GraphBuilder, sizeof(uint32), 3, TEXT("SandGrid.Col")); }
 		{ FRDGBufferRef A = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(3), TEXT("SandGrid.ColArgs")); AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(A, PF_R32_UINT), 0u); S->ColArgs = GraphBuilder.ConvertToExternalBuffer(A); }
-		S->Time = MakeBuffer(GraphBuilder, sizeof(float), 5, TEXT("SandGrid.Time"));
+		S->Time = MakeBuffer(GraphBuilder, sizeof(float), 6, TEXT("SandGrid.Time"));
 		S->Dst = MakeBuffer(GraphBuilder, sizeof(float), N, TEXT("SandGrid.Dst"));
 		{ TArray<FVector2f> Z; Z.SetNum(N); for (int32 k = 0; k < N; ++k) { Z[k] = FVector2f(0.f, U[k].X); } S->Brk = MakeBuffer(GraphBuilder, sizeof(FVector2f), N, TEXT("SandGrid.Brk"), Z.GetData()); S->BrkB = MakeBuffer(GraphBuilder, sizeof(FVector2f), N, TEXT("SandGrid.BrkB"), Z.GetData()); }
 		{ TArray<FVector2f> Zd; Zd.Init(FVector2f::ZeroVector, N); S->BrkDiag = MakeBuffer(GraphBuilder, sizeof(FVector2f), N, TEXT("SandGrid.BrkDiag"), Zd.GetData()); }
@@ -987,6 +990,8 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			FSandGridParams B;
 			B.NX = P.NX; B.NY = P.NY; B.Dx = P.Dx; B.Dy = P.Dy; B.Gravity = P.Gravity; B.Theta = P.Theta; B.ThetaY = P.ThetaY != 0.f ? P.ThetaY : P.Theta; B.ThetaYHMin = P.ThetaYHMin; B.TanUp = (uint32)P.TanUp; B.Cfl = P.Cfl; B.HDry = P.HDry;
 			B.CflSum = P.bDispersive ? CVarSandGridCflSumOuter.GetValueOnRenderThread() : CVarSandGridCflSum.GetValueOnRenderThread();   // perf-01 f1 · o1 — 분산 (바깥) 격자는 따로
+			B.TimeRO = GraphBuilder.CreateSRV(Tm);   // perf-01 s1: SUB_GATE 패스가 [5] 를 읽음 (DtCS 는 TimeRW 라 뺀다)
+			B.SubGate = 0u;
 			B.EpsDesing = P.EpsDesing; B.bWetDry = P.bWetDry ? 1u : 0u; B.bFixedDt = bFixed ? 1u : 0u; B.FixedDt = bFixed ? DtOrFrame : 0.f; B.Manning = P.Manning; B.ManningSwash = P.ManningSwash; B.FricX = P.FricX; B.Ks = P.Ks;
 			FRDGBufferRef Sc = GraphBuilder.RegisterExternalBuffer(S->SCorner);
 			B.SCorner = GraphBuilder.CreateSRV(Sc);
@@ -1128,6 +1133,14 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			}
 			for (int32 n = 0; n < NumSub; ++n)
 			{
+				if (CVarSandGridSubSkip.GetValueOnRenderThread() != 0)
+				{
+					// perf-01 s1: 이 서브스텝이 살아 있는지 [5] 에 — 시간 다 쓴 (+1 여유) 서브스텝은 흐름 · 분산 패스가 바로 끝난다
+					FSandGridParams Sl; Sl.TimeRW = GraphBuilder.CreateUAV(Tm);
+					Sl.bFixedDt = B.bFixedDt;
+					AddGridPass<FSandGridSubLiveCS>(GraphBuilder, RDG_EVENT_NAME("SandGridSubLive"), ShaderMap, Sl, FIntVector(1, 1, 1));
+					B.SubGate = 1u;
+				}
 				if (P.bDispersive)
 				{
 					// 쇄파 판정 → d · U = P − … (ToU) · 분산 항 + F*_t (지난 Δt 로 외삽). 1 단계 P, Q 는 U0 의 것 그대로 (CPU 는 SolveP(ToU(P)) = P)
@@ -1171,7 +1184,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 						{
 							L.bColScan = 1u; L.ColEps = CVarSandGridColEps.GetValueOnRenderThread();
 							AddGridPass<FSandGridLevelUCS>(GraphBuilder, RDG_EVENT_NAME("SandGridLevel"), ShaderMap, L, GC);
-							FSandGridParams A; A.NX = P.NX; A.NY = P.NY; A.ColMargin = (uint32)FMath::Max(0, CVarSandGridColMargin.GetValueOnRenderThread());
+							FSandGridParams A; A.SubGate = B.SubGate; A.TimeRO = GraphBuilder.CreateSRV(Tm); A.NX = P.NX; A.NY = P.NY; A.ColMargin = (uint32)FMath::Max(0, CVarSandGridColMargin.GetValueOnRenderThread());
 							A.ColMinRW = GraphBuilder.CreateUAV(CMin); A.ColRW = GraphBuilder.CreateUAV(Col); A.ArgsRW = GraphBuilder.CreateUAV(CArgs, PF_R32_UINT);
 							AddGridPass<FSandGridColArgsCS>(GraphBuilder, RDG_EVENT_NAME("SandGridColArgs"), ShaderMap, A, FIntVector(1, 1, 1));
 						}
@@ -1225,7 +1238,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					}
 					if (Stage == 1)
 					{
-						FSandGridParams T = B; T.AMaxRO = GraphBuilder.CreateSRV(AM); T.TimeRW = GraphBuilder.CreateUAV(Tm);
+						FSandGridParams T = B; T.TimeRO = nullptr; T.AMaxRO = GraphBuilder.CreateSRV(AM); T.TimeRW = GraphBuilder.CreateUAV(Tm);
 						AddGridPass<FSandGridDtCS>(GraphBuilder, RDG_EVENT_NAME("SandGridDt"), ShaderMap, T, FIntVector(1, 1, 1));
 					}
 					const bool bUpFuse = CVarSandGridUpdateFuse.GetValueOnRenderThread() != 0;   // perf-01 c9
@@ -1398,6 +1411,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 					AddGridPass<FSandGridGwApplyCS>(GraphBuilder, RDG_EVENT_NAME("SandGridGwApply"), ShaderMap, Y, GC);
 				}
 			}
+			B.SubGate = 0u;   // perf-01 s1: 서브스텝 밖 패스는 늘 돈다
 			if (bDoStruct)
 			{
 				// M4 T4 ① 벽 하중 — 프레임 끝 상태로 (입자는 다음 Step 에서 받는다)

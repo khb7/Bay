@@ -24,7 +24,8 @@ float ThetaYHMin;   // 그보다 얕거나 반쯤 젖은 칸이 세 칸 중 있�
 float Cfl;
 float CflSum;
 float FrameAdd;   // perf-01 k1: TimeAddCS — 이번 프레임 시간
-float CarryMax;   // perf-01 k1: 넘겨받는 남은 시간 상한 (s)   // perf-01 f1: >0 이면 Δt = CflSum/(a_x/Δx + a_y/Δy) — 축별 최대를 AMax[0] · [1] 에 (0 = 예전 min 꼴)
+float CarryMax;
+uint  SubGate;    // perf-01 s1: 1 이면 시간 다 쓴 서브스텝 (TimeRO[5] = 0) 에서 아래 SUB_GATE 패스가 바로 끝난다   // perf-01 k1: 넘겨받는 남은 시간 상한 (s)   // perf-01 f1: >0 이면 Δt = CflSum/(a_x/Δx + a_y/Δy) — 축별 최대를 AMax[0] · [1] 에 (0 = 예전 min 꼴)
 float HDry;
 float EpsDesing;
 uint  bWetDry;
@@ -90,7 +91,10 @@ StructuredBuffer<float>    DrainRO;
 RWStructuredBuffer<uint>   AMaxRW;   // [0] 최대 a/Δ ([1] = y 축, CflSum 일 때) 의 float 비트 (양수라 uint 순서 = float 순서)
 StructuredBuffer<uint>     AMaxRO;
 RWStructuredBuffer<float>  TimeRW;   // [0] 이번 Δt · [1] 남은 시간 · [2] 쓴 시간 합
-StructuredBuffer<float>    TimeRO;   // [4] 지난 서브스텝 Δt (분산 F* 시간 외삽)
+StructuredBuffer<float>    TimeRO;   // [4] 지난 서브스텝 Δt (분산 F* 시간 외삽) · [5] 이 서브스텝 살아 있음 (SubLiveCS, perf-01 s1)
+// perf-01 s1: 상태를 번갈아 쓰지 않는 패스만 (Break · Tke · 퇴적 · Sus 는 그대로 돈다 — CPU 가 버퍼를 Swap 하므로).
+// DtCS 도 그대로 돈다 — 유량을 건너뛰어 a = 0 → Δt = min(…, 남은 0) = 0 을 [0] · [4] 에 써서 퇴적 q·Δt 가 0 이 된다 (예전과 같은 값)
+#define SUB_GATE if (SubGate != 0u && TimeRO[5] == 0.f) { return; }
 // T3c Boussinesq 분산 (CPU StepBoussinesq 와 같은 식, papers D-M3-9). 상태 U.yz = P, Q (유량), 시간 적분은 UV = (U, V) 로
 uint  bDispersive;
 float BreakRatio;
@@ -175,6 +179,7 @@ uint ColOff() { return ColSel == 0u ? 0u : ColRO[ColSel]; }
 [numthreads(1, 1, 1)]
 void ColArgsCS(uint3 Tid : SV_DispatchThreadID)
 {
+	SUB_GATE
 	const uint m = min(ColMinRW[0], NX);
 	const uint s = m > ColMargin ? ((m - ColMargin) / 8u) * 8u : 0u;
 	const uint s8 = s >= 8u ? s - 8u : 0u;
@@ -232,6 +237,7 @@ groupshared uint GColMin;
 [numthreads(8, 8, 1)]
 void LevelCS(uint3 Tid : SV_DispatchThreadID, uint GI : SV_GroupIndex)
 {
+	SUB_GATE
 	const uint i = Tid.x + ColOff(), j = Tid.y;
 	const bool bWet = i < NX && j < NY ? LevelCell(i, j) : false;
 	if (bColScan != 0u)   // 상수 → 그룹 전체가 같은 길
@@ -301,6 +307,7 @@ groupshared float4 IncS[64];
 [numthreads(64, 1, 1)]
 void IncCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
 {
+	SUB_GATE
 	const uint j = Gid.x, l = Gt.x;
 	const float t = TimeRO[2], y = (j + 0.5f) * Dy, h0 = max(BoundaryDepth, 1e-3f);
 	if (IncTabM > 0u) { if (l == 0u) { IncRW[j] = float4(IncTabAt(j, t), 0.f); } return; }   // 표 (F4) — 그룹 전체가 같이 빠진다
@@ -474,6 +481,7 @@ float4 FaceFlux(uint Axis, int c, uint m, float D, bool bIn = false)   // 경계
 [numthreads(8, 8, 1)]
 void FaceXCS(uint3 Tid : SV_DispatchThreadID)
 {
+	SUB_GATE
 	const uint f = Tid.x, j = Tid.y;   // f = 0..NX: 칸 f−1 의 오른쪽 경계
 	if (f > NX || j >= NY) { return; }
 	FaceXRW[j * (NX + 1) + f] = FaceFlux(0, (int)f - 1, j, Dx);
@@ -482,6 +490,7 @@ void FaceXCS(uint3 Tid : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void FaceYCS(uint3 Tid : SV_DispatchThreadID)
 {
+	SUB_GATE
 	const uint i = Tid.x, f = Tid.y;
 	if (i >= NX || f > NY) { return; }
 	FaceYRW[f * NX + i] = FaceFlux(1, (int)f - 1, i, Dy);
@@ -491,6 +500,7 @@ void FaceYCS(uint3 Tid : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void FaceXYCS(uint3 Tid : SV_DispatchThreadID, uint3 Gid : SV_GroupID)
 {
+	SUB_GATE
 	const uint a = Tid.x + ColOff(), b = Tid.y;
 #if FACE_IN
 	// perf-01 c18: 그룹이 읽는 칸 (a0−2 … a0+8, b0−2 … b0+8) 이 모두 격자 안이면 거울 · 유령 · clamp 없는 경로 (그룹 단위 균일 분기)
@@ -507,6 +517,13 @@ void FaceXYCS(uint3 Tid : SV_DispatchThreadID, uint3 Gid : SV_GroupID)
 }
 
 // perf-01 k1: 남은 시간을 다음 프레임으로 넘긴다 — [1] = clamp(지난 남은 시간, 0, CarryMax) + 프레임. 서브스텝이 모자라면 다음 프레임이 따라잡는다
+// perf-01 s1: 서브스텝 시작 — 남은 시간이 있으면 살아 있음 (고정 Δt 는 늘). 같은 서브스텝 안에서 DtCS 가 [1] 을 줄여도 [5] 는 그대로
+[numthreads(1, 1, 1)]
+void SubLiveCS(uint3 Tid : SV_DispatchThreadID)
+{
+	TimeRW[5] = (bFixedDt != 0u || TimeRW[1] > 0.f) ? 1.f : 0.f;
+}
+
 [numthreads(1, 1, 1)]
 void TimeAddCS(uint3 Tid : SV_DispatchThreadID)
 {
@@ -560,6 +577,7 @@ float DrainAt(uint i, uint j, float Dt)
 [numthreads(8, 8, 1)]
 void DrainCS(uint3 Tid : SV_DispatchThreadID)
 {
+	SUB_GATE
 	const uint i = Tid.x, j = Tid.y;
 	if (i >= NX || j >= NY) { return; }
 	DrainRW[Idx(i, j)] = DrainAt(i, j, TimeRO[0]);
@@ -585,6 +603,7 @@ float ScaleF(bool bSelf, bool bNb, uint ni, uint nj, float DrS, float Dt)
 [numthreads(8, 8, 1)]
 void UpdateCS(uint3 Tid : SV_DispatchThreadID, uint3 Gid : SV_GroupID)
 {
+	SUB_GATE
 	const uint i = Tid.x + ColOff(), j = Tid.y;
 #if FACE_IN
 	// perf-01 c19: 그룹이 읽는 칸 (i0−1 … i0+8, j0−1 … j0+8) 이 모두 격자 안이면 Reconstruct 를 거울 · 유령 · clamp 없는 경로로 (FaceXY c18 과 같음)
@@ -784,6 +803,7 @@ float2 PQWall(int i, int j, uint Axis)   // 벽 거울 (수직 유량 부호 반
 [numthreads(8, 8, 1)]
 void ToUCS(uint3 Tid : SV_DispatchThreadID)
 {
+	SUB_GATE
 	// U = P − (B+⅓)d²P_xx − ⅓·d·d_x·P_x (V 는 y 꼴)
 	const uint i = Tid.x, j = Tid.y;
 	if (i >= NX || j >= NY) { return; }
@@ -803,6 +823,7 @@ float2 PQAt(int i, int j) { return URO[Idx((uint)clamp(i, 0, (int)NX - 1), (uint
 [numthreads(8, 8, 1)]
 void DispCS(uint3 Tid : SV_DispatchThreadID)
 {
+	SUB_GATE
 	// η 분산 항 + F*, G*. 이웃 ±2 칸이 다 젖은 곳에서만 (물가는 얕은 물로)
 	const uint i = Tid.x, j = Tid.y;
 	if (i >= NX || j >= NY) { return; }
@@ -852,6 +873,7 @@ groupshared float SA[LINE_MAX], SB[LINE_MAX], SC[LINE_MAX], SD[LINE_MAX], SE[LIN
 [numthreads(LINE_MAX, 1, 1)]
 void SolveCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
 {
+	SUB_GATE
 	const uint Line = Gid.x, t = Gtid.x;
 	const uint N = LineAxis == 0 ? NX : NY;
 	const bool bCyc = LineAxis == 1 && bPeriodicY != 0u;   // 주기 y — 순환 삼중대각을 Sherman–Morrison 으로 (보정 행렬 + 우변 두 개)
@@ -937,6 +959,7 @@ groupshared double HXD[HYB_T * HYB_M], HCD[HYB_T * HYB_M];   // HYB_CHECK 2 · 3
 [numthreads(HYB_T, 1, 1)]
 void SolveHybCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
 {
+	SUB_GATE
 	const uint Line = Gid.x, t = Gtid.x, N = NX;
 	// 계수 — SolveCS 와 같은 식, 행을 b 로 나눠 둔다 (대각 1)
 	[unroll] for (uint m = 0; m < HYB_M; ++m)
@@ -1074,6 +1097,7 @@ void YCoef(int i, int j, out float a, out float b, out float c)
 [numthreads(HYBY_G, HYBY_T, 1)]
 void SolveHybYCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
 {
+	SUB_GATE
 	const uint g = Gt.x, t = Gt.y, N = NY;
 	const uint Line = Gid.x * HYBY_G + g;
 	const bool bL = Line < NX;
@@ -1177,6 +1201,7 @@ void SolveHybYCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
 [numthreads(8, 8, 1)]
 void FixCS(uint3 Tid : SV_DispatchThreadID)
 {
+	SUB_GATE
 	// 서브스텝 끝 (분산): 얕은 칸 운동량 0 · Manning 암시적 — CPU FixDry 와 같다
 	const uint i = Tid.x, j = Tid.y;
 	if (i >= NX || j >= NY) { return; }
@@ -1239,6 +1264,7 @@ void GwHead(uint i, uint j, out float H, out float Hg)
 [numthreads(8, 8, 1)]
 void GwFluxCS(uint3 Tid : SV_DispatchThreadID)
 {
+	SUB_GATE
 	// 면 Darcy (Dupuit) q = −K·h̄_gw·ΔH/Δ, 칸 순유입. 바깥 경계 무유량, y 주기면 감싼다
 	const uint i = Tid.x, j = Tid.y;
 	if (i >= NX || j >= NY) { return; }
@@ -1263,6 +1289,7 @@ void GwFluxCS(uint3 Tid : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void GwApplyCS(uint3 Tid : SV_DispatchThreadID)
 {
+	SUB_GATE
 	// 연결: Darcy 순유입이 곧 지표와 교환 · 연결 안 됨: 지하수면 갱신 + 침투 (Green–Ampt) + 넘치면 침출. 지표에서 빠진 만큼 hu, hv 같은 비율
 	const uint i = Tid.x, j = Tid.y;
 	if (i >= NX || j >= NY) { return; }
@@ -1426,6 +1453,7 @@ void SolveRowCoef(int i, int j, uint N, out float a, out float b, out float c, o
 [numthreads(LINE_MAX, 1, 1)]
 void SolveLongCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
 {
+	SUB_GATE
 	const uint j = Gid.x, t = Gtid.x, N = NX, M = (N + 1u) / 2u;   // M = 짝수 행 수 <= LINE_MAX
 	float ae, be, ce, re, ao, bo, co, ro;
 	SolveRowCoef((int)(2u * t), (int)j, N, ae, be, ce, re);
@@ -1471,6 +1499,7 @@ float EddyFace(float A, float B) { return 0.5f * (A + B); }   // FUNWAVE 와 같
 [numthreads(LINE_MAX, 1, 1)]
 void EddyCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
 {
+	SUB_GATE
 	const uint L = Gid.x, t = Gtid.x, Len = LineAxis == 0u ? NX : NY;
 	const float D = LineAxis == 0u ? Dx : Dy, rr = TimeRO[0] / (D * D);
 	float a = 0.f, b = 1.f, c = 0.f; float2 r = 0.f;
@@ -1509,6 +1538,7 @@ void EddyCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
 [numthreads(HYBY_G, HYBY_T, 1)]
 void EddyHybYCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
 {
+	SUB_GATE
 	const uint g = Gt.x, t = Gt.y, N = NY;
 	const uint Line = Gid.x * HYBY_G + g;
 	const bool bL = Line < NX;
@@ -1601,6 +1631,7 @@ groupshared float HE[HYB_T * (HYB_M + 1)];
 [numthreads(HYB_T, 1, 1)]
 void EddyHybXCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
 {
+	SUB_GATE
 	const uint Line = Gid.x, t = Gtid.x, N = NX;
 	const float rr = TimeRO[0] / (Dx * Dx);
 	[unroll] for (uint m = 0; m < HYB_M; ++m)
@@ -1707,6 +1738,7 @@ void EddyRowCoef(uint i, uint j, uint N, float rr, out float a, out float b, out
 [numthreads(LINE_MAX, 1, 1)]
 void EddyLongCS(uint3 Gid : SV_GroupID, uint3 Gtid : SV_GroupThreadID)
 {
+	SUB_GATE
 	const uint j = Gid.x, t = Gtid.x, N = NX, M = (N + 1u) / 2u;
 	const float rr = TimeRO[0] / (Dx * Dx);
 	float ae, be, ce, ao, bo, co; float2 re, ro;
