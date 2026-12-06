@@ -1,0 +1,43 @@
+// ui-01a t2 — 입력 묶음 (FBayInputFrame) 을 프레임마다 채우는 컨트롤러. 도구 고르기 (1–6 · LB/RB) 도 여기서.
+//   장치 판정 = CommonInput (UCommonInputSubsystem). 장치가 바뀌면 눌린 키를 놓는다 (이전 장치의 주 동작이 끊김)
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/PlayerController.h"
+#include "BayInput.h"
+#include "BayToolModel.h"
+#include "BayPlayerController.generated.h"
+
+UCLASS()
+class ABayPlayerController : public APlayerController
+{
+	GENERATED_BODY()
+
+public:
+	const FBayInputFrame& GetFrame() const { return Frame; }
+	FBayToolState Tools;                    // 고르기는 컨트롤러가 처리 (1–6 · LB/RB)
+	void SetGameInputEnabled(bool b);       // 메뉴 위에서는 Game 컨텍스트를 뺌 (Task 5)
+	const UBayInputSet* GetInputSet() const { return InputSet; }
+
+	FSimpleMulticastDelegate OnToolChanged;
+	DECLARE_EVENT_OneParam(ABayPlayerController, FOnDeviceChanged, EBayDevice);
+	FOnDeviceChanged OnDeviceChanged;
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+	virtual void PlayerTick(float DeltaTime) override;
+
+private:
+	bool TryInitInput();
+	void SetDevice(EBayDevice D);
+	void BuildFrame();
+
+	UPROPERTY()
+	TObjectPtr<UBayInputSet> InputSet = nullptr;
+	FBayInputFrame Frame;
+	EBayDevice Device = EBayDevice::MouseKeyboard;
+	FVector2D LastMouse = FVector2D::ZeroVector;
+	bool bWasDragging = false, bGameInput = true, bInputReady = false;
+	FDelegateHandle MethodHandle;
+};

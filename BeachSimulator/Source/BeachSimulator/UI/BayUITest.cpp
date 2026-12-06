@@ -1,6 +1,10 @@
 // ui-01a 시험 — 커맨드릿 `-run=SpikeSweep -uitest`. 항목마다 `UITEST <이름> PASS|FAIL <이유>`, 하나라도 FAIL 이면 1
 
 #include "BayToolModel.h"
+#include "BayInput.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
+#include "UObject/Package.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogBayUITest, Log, All);
 
@@ -107,6 +111,45 @@ namespace BayUITest
 		}
 		Report(TEXT("ShouldShowUI"), Why.IsEmpty(), Why);
 	}
+
+	void KeyMap()
+	{
+		// Task 2 키 배치 표 그대로. 여분 키 없음 · F (예전 물붓기) 없음
+		struct FRow { bool bGame; FKey Key; const TCHAR* Action; };
+		const FRow Rows[] = {
+			{ true, EKeys::W, TEXT("IA_Move") }, { true, EKeys::S, TEXT("IA_Move") }, { true, EKeys::A, TEXT("IA_Move") }, { true, EKeys::D, TEXT("IA_Move") },
+			{ true, EKeys::Q, TEXT("IA_Move") }, { true, EKeys::E, TEXT("IA_Move") },
+			{ true, EKeys::Gamepad_Left2D, TEXT("IA_Move") }, { true, EKeys::Gamepad_DPad_Up, TEXT("IA_Move") }, { true, EKeys::Gamepad_DPad_Down, TEXT("IA_Move") },
+			{ true, EKeys::MiddleMouseButton, TEXT("IA_LookDrag") }, { true, EKeys::Gamepad_Right2D, TEXT("IA_Look") },
+			{ true, EKeys::LeftShift, TEXT("IA_Boost") }, { true, EKeys::Gamepad_LeftThumbstick, TEXT("IA_Boost") },
+			{ true, EKeys::LeftMouseButton, TEXT("IA_Primary") }, { true, EKeys::Gamepad_RightTriggerAxis, TEXT("IA_Primary") },
+			{ true, EKeys::RightMouseButton, TEXT("IA_Secondary") }, { true, EKeys::Gamepad_LeftTriggerAxis, TEXT("IA_Secondary") },
+			{ true, EKeys::MouseWheelAxis, TEXT("IA_BrushSize") }, { true, EKeys::Gamepad_DPad_Left, TEXT("IA_BrushSize") }, { true, EKeys::Gamepad_DPad_Right, TEXT("IA_BrushSize") },
+			{ true, EKeys::One, TEXT("IA_ToolSlot1") }, { true, EKeys::Two, TEXT("IA_ToolSlot2") }, { true, EKeys::Three, TEXT("IA_ToolSlot3") },
+			{ true, EKeys::Four, TEXT("IA_ToolSlot4") }, { true, EKeys::Five, TEXT("IA_ToolSlot5") }, { true, EKeys::Six, TEXT("IA_ToolSlot6") },
+			{ true, EKeys::Gamepad_LeftShoulder, TEXT("IA_ToolPrev") }, { true, EKeys::Gamepad_RightShoulder, TEXT("IA_ToolNext") },
+			{ true, EKeys::Tab, TEXT("IA_ToolWheel") }, { true, EKeys::Gamepad_FaceButton_Top, TEXT("IA_ToolWheel") },
+			{ false, EKeys::Escape, TEXT("IA_Pause") }, { false, EKeys::Gamepad_Special_Right, TEXT("IA_Pause") },
+		};
+		UBayInputSet* Set = UBayInputSet::Create(GetTransientPackage());
+		if (!Set || !Set->Game || !Set->System) { Report(TEXT("KeyMap"), false, TEXT("컨텍스트 없음")); return; }
+		FString Why;
+		int32 NGame = 0, NSys = 0;
+		for (const FRow& R : Rows)
+		{
+			const UInputMappingContext* C = R.bGame ? Set->Game : Set->System;
+			(R.bGame ? NGame : NSys)++;
+			const bool bHas = C->GetMappings().ContainsByPredicate([&R](const FEnhancedActionKeyMapping& M) { return M.Key == R.Key && M.Action && M.Action->GetFName() == FName(R.Action); });
+			if (!bHas) { Why += FString::Printf(TEXT("%s→%s 없음 "), *R.Key.ToString(), R.Action); }
+		}
+		if (Set->Game->GetMappings().Num() != NGame) { Why += FString::Printf(TEXT("Game %d 개 (표 %d) "), Set->Game->GetMappings().Num(), NGame); }
+		if (Set->System->GetMappings().Num() != NSys) { Why += FString::Printf(TEXT("System %d 개 (표 %d) "), Set->System->GetMappings().Num(), NSys); }
+		for (const UInputMappingContext* C : { Set->Game.Get(), Set->System.Get() })
+		{
+			if (C->GetMappings().ContainsByPredicate([](const FEnhancedActionKeyMapping& M) { return M.Key == EKeys::F; })) { Why += TEXT("F 있음 "); }
+		}
+		Report(TEXT("KeyMap"), Why.IsEmpty(), Why);
+	}
 }
 
 int32 RunBayUITest(const FString& Params)
@@ -118,6 +161,7 @@ int32 RunBayUITest(const FString& Params)
 	BayUITest::UnavailableNoStamp();
 	BayUITest::StrengthMul();
 	BayUITest::ShouldShowUI();
+	BayUITest::KeyMap();
 	UE_LOG(LogBayUITest, Display, TEXT("UITEST 끝: 실패 %d"), BayUITest::NFail);
 	return BayUITest::NFail > 0 ? 1 : 0;
 }

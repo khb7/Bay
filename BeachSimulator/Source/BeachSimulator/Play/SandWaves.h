@@ -50,6 +50,8 @@ public:
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
 	virtual void OnWorldBeginPlay(UWorld& World) override;
 	virtual void Deinitialize() override;
+	/** 도구 누계 (T6 줄과 같은 값, m³) — ui-01a -uiscript 시험이 읽음 */
+	void GetToolTotals(double& OutDug, double& OutPiled, float& OutWater) const { OutDug = DugM3; OutPiled = PiledM3; OutWater = ToolWaterM3; }
 
 private:
 	bool Tick(float DeltaTime);
@@ -92,7 +94,7 @@ private:
 	TObjectPtr<class UProceduralMeshComponent> BackMesh = nullptr;   // 후빈 고정 모래 (perf-01 v1 그림자 A/B 용)
 	int32 ShadowMaskNow = -1;
 	float SimTime = 0.f, Hs = 0.f, H0 = 0.f;
-	// T6 도구 (m3-plan): 좌 파기 · 우 쌓기 · F 물붓기. 손 재고 = 벌크 부피 m³
+	// T6 도구 (m3-plan): 좌 파기 · 우 쌓기 · F 물붓기 (ui-01a: ABayPlayerController 면 입력 묶음 — 도구 1–6, 물 = 5 + 좌). 손 재고 = 벌크 부피 m³
 	FVector GridBase = FVector::ZeroVector;
 	bool  bPileParticles = true; float PileW = 0.f;   // M4 T1 쌓기 = 입자
 	TMap<FIntPoint, float> PileStackCm;

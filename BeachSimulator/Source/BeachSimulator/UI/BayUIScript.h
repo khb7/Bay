@@ -1,0 +1,60 @@
+// ui-01a 화면 시험 실행기 — `-game -uiscript=<이름> [-uishot=<폴더>]`.
+//   시나리오 = 단계 (FBayUIStep) 목록. 단계는 프레임마다 불리고 true 면 다음 단계로. 항목마다 `UITEST <이름> PASS|FAIL <이유>`,
+//   끝에 `UITEST DONE <PASS 수>/<전체>` 를 쓰고 게임을 끝낸다. 시나리오 표는 BayUIScript.cpp 의 GScenarios (이름 → 만드는 함수)
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Containers/Ticker.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "BayUIScript.generated.h"
+
+class ABayPlayerController;
+
+struct FBayUIScriptRun
+{
+	UWorld* World = nullptr;
+	FString ShotDir;
+	int32 NPass = 0, NTotal = 0;
+	int32 StepFrame = 0;          // 지금 단계가 불린 횟수 (처음 0)
+	double StepStart = 0.0;       // 지금 단계 시작 (실시간 s)
+
+	ABayPlayerController* PC() const;
+	double StepTime() const { return FPlatformTime::Seconds() - StepStart; }
+	void Check(const TCHAR* Name, bool bOk, const FString& Why = FString());
+	/** -uishot 폴더가 있으면 <폴더>/<이름>.png */
+	void Shot(const TCHAR* Name);
+};
+
+using FBayUIStep = TFunction<bool(FBayUIScriptRun&)>;
+
+/** 가짜 입력 — Slate 에 넣는다 (CommonInput 전처리기 → 게임 뷰포트 → PlayerInput, 실제 장치와 같은 길). 좌표 = 뷰포트 픽셀 */
+namespace BayUIInject
+{
+	void MouseMove(const FVector2D& Px);                    // OS 커서도 옮긴다 (Slate 가 프레임마다 실제 커서로 합성 이동을 만듦)
+	void MouseButton(const FKey& Key, bool bDown, const FVector2D& Px);
+	void Key(const FKey& Key, bool bDown);
+	void Analog(const FKey& Key, float Value);
+}
+
+UCLASS()
+class UBayUIScriptSubsystem : public UWorldSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
+	virtual void OnWorldBeginPlay(UWorld& World) override;
+	virtual void Deinitialize() override;
+
+protected:
+	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override { return WorldType == EWorldType::Game; }
+
+private:
+	bool Tick(float DeltaTime);
+	void Finish();
+
+	FBayUIScriptRun Run;
+	TArray<FBayUIStep> Steps;
+	int32 StepIdx = 0, ExitFrames = -1;
+	FTSTicker::FDelegateHandle TickHandle;
+};

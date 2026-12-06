@@ -30,6 +30,7 @@
 #include "../Net/SandNetCore.h"
 #include "../Mesh/SandSurfaceComponent.h"
 #include "DrawDebugHelpers.h"
+#include "../UI/BayPlayerController.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
 // perf-01 v1: 그림자 드리우는 메시 고르기 (v2: 바깥 바닥이 VSM 래스터의 대부분 −0.91 ms) (비트 1 안쪽 조각·옆 장 · 2 바깥 · 4 후빈 · 8 모래 블록). WPO 메시는 VSM 캐시가 매 프레임 무효
@@ -688,6 +689,18 @@ void USandWavesSubsystem::Deinitialize()
 
 void USandWavesSubsystem::UpdateCamera(APlayerController* PC, float Dt)
 {
+	if (const ABayPlayerController* BPC = Cast<ABayPlayerController>(PC))   // ui-01a: 입력 묶음 (마우스 끌기 = 예전과 같은 0.25 °/px · 스틱 = 120 °/s)
+	{
+		const FBayInputFrame& F = BPC->GetFrame();
+		const float K = F.bLookIsStick ? 120.f * Dt : 0.25f;
+		Yaw += K * (float)F.Look.X;
+		Pitch = FMath::Clamp(Pitch + (F.bLookIsStick ? K : -K) * (float)F.Look.Y, -89.f, 89.f);   // 스틱 위 = 위로 · 마우스 위 (−y) = 위로
+		const FRotator Rot(Pitch, Yaw, 0.f);
+		FVector Move = Rot.Vector() * F.Move.X + FRotationMatrix(Rot).GetUnitAxis(EAxis::Y) * F.Move.Y + FVector::UpVector * F.Move.Z;
+		if (Move.SizeSquared() > 1.0) { Move.Normalize(); }   // 키 = 예전 GetSafeNormal 과 같음, 스틱 = 기울인 만큼
+		Cam->SetActorLocationAndRotation(Cam->GetActorLocation() + Move * (F.bBoost ? 600.f : 200.f) * Dt, Rot);
+		return;
+	}
 	float Mx = 0.f, My = 0.f;
 	PC->GetMousePosition(Mx, My);
 	const FVector2D Mouse(Mx, My);
@@ -797,8 +810,14 @@ void USandWavesSubsystem::ApplyPileParticles(const FSandToolStamp& T)
 
 void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 {
-	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp)) { BrushR = FMath::Min(0.8f, BrushR * 1.15f); }
-	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { BrushR = FMath::Max(2.f * FMath::Max(Dx, Dy), BrushR / 1.15f); }   // 칸 두 개 아래는 격자가 못 그린다 (굵은 쪽 칸 기준)
+	const ABayPlayerController* BPC = Cast<ABayPlayerController>(PC);   // ui-01a: 입력 묶음. 아니면 예전 키 폴링
+	const int32 Steps = BPC ? BPC->GetFrame().BrushSteps : 0;
+	const bool bUp = BPC ? Steps > 0 : PC->WasInputKeyJustPressed(EKeys::MouseScrollUp), bDown = BPC ? Steps < 0 : PC->WasInputKeyJustPressed(EKeys::MouseScrollDown);
+	for (int32 k = 0; k < FMath::Max(1, FMath::Abs(Steps)); ++k)   // 휠 · 십자 누른 횟수만큼
+	{
+		if (bUp) { BrushR = FMath::Min(0.8f, BrushR * 1.15f); }
+		if (bDown) { BrushR = FMath::Max(2.f * FMath::Max(Dx, Dy), BrushR / 1.15f); }   // 칸 두 개 아래는 격자가 못 그린다 (굵은 쪽 칸 기준)
+	}
 	int32 Tool = -1;
 	FVector2f XY = FVector2f::ZeroVector;
 	float Z = 0.f;
@@ -810,6 +829,19 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 		Tool = SimTime >= 20.f && SimTime < 25.f ? 0 : SimTime >= 25.f && SimTime < 30.f ? 1 : SimTime >= 30.f && SimTime < 33.f ? 2 : -1;
 		Z = BCorner[FMath::RoundToInt(XY.Y / Dy) * (NX + 1) + FMath::RoundToInt(XY.X / Dx)];
 		bHit = true;
+	}
+	else if (BPC && ShotPath.IsEmpty())   // ui-01a: 입력 묶음 — 주 / 보조 깊이 > 0.15 면 그 동작 (둘 다면 주), 지금 도구의 시뮬 도구로
+	{
+		const FBayInputFrame& F = BPC->GetFrame();
+		FVector O, Dir;
+		if (F.bAimValid && BPC->DeprojectScreenPositionToWorld((float)F.AimScreen.X, (float)F.AimScreen.Y, O, Dir)) { bHit = PickBed(O, Dir, XY, Z); }
+		const bool bP = F.PrimaryDepth > BayActionDepthMin, bS = F.SecondaryDepth > BayActionDepthMin;
+		ESandTool Sim = ESandTool::Dig;
+		if ((bP || bS) && BayToolToSim(BPC->Tools.Current, bP ? EBayAction::Primary : EBayAction::Secondary, Sim))
+		{
+			Tool = Sim == ESandTool::Dig ? 0 : Sim == ESandTool::Pile ? 1 : 2;
+			Mul = BayStrengthMul(F.bAnalog, bP ? F.PrimaryDepth : F.SecondaryDepth, F.bBoost);
+		}
 	}
 	else if (ShotPath.IsEmpty())   // 자동 측정 (스크린샷 실행) 은 마우스를 안 봄 — 커서 원 (CompositeDebugPrimitives ~0.2 ms) · 클릭이 측정을 흔들었다 (perf-01 p9)
 	{
@@ -849,7 +881,8 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 	if (GEngine)
 	{
 		const int32 Fill = FMath::Clamp(FMath::RoundToInt(20.f * HandM3 / HandCapM3), 0, 20);
-		GEngine->AddOnScreenDebugMessage(2, 0.f, FColor::Green, FString::Printf(TEXT("좌 파기 · 우 쌓기 · F 물붓기 · 휠 반지름 %.0f cm · Shift ×3 · 손 [%s%s] %.1f L"), BrushR * 100.f, *FString::ChrN(Fill, TEXT('#')), *FString::ChrN(20 - Fill, TEXT('.')), HandM3 * 1e3f));
+		const FString Keys = BPC ? FString::Printf(TEXT("도구 %s (1–6) · 좌 %s · 우 %s"), *BayToolSlot(BPC->Tools.Current).Name.ToString(), *BayToolSlot(BPC->Tools.Current).ActionName[0].ToString(), *BayToolSlot(BPC->Tools.Current).ActionName[1].ToString()) : FString(TEXT("좌 파기 · 우 쌓기 · F 물붓기"));
+		GEngine->AddOnScreenDebugMessage(2, 0.f, FColor::Green, FString::Printf(TEXT("%s · 휠 반지름 %.0f cm · Shift ×3 · 손 [%s%s] %.1f L"), *Keys, BrushR * 100.f, *FString::ChrN(Fill, TEXT('#')), *FString::ChrN(20 - Fill, TEXT('.')), HandM3 * 1e3f));
 	}
 }
 

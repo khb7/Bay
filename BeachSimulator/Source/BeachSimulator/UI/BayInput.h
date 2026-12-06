@@ -1,0 +1,54 @@
+// ui-01a t2 — Enhanced Input 액션 · 매핑 컨텍스트를 코드로 만든다 (에셋 없음). 키 배치는 ui-01-impl Task 2 표.
+//   Game 컨텍스트 = 놀이 동작 (메뉴 위에서는 뺌) · System 컨텍스트 = 멈춤 (늘 있음)
+#pragma once
+
+#include "CoreMinimal.h"
+#include "UObject/Object.h"
+#include "BayInput.generated.h"
+
+class UInputAction;
+class UInputMappingContext;
+
+enum class EBayDevice : uint8 { MouseKeyboard, Gamepad };
+
+/** 한 프레임 입력 묶음 — ABayPlayerController 가 PlayerTick 에서 채우고 SandWaves · UI 가 읽는다 */
+struct FBayInputFrame
+{
+	FVector Move = FVector::ZeroVector;     // 로컬 (앞, 오른쪽, 위), 각 −1..1
+	FVector2D Look = FVector2D::ZeroVector; // 도/프레임 아님 — 마우스 픽셀 (끌기 중) 또는 스틱 −1..1
+	bool bLookIsStick = false;
+	bool bBoost = false;
+	float PrimaryDepth = 0.f, SecondaryDepth = 0.f; bool bAnalog = false;
+	int32 BrushSteps = 0;                   // 휠 · 십자 좌우 누른 횟수 (±)
+	FVector2D AimScreen = FVector2D::ZeroVector; bool bAimValid = false;   // 마우스 = 커서, 패드 = 화면 가운데
+	EBayDevice Device = EBayDevice::MouseKeyboard;
+};
+
+/** 주 · 보조 동작으로 칠 깊이 (트리거 놀이 · 클릭 1) */
+constexpr float BayActionDepthMin = 0.15f;
+
+UCLASS()
+class UBayInputSet : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	/** 액션 · 컨텍스트를 NewObject 로 만들고 MapKey 로 묶는다 */
+	static UBayInputSet* Create(UObject* Outer);
+
+	UPROPERTY() TObjectPtr<UInputAction> Move = nullptr;       // Axis3D, 누적
+	UPROPERTY() TObjectPtr<UInputAction> Look = nullptr;       // Axis2D 오른 스틱
+	UPROPERTY() TObjectPtr<UInputAction> LookDrag = nullptr;   // 가운데 버튼 (끄는 동안 마우스 픽셀이 Look)
+	UPROPERTY() TObjectPtr<UInputAction> Boost = nullptr;
+	UPROPERTY() TObjectPtr<UInputAction> Primary = nullptr;    // Axis1D (클릭 1 · 트리거 깊이)
+	UPROPERTY() TObjectPtr<UInputAction> Secondary = nullptr;
+	UPROPERTY() TObjectPtr<UInputAction> BrushSize = nullptr;  // Axis1D, 휠 · 십자 좌우 (누른 프레임만)
+	UPROPERTY() TObjectPtr<UInputAction> ToolSlot[6] = {};
+	UPROPERTY() TObjectPtr<UInputAction> ToolPrev = nullptr;
+	UPROPERTY() TObjectPtr<UInputAction> ToolNext = nullptr;
+	UPROPERTY() TObjectPtr<UInputAction> ToolWheel = nullptr;  // 누르는 동안 원형 메뉴 (Task 4)
+	UPROPERTY() TObjectPtr<UInputAction> Pause = nullptr;
+
+	UPROPERTY() TObjectPtr<UInputMappingContext> Game = nullptr;
+	UPROPERTY() TObjectPtr<UInputMappingContext> System = nullptr;
+};
