@@ -30,6 +30,7 @@ public:
 	bool ActionTriggered(const UInputAction* A) const;
 	/** 도구 원형 메뉴가 열려 있나 (Tab · Y 를 쥔 동안) */
 	bool IsWheelOpen() const { return Wheel != nullptr; }
+	uint64 GetWheelOpenFrame() const { return WheelOpenFrame; }   // 시험용
 
 	FSimpleMulticastDelegate OnToolChanged;
 	DECLARE_EVENT_OneParam(ABayPlayerController, FOnDeviceChanged, EBayDevice);

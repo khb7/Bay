@@ -42,6 +42,8 @@ FKey BayNormalizeCapturedKey(const FKey& Key);
 /** 재지정 (Enhanced Input User Settings, 지금 키 프로필 · 슬롯 First). 지금 키 · 기본 키 (없으면 Invalid) */
 FKey BayCurrentKey(const UEnhancedInputUserSettings* US, FName MappingName);
 FKey BayDefaultKey(const UEnhancedInputUserSettings* US, FName MappingName);
+/** 힌트 글자 (재지정 반영): 동작의 그 장치 매핑이 기본 키에서 바뀌었으면 BayKeyLabel (지금 키), 아니면 BayGlyph. US 없음 · 매핑 없음 = BayGlyph */
+FText BayHintGlyph(const UEnhancedInputUserSettings* US, FName Action, EBayDevice D);
 /** 바꾸고 바로 저장 (Enhanced Input 저장 슬롯). 그런 매핑이 없으면 false */
 bool BayRemap(UEnhancedInputUserSettings* US, FName MappingName, const FKey& NewKey);
 /** 지금 프로필 전부 기본값 + 저장 */

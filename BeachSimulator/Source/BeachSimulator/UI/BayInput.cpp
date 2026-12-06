@@ -10,6 +10,14 @@
 
 namespace
 {
+	/** 엔진 구조체의 protected 필드 (리플렉션). 엔진 판에서 이름이 바뀌면 조용히 넘어가지 않고 바로 멈춤 */
+	FProperty* BayProp(const UScriptStruct* S, const TCHAR* Name)
+	{
+		FProperty* P = FindFProperty<FProperty>(S, Name);
+		checkf(P, TEXT("%s::%s 필드 없음 (엔진 판 바뀜?)"), *S->GetName(), Name);
+		return P;
+	}
+
 	UInputAction* MakeAction(UObject* Outer, const TCHAR* Name, EInputActionValueType Type, bool bPressedOnly = false)
 	{
 		UInputAction* A = NewObject<UInputAction>(Outer, Name);
@@ -30,8 +38,8 @@ namespace
 			PS->DisplayName = FText::FromString(Name);
 			// 묶음마다 설정 (OverrideSettings) — 필드가 protected 라 리플렉션으로 (에디터의 IMC 세부 창이 하는 것과 같은 값)
 			const UScriptStruct* MS = FEnhancedActionKeyMapping::StaticStruct();
-			*FindFProperty<FProperty>(MS, TEXT("SettingBehavior"))->ContainerPtrToValuePtr<EPlayerMappableKeySettingBehaviors>(&M) = EPlayerMappableKeySettingBehaviors::OverrideSettings;
-			*FindFProperty<FProperty>(MS, TEXT("PlayerMappableKeySettings"))->ContainerPtrToValuePtr<TObjectPtr<UPlayerMappableKeySettings>>(&M) = PS;
+			*BayProp(MS, TEXT("SettingBehavior"))->ContainerPtrToValuePtr<EPlayerMappableKeySettingBehaviors>(&M) = EPlayerMappableKeySettingBehaviors::OverrideSettings;
+			*BayProp(MS, TEXT("PlayerMappableKeySettings"))->ContainerPtrToValuePtr<TObjectPtr<UPlayerMappableKeySettings>>(&M) = PS;
 		}
 		if (Swizzle >= 0) { UInputModifierSwizzleAxis* S = NewObject<UInputModifierSwizzleAxis>(C); S->Order = (EInputAxisSwizzle)Swizzle; M.Modifiers.Add(S); }
 		if (bNegate) { M.Modifiers.Add(NewObject<UInputModifierNegate>(C)); }
@@ -221,6 +229,29 @@ FKey BayDefaultKey(const UEnhancedInputUserSettings* US, FName Name)
 	return M ? M->GetDefaultKey() : EKeys::Invalid;
 }
 
+FText BayHintGlyph(const UEnhancedInputUserSettings* US, FName Action, EBayDevice D)
+{
+	// 동작 → 매핑 이름 하나 (힌트에 쓰는 동작만. 여러 키 묶음 (Move · 슬롯) 은 정적 글자)
+	struct FRow { FName Action; FName Mapping[2]; };
+	static const FRow Rows[] = {
+		{ TEXT("Primary"), { TEXT("Primary"), TEXT("Primary_Pad") } },
+		{ TEXT("Secondary"), { TEXT("Secondary"), TEXT("Secondary_Pad") } },
+		{ TEXT("ToolWheel"), { TEXT("ToolWheel"), TEXT("ToolWheel_Pad") } },
+		{ TEXT("Boost"), { TEXT("Boost"), TEXT("Boost_Pad") } },
+		{ TEXT("ToolPrev"), { NAME_None, TEXT("ToolPrev_Pad") } },
+		{ TEXT("ToolNext"), { NAME_None, TEXT("ToolNext_Pad") } },
+	};
+	for (const FRow& R : Rows)
+	{
+		const FName M = R.Mapping[D == EBayDevice::Gamepad ? 1 : 0];
+		if (R.Action != Action || M.IsNone()) { continue; }
+		const FKey Cur = BayCurrentKey(US, M);
+		if (Cur.IsValid() && Cur != BayDefaultKey(US, M)) { return BayKeyLabel(Cur); }
+		break;
+	}
+	return BayGlyph(Action, D);
+}
+
 bool BayRemap(UEnhancedInputUserSettings* US, FName Name, const FKey& NewKey)
 {
 	if (!US || !FindFirstMapping(US, Name)) { return false; }
@@ -252,8 +283,8 @@ UBayCommonUIInputData::UBayCommonUIInputData()
 	auto SetKeys = [](FCommonInputActionDataBase& Row, const FKey& Keyboard, const FKey& Pad)
 	{
 		const UScriptStruct* RS = FCommonInputActionDataBase::StaticStruct();
-		FindFProperty<FProperty>(RS, TEXT("KeyboardInputTypeInfo"))->ContainerPtrToValuePtr<FCommonInputTypeInfo>(&Row)->SetKey(Keyboard);
-		FindFProperty<FProperty>(RS, TEXT("DefaultGamepadInputTypeInfo"))->ContainerPtrToValuePtr<FCommonInputTypeInfo>(&Row)->SetKey(Pad);
+		BayProp(RS, TEXT("KeyboardInputTypeInfo"))->ContainerPtrToValuePtr<FCommonInputTypeInfo>(&Row)->SetKey(Keyboard);
+		BayProp(RS, TEXT("DefaultGamepadInputTypeInfo"))->ContainerPtrToValuePtr<FCommonInputTypeInfo>(&Row)->SetKey(Pad);
 	};
 	FCommonInputActionDataBase Back;
 	Back.DisplayName = LOCTEXT("UIBack", "뒤로");

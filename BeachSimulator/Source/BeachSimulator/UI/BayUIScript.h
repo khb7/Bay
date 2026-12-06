@@ -37,7 +37,8 @@ namespace BayUIInject
 	void Key(const FKey& Key, bool bDown, bool bRepeat = false);   // bRepeat: 쥔 동안 오는 반복 누름 (실제 패드 · 키보드처럼)
 	void Wheel(float Notches, const FVector2D& Px);                 // 휠 칸 (+ 위)
 	void Analog(const FKey& Key, float Value);
-	FVector2D FromAbs(const FVector2D& Abs);                        // Slate 절대 좌표 → 뷰포트 픽셀
+	FVector2D FromAbs(const FVector2D& Abs);
+	FVector2D ToAbs(const FVector2D& Px);                           // 뷰포트 픽셀 → Slate 절대 좌표                        // Slate 절대 좌표 → 뷰포트 픽셀
 }
 
 UCLASS()

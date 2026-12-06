@@ -1,4 +1,5 @@
 #include "BayHud.h"
+#include "UserSettings/EnhancedInputUserSettings.h"
 #include "BayPlayerController.h"
 #include "BayStyle.h"
 #include "BayUISubsystem.h"
@@ -172,6 +173,8 @@ void UBayHud::NativeDestruct()
 		PC->OnDeviceChanged.Remove(DeviceHandle);
 	}
 	BoundPC.Reset();
+	if (UEnhancedInputUserSettings* US = BoundUS.Get()) { US->OnSettingsChanged.RemoveDynamic(this, &UBayHud::OnInputSettingsChanged); }
+	BoundUS.Reset();
 	Super::NativeDestruct();
 }
 
@@ -190,10 +193,19 @@ void UBayHud::RefreshTools()
 		SlotBox[k]->SetBrush(PanelBrush(bCur));
 		SlotText[k]->SetColorAndOpacity(FSlateColor(!bAvail ? FBayStyle::InkMuted : bCur ? FBayStyle::Accent : FBayStyle::Ink));
 	}
+	// 재지정 (설정 화면 · 기본값 되돌리기) 때 힌트 글자를 다시 씀 — MapPlayerKey · ResetKeyProfileIdToDefault 가 바로 알림.
+	//   입력 설정은 컨트롤러 입력 준비 뒤에 생기므로 처음 잡히는 때 묶는다
+	const ABayPlayerController* PC = BayPC();
+	UEnhancedInputUserSettings* US = PC ? PC->GetInputUserSettings() : nullptr;
+	if (US && BoundUS.Get() != US)
+	{
+		US->OnSettingsChanged.AddUniqueDynamic(this, &UBayHud::OnInputSettingsChanged);
+		BoundUS = US;
+	}
 	const FBayToolSlot& S = BayToolSlot(ShownTool);
 	for (int32 a = 0; a < 2; ++a)
 	{
-		const FText Glyph = BayGlyph(GlyphAction[a], ShownDevice);
+		const FText Glyph = BayHintGlyph(US, GlyphAction[a], ShownDevice);
 		HintText[a] = FText::Format(LOCTEXT("HudHint", "{0} {1}"), Glyph, S.bAvailable[a] ? S.ActionName[a] : LOCTEXT("HudNotReady", "준비 중"));
 		if (Hint[a])
 		{
@@ -206,6 +218,11 @@ void UBayHud::RefreshTools()
 void UBayHud::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (!BoundUS.IsValid())
+	{
+		const ABayPlayerController* PC = BayPC();
+		if (PC && PC->GetInputUserSettings()) { RefreshTools(); }   // 입력 설정이 HUD 보다 늦게 생긴 경우 (한 번)
+	}
 	const UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
 	const IBaySimSource* Src = Sub ? Sub->GetSimSource() : nullptr;
 	FBayHudData D;

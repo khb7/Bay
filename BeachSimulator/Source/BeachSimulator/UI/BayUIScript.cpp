@@ -54,7 +54,7 @@ void FBayUIScriptRun::Shot(const TCHAR* Name)
 
 namespace BayUIInject
 {
-	static FVector2D ToAbs(const FVector2D& Px)
+	FVector2D ToAbs(const FVector2D& Px)
 	{
 		FSceneViewport* V = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetGameViewport() : nullptr;
 		if (!V || V->GetSizeXY().X <= 0) { return Px; }
@@ -566,6 +566,17 @@ namespace
 		});
 		S.Add([](FBayUIScriptRun& R) { return R.StepFrame >= 3; });
 		S.Add([](FBayUIScriptRun& R) { BayUIInject::Key(EKeys::Tab, true); return true; });   // 쥐고 있는다
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			// 연 프레임에 옛 위치 (오른쪽) 의 마우스 이동을 Slate 에만 넣는다 (OS 커서는 SetMouseLocation 으로 가운데) — 실제 장치에서 큐에 남은 이동과 같은 꼴.
+			//   첫 프레임 건너뜀이 없으면 이 옛 위치를 읽어 오른쪽 칸 (2) 이 골라진다 (건너뜀 끈 RED 확인)
+			if (!R.PC()->IsWheelOpen()) { return R.StepFrame >= 30; }
+			FSlateApplication& SA = FSlateApplication::Get();
+			const FVector2D Old = BayUIInject::ToAbs(St->Center + FVector2D(0.3 * FMath::Min(ViewSize(R).X, ViewSize(R).Y), 0.0));
+			SA.ProcessMouseMoveEvent(FPointerEvent(0, 0, Old, Old - FVector2D(4.0, 0.0), SA.GetPressedMouseButtons(), EKeys::Invalid, 0.f, SA.GetModifierKeys()));
+			UE_LOG(LogBayUIScript, Display, TEXT("UITEST 옛 커서 넣음: 프레임 %llu · 연 프레임 %llu"), (uint64)GFrameCounter, R.PC()->GetWheelOpenFrame());
+			return true;
+		});
 		S.Add([](FBayUIScriptRun& R)
 		{
 			const UBayUISubsystem* Sub = UBayUISubsystem::Get(R.World);
@@ -734,7 +745,12 @@ namespace
 		S.Add(HoldPrimary(EKeys::LeftMouseButton, Depth2));
 		S.Add([Depth, Depth2](FBayUIScriptRun& R)
 		{
-			R.Check(TEXT("RemapWorks"), *Depth > 0.f && *Depth2 == 0.f && BayCurrentKey(InputUS(R), TEXT("Primary")) == EKeys::G, FString::Printf(TEXT("G → 주 %.2f · 좌클릭 → 주 %.2f"), *Depth, *Depth2));
+			// HUD 힌트도 재지정을 따름 (주 동작 = "G 파기")
+			const UBayHud* H = Hud(R);
+			const FString HintP = H ? H->GetHintText(EBayAction::Primary).ToString() : FString();
+			R.Check(TEXT("RemapWorks"), *Depth > 0.f && *Depth2 == 0.f && BayCurrentKey(InputUS(R), TEXT("Primary")) == EKeys::G && HintP.StartsWith(TEXT("G ")),
+				FString::Printf(TEXT("G → 주 %.2f · 좌클릭 → 주 %.2f · HUD 힌트 '%s'"), *Depth, *Depth2, *HintP));
+			R.Shot(TEXT("hud_remap_g"));
 			return true;
 		});
 		S.Add(Wait(5));
@@ -764,7 +780,10 @@ namespace
 		S.Add(HoldPrimary(EKeys::G, Depth2));
 		S.Add([Depth, Depth2](FBayUIScriptRun& R)
 		{
-			R.Check(TEXT("RemapReset"), *Depth > 0.f && *Depth2 == 0.f && BayCurrentKey(InputUS(R), TEXT("Primary")) == EKeys::LeftMouseButton, FString::Printf(TEXT("좌클릭 → 주 %.2f · G → 주 %.2f"), *Depth, *Depth2));
+			const UBayHud* H = Hud(R);
+			const FString HintP = H ? H->GetHintText(EBayAction::Primary).ToString() : FString();
+			R.Check(TEXT("RemapReset"), *Depth > 0.f && *Depth2 == 0.f && BayCurrentKey(InputUS(R), TEXT("Primary")) == EKeys::LeftMouseButton && HintP.StartsWith(TEXT("좌클릭 ")),
+				FString::Printf(TEXT("좌클릭 → 주 %.2f · G → 주 %.2f · HUD 힌트 '%s'"), *Depth, *Depth2, *HintP));
 			return true;
 		});
 		S.Add(Wait(5));

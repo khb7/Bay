@@ -13,6 +13,7 @@ class ABayPlayerController;
 class UBorder;
 class UProgressBar;
 class UTextBlock;
+class UEnhancedInputUserSettings;
 
 UCLASS()
 class UBayHud : public UBayWidget
@@ -41,7 +42,8 @@ protected:
 	virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override { return GameplayInputConfig(); }
 
 private:
-	void RefreshTools();   // 도구 · 장치가 바뀔 때
+	void RefreshTools();   // 도구 · 장치 · 재지정이 바뀔 때
+	UFUNCTION() void OnInputSettingsChanged(UEnhancedInputUserSettings* Settings) { RefreshTools(); }
 	ABayPlayerController* BayPC() const;
 
 	UPROPERTY() TObjectPtr<UBorder> SlotBox[(int32)EBayTool::Count];
@@ -59,4 +61,5 @@ private:
 	float ShownFill = -1.f;
 	FDelegateHandle ToolHandle, DeviceHandle;
 	TWeakObjectPtr<ABayPlayerController> BoundPC;
+	TWeakObjectPtr<UEnhancedInputUserSettings> BoundUS;
 };
