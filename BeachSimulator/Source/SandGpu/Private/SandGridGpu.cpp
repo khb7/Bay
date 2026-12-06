@@ -29,6 +29,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER(float, ThetaYHMin)
 	SHADER_PARAMETER(uint32, TanUp)
 	SHADER_PARAMETER(float, Cfl)
+	SHADER_PARAMETER(float, CflSum)
 	SHADER_PARAMETER(float, HDry)
 	SHADER_PARAMETER(float, EpsDesing)
 	SHADER_PARAMETER(uint32, bWetDry)
@@ -209,6 +210,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 END_SHADER_PARAMETER_STRUCT()
 
 // perf-01 c4: FaceX · FaceY 를 한 패스로 (1 = 합침, 0 = 예전 두 패스 — 같은 빌드에서 A/B 비교용)
+static TAutoConsoleVariable<float> CVarSandGridCflSum(TEXT("r.SandGrid.CflSum"), 0.5f, TEXT("SandGrid (perf-01 f1, 기본 0.5): >0 이면 Δt = 값/(a_x/Δx + a_y/Δy) — KP07 Thm 3.1 증명을 축 가중 볼록 결합으로 (λa+μb ≤ 1/2). 0 = 예전 Cfl·min(Δx/a, Δy/b)"), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarSandGridFaceFuse(TEXT("r.SandGrid.FaceFuse"), 1, TEXT("SandGrid: FaceX/FaceY 를 한 패스로 (1) / 두 패스 (0)"), ECVF_RenderThreadSafe);
 // perf-01 c8: x 줄 분산 풀이 (64 < NX <= 1024) 를 Thomas-PCR 혼합 (SolveHybCS) 으로. 0 = 예전 PCR · 1 = 혼합 (기본, O.SolveX 60 → 18 µs) · 2 = 둘 다 돌려 비교 (다르면 NaN, 결과는 예전 값)
 // perf-01 c9: Drain 패스를 Update 안으로 (상류 칸 배수 Δt 를 그 자리에서) + 2 단계 Update 를 U0 제자리로 (UTmp · 복사 없음). 결과 비트까지 같음 (60 s 8 파일). 1 = 기본 (넓은 안쪽 서브스텝당 Update+Drain+복사 234 → 143 µs) · 0 = 예전
@@ -705,7 +707,7 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 		S->FX = MakeBuffer(GraphBuilder, sizeof(FVector4f), (NX + 1) * NY, TEXT("SandGrid.FaceX"));
 		S->FY = MakeBuffer(GraphBuilder, sizeof(FVector4f), NX * (NY + 1), TEXT("SandGrid.FaceY"));
 		S->Drain = MakeBuffer(GraphBuilder, sizeof(float), N, TEXT("SandGrid.Drain"));
-		S->AMax = MakeBuffer(GraphBuilder, sizeof(uint32), 1, TEXT("SandGrid.AMax"));
+		S->AMax = MakeBuffer(GraphBuilder, sizeof(uint32), 2, TEXT("SandGrid.AMax"));
 		{ const uint32 C0[3] = { 0xFFFFFFFFu, 0u, 0u }; S->ColMin = MakeBuffer(GraphBuilder, sizeof(uint32), 1, TEXT("SandGrid.ColMin"), C0); S->Col = MakeBuffer(GraphBuilder, sizeof(uint32), 3, TEXT("SandGrid.Col")); }
 		{ FRDGBufferRef A = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateIndirectDesc<FRHIDispatchIndirectParameters>(3), TEXT("SandGrid.ColArgs")); AddClearUAVPass(GraphBuilder, GraphBuilder.CreateUAV(A, PF_R32_UINT), 0u); S->ColArgs = GraphBuilder.ConvertToExternalBuffer(A); }
 		S->Time = MakeBuffer(GraphBuilder, sizeof(float), 5, TEXT("SandGrid.Time"));
@@ -965,6 +967,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 
 			FSandGridParams B;
 			B.NX = P.NX; B.NY = P.NY; B.Dx = P.Dx; B.Dy = P.Dy; B.Gravity = P.Gravity; B.Theta = P.Theta; B.ThetaY = P.ThetaY != 0.f ? P.ThetaY : P.Theta; B.ThetaYHMin = P.ThetaYHMin; B.TanUp = (uint32)P.TanUp; B.Cfl = P.Cfl; B.HDry = P.HDry;
+			B.CflSum = P.bDispersive ? 0.f : CVarSandGridCflSum.GetValueOnRenderThread();   // perf-01 f1 — 분산 (바깥) 격자는 그대로
 			B.EpsDesing = P.EpsDesing; B.bWetDry = P.bWetDry ? 1u : 0u; B.bFixedDt = bFixed ? 1u : 0u; B.FixedDt = bFixed ? DtOrFrame : 0.f; B.Manning = P.Manning; B.ManningSwash = P.ManningSwash; B.FricX = P.FricX; B.Ks = P.Ks;
 			FRDGBufferRef Sc = GraphBuilder.RegisterExternalBuffer(S->SCorner);
 			B.SCorner = GraphBuilder.CreateSRV(Sc);
