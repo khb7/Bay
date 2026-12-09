@@ -926,8 +926,10 @@ namespace
 	FString TitleState(const FBayUIScriptRun& R)
 	{
 		const UBayUISubsystem* Sub = UISub(R);
-		return FString::Printf(TEXT("맵 %s · 층 %d · 타이틀 %d · 시뮬 소스 %d · SandWaves %d · HUD %d"), *R.World->GetMapName(), (int32)TopLayer(R),
-			ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu) != nullptr, Sub && Sub->GetSimSource(), R.World->GetSubsystem<USandWavesSubsystem>() != nullptr, Hud(R) != nullptr);
+		// ui-02 t3: Game 층 스택 (위젯 수 · 맨 위 · 활성) · 월드 주소 — "HUD 0" 이 다시 나면 설명할 수 있게
+		return FString::Printf(TEXT("맵 %s · 층 %d · 타이틀 %d · 시뮬 소스 %d · SandWaves %d · HUD %d · Game 층 [%s] · 월드 %p"), *R.World->GetMapName(), (int32)TopLayer(R),
+			ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu) != nullptr, Sub && Sub->GetSimSource(), R.World->GetSubsystem<USandWavesSubsystem>() != nullptr, Hud(R) != nullptr,
+			Sub ? *Sub->DescribeLayer(EBayUILayer::Game) : TEXT("UI 없음"), R.World);
 	}
 
 	/** 맵이 다시 열려 (월드가 바뀜) Pred 가 참이 될 때까지 (맵 읽기 포함 최대 120 s) */
@@ -938,7 +940,7 @@ namespace
 			if (R.StepFrame == 0) { R.StepLimit = 150.0; }
 			if (R.World != *Old && R.PC() && R.PC()->GetInputSet() && Pred(R)) { return true; }
 			if (R.StepTime() < 120.0) { return false; }
-			R.Check(Name, false, FString::Printf(TEXT("120 s 안에 안 됨 (월드 바뀜 %d · %s)"), R.World != *Old, *TitleState(R)));
+			R.Check(Name, false, FString::Printf(TEXT("120 s 안에 안 됨 (월드 바뀜 %d · 옛 월드 %p · %s)"), R.World != *Old, *Old, *TitleState(R)));
 			R.bStop = true;
 			return true;
 		};

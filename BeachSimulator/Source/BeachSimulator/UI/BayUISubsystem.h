@@ -30,6 +30,8 @@ public:
 	EBayUILayer TopActiveLayer() const;
 	UCommonActivatableWidget* GetActiveWidget(EBayUILayer L) const;
 	bool HasRoot() const { return Root != nullptr; }
+	/** 시험 진단용 (ui-02 t3): 층 스택 위젯 수 · 맨 위 위젯 클래스 · 활성 여부 · 루트가 화면에 붙었나 */
+	FString DescribeLayer(EBayUILayer L) const;
 
 	/** 확인창 (Modal 층): Message + 예 · 아니요. 누른 뒤 (창이 닫힌 다음) Done(예?). Back (Esc · B) = 아니요. 루트가 없으면 바로 Done(false) */
 	void Confirm(const FText& Message, TFunction<void(bool)> Done);

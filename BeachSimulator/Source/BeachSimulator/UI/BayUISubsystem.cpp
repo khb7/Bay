@@ -136,6 +136,16 @@ EBayUILayer UBayUISubsystem::TopActiveLayer() const
 	return EBayUILayer::Game;
 }
 
+FString UBayUISubsystem::DescribeLayer(EBayUILayer L) const
+{
+	if (!Root) { return TEXT("루트 없음"); }
+	const UCommonActivatableWidgetStack* S = Root->GetLayer(L);
+	if (!S) { return FString::Printf(TEXT("층 없음 (루트 화면 %d · 루트 월드 %p)"), Root->IsInViewport(), Root->GetWorld()); }
+	const UCommonActivatableWidget* Top = S->GetActiveWidget();
+	return FString::Printf(TEXT("스택 %d · 맨 위 %s · 활성 %d · 스택 화면 %d · 루트 화면 %d · 루트 월드 %p"), S->GetNumWidgets(), Top ? *Top->GetClass()->GetName() : TEXT("없음"),
+		Top && Top->IsActivated(), S->GetCachedWidget().IsValid(), Root->IsInViewport(), Root->GetWorld());
+}
+
 UBayUISubsystem* UBayUISubsystem::Get(const UObject* WorldContext)
 {
 	const UWorld* W = GEngine && WorldContext ? GEngine->GetWorldFromContextObject(WorldContext, EGetWorldErrorMode::ReturnNull) : nullptr;
