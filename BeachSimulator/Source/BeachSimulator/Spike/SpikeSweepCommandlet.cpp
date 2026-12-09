@@ -1798,6 +1798,7 @@ USpikeSweepCommandlet::USpikeSweepCommandlet()
 int32 RunSandGridTest(const FString& Params);
 int32 RunWaveMeasure(const FString& Params);
 int32 RunSandNetTest(const FString& Params);   // mp-01 (Net/SandNetTest.cpp)
+int32 RunSandSaveTest(const FString& Params);  // ui-02 t1 (Grid/SandSaveTest.cpp)
 int32 RunBayUITest(const FString& Params);     // ui-01a (UI/BayUITest.cpp)
 
 int32 USpikeSweepCommandlet::Main(const FString& Params)
@@ -1810,6 +1811,10 @@ int32 USpikeSweepCommandlet::Main(const FString& Params)
 	if (FParse::Param(*Params, TEXT("nettest")))
 	{
 		return RunSandNetTest(Params);   // mp-01 멀티 코어 · GPU bed 리드백/업로드 시험
+	}
+	if (FParse::Param(*Params, TEXT("savetest")))
+	{
+		return RunSandSaveTest(Params);   // ui-02 t1 격자 상태 묶음 (슬롯 · 내려받기 · 올리기) 시험
 	}
 	if (FParse::Param(*Params, TEXT("uitest")))
 	{

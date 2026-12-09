@@ -82,6 +82,9 @@ struct FSandGridGpuInit
 	TArray<float> W, HU, HV;        // NX·NY
 };
 
+/** ui-02 t1 상태 묶음 크기 — 한 슬롯 (= 내려받는 버퍼 바이트 합) */
+struct FSandGridSnapshotInfo { int32 NumBuffers = 0; int64 Bytes = 0; };
+
 class SANDGPU_API FSandGridGpu
 {
 public:
@@ -162,6 +165,23 @@ public:
 	void SetStructPositions(const TArray<FVector4f>& Pos, const FStructMap& Map);
 	int32 GetNX() const { return Params.NX; }
 	int32 GetNY() const { return Params.NY; }
+
+	// ui-02 t1 상태 묶음 (ui-02-impl.md Global Constraints 버퍼 표) — 진짜 상태 버퍼 + 렌더 스칼라 + CPU 상태. 뜨기 · 되돌리기는 Run 뒤 같은 큐 (async 면 GSandJobs)
+	FSandGridSnapshotInfo SnapshotInfo() const;
+	/** GPU 슬롯 Count 칸 잡기 → 실제 잡은 칸 수 (VRAM 예산 r.SandGrid.SnapMB · 전용 VRAM 1/8 넘으면 적게). 다시 부르면 예전 슬롯은 버린다 */
+	int32 AllocSnapshotSlots(int32 Count);
+	void FreeSnapshotSlots();
+	/** 지금까지 넣은 Run 끝 상태 → 슬롯 (GPU→GPU 복사). 아직 안 돈 스탬프는 슬롯에 안 들어간다 (되돌리기 = 누르기 전) */
+	void CaptureSlot(int32 Slot);
+	/** 슬롯 → 상태 (다음 Run 부터). 쌓인 스탬프 · 바닥 패치 · 시간 맞춤은 버린다 */
+	void RestoreSlot(int32 Slot);
+	/** 상태 묶음 비동기 내려받기 — 요청 후 다음 Tick 들에서 Poll (게임 스레드 안 막음). 진행 중이면 무시 */
+	void RequestState();
+	bool PollState(TArray<uint8>& Out);
+	/** 상태 묶음 올리기 — 머리 (격자 크기 · 버퍼 이름 · 크기) 가 이 격자와 다르면 false + 이유, 상태 그대로. 다음 Run 부터 그 상태 */
+	bool UploadState(const TArray<uint8>& In, FString& OutErr);
+	/** 시험 · 진단용: 묶음 안 버퍼 하나의 바이트 (없으면 빈 view) */
+	static TConstArrayView<uint8> StateBuffer(const TArray<uint8>& In, const TCHAR* Name);
 
 private:
 	void Run(bool bFixed, float DtOrFrame, int32 NumSub);

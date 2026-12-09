@@ -14,6 +14,8 @@
 #include "Async/ParallelFor.h"
 #include "RenderingThread.h"
 #include "ShaderParameterStruct.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/MemoryReader.h"
 
 BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER(uint32, NX)
@@ -460,6 +462,20 @@ struct FSandGridGpu::FState
 	FRenderQueryRHIRef RbTs[NumRb][2];
 	int32 RbHead = 0, RbCount = 0;   // 가장 오래된 진행 중 칸 · 진행 중 개수 (렌더 스레드만)
 	std::atomic<float> AMaxSeen{ 0.f }, GpuMsSeen{ 0.f }, SimTimeSeen{ 0.f };   // 게임 스레드가 읽음
+	// ui-02 t1 상태 묶음 (ui-02-impl.md Global Constraints 표) — 버퍼 표는 SnapList 한곳, 슬롯 · 내려받기 · 올리기가 같은 표를 돈다
+	enum class ESnapN : uint8 { Cell, Cell64, Corner, Corner2, NestY, Time };
+	enum class ESnapIf : uint8 { Always, Disp, Tke, Sus, Nest, Ground, WetDry };
+	struct FSnapDesc { const TCHAR* Name; TRefCountPtr<FRDGPooledBuffer> FState::* Ptr; uint32 Stride; ESnapN Count; ESnapIf Cond; };
+	struct FSnapEntry { const FSnapDesc* D; uint32 Bytes; };
+	struct FSnapScalars { bool bNestPrimed = false, bSedIntPrev = false; float GwZaq = 0.f; };
+	struct FSnapSlot { TArray<TRefCountPtr<FRDGPooledBuffer>> Bufs; FSnapScalars Sc; };
+	struct FSnapCpu { float V[8] = {}; };
+	static void SnapList(const FSandGridGpuInit& P, TArray<FSnapEntry>& Out);
+	TArray<FSnapSlot> Snap;                                   // 렌더 스레드
+	TArray<FSnapCpu> SnapCpu;                                 // 게임 스레드 (슬롯마다 CPU 상태)
+	TArray<TUniquePtr<FRHIGPUBufferReadback>> DlSt; TArray<uint32> DlStBytes; TArray<uint8> DlStHead; bool bDlStBusy = false;   // 렌더 스레드
+	bool bDlStWanted = false;                                 // 게임 스레드 (요청 ~ 받기)
+	FCriticalSection StLock; TArray<uint8> StReady; bool bStReady = false;
 };
 
 namespace
@@ -1772,4 +1788,312 @@ void FSandGridGpu::Download(TArray<float>& OutW, TArray<float>& OutHU, TArray<fl
 	if (OutSimTime) { *OutSimTime = T[2]; }
 	const_cast<FSandGridGpu*>(this)->LastAMax = T[3];
 	S->AMaxSeen.store(T[3], std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------------------------
+// ui-02 t1 상태 묶음 (ui-02-impl.md Task 1) — 슬롯 복사 · 복원 · 비동기 내려받기 · 올리기.
+// 버퍼 표 = Global Constraints 표 + 핑퐁 (Brk · Tke · Foam · SusC) 의 반대쪽: 마른 열 건너뛰기 (간접 dispatch, ColSkip) 로 SusCS · BoreTkeCS 는
+// 젖은 열만 쓰므로 건너뛴 열의 두 버퍼가 서로 다른 값을 들고 다닐 수 있다 — 현재 쪽만 뜨면 그 열이 다시 젖을 때 결과가 달라질 수 있어 둘 다 (칸당 ≤ 20 B, 코드 근거 · 측정 안 함, ui-02-log.md).
+// BSort 는 넣는다: SedCellCS 는 |Δb| 누적 ≥ 1e-4 m 에서만 재정렬 (게으름) 이라 BCorner 의 함수가 아니다 (-savetest BSortCheck, ui-02-log.md)
+
+void FSandGridGpu::FState::SnapList(const FSandGridGpuInit& P, TArray<FSnapEntry>& Out)
+{
+	using S = FSandGridGpu::FState;
+	static const FSnapDesc T[] =
+	{
+		{ TEXT("U0"),        &S::U0,        16, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("BCorner"),   &S::BCorner,    4, ESnapN::Corner,  ESnapIf::Always },
+		{ TEXT("SedDel"),    &S::SedDel,     4, ESnapN::Corner,  ESnapIf::Always },
+		{ TEXT("SCorner"),   &S::SCorner,    4, ESnapN::Corner,  ESnapIf::Always },
+		{ TEXT("Occ"),       &S::Occ,        4, ESnapN::Corner2, ESnapIf::Always },
+		{ TEXT("Gw"),        &S::Gw,         8, ESnapN::Cell,    ESnapIf::Ground },
+		{ TEXT("Brk"),       &S::Brk,        8, ESnapN::Cell,    ESnapIf::Disp },
+		{ TEXT("BrkB"),      &S::BrkB,       8, ESnapN::Cell,    ESnapIf::Disp },
+		{ TEXT("Tke"),       &S::Tke,        4, ESnapN::Cell,    ESnapIf::Tke },
+		{ TEXT("Tke2"),      &S::Tke2,       4, ESnapN::Cell,    ESnapIf::Tke },
+		{ TEXT("Foam"),      &S::Foam,       4, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("Foam2"),     &S::Foam2,      4, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("WPrev"),     &S::WPrev,      4, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("Wet"),       &S::Wet,        4, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("SusC"),      &S::SusC,       4, ESnapN::Cell,    ESnapIf::Sus },
+		{ TEXT("SusC2"),     &S::SusC2,      4, ESnapN::Cell,    ESnapIf::Sus },
+		{ TEXT("SedVPrev"),  &S::SedVPrev,  16, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("SedAcc"),    &S::SedAcc,     4, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("FsPrev"),    &S::FsPrev,     8, ESnapN::Cell,    ESnapIf::Disp },
+		{ TEXT("FsT"),       &S::FsT,        8, ESnapN::Cell,    ESnapIf::Disp },
+		{ TEXT("NestA"),     &S::NestA,     16, ESnapN::NestY,   ESnapIf::Nest },
+		{ TEXT("NestB"),     &S::NestB,     16, ESnapN::NestY,   ESnapIf::Nest },
+		{ TEXT("Time"),      &S::Time,       4, ESnapN::Time,    ESnapIf::Always },
+		{ TEXT("ReturnAcc"), &S::ReturnAcc,  4, ESnapN::Corner,  ESnapIf::Always },
+		{ TEXT("ReturnTot"), &S::ReturnTot,  4, ESnapN::Corner,  ESnapIf::Always },
+		{ TEXT("Load"),      &S::Load,       8, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("SortCnt"),   &S::SortCnt,    8, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("SusE"),      &S::SusE,       4, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("SedQ"),      &S::SedQ,       8, ESnapN::Cell,    ESnapIf::Always },
+		{ TEXT("BSort"),     &S::BSort,      4, ESnapN::Cell64,  ESnapIf::WetDry },
+	};
+	const int64 N = (int64)P.NX * P.NY, C = (int64)(P.NX + 1) * (P.NY + 1), NestNY = P.NestOuter ? P.NestOuter->GetNY() : 1;
+	Out.Reset();
+	for (const FSnapDesc& D : T)
+	{
+		bool bOn = true;
+		switch (D.Cond)
+		{
+		case ESnapIf::Disp:   bOn = P.bDispersive; break;
+		case ESnapIf::Tke:    bOn = P.bTke || (P.bBoreKb && P.bSus && !P.bDispersive); break;   // Run: B.bBoreKb 와 같은 조건
+		case ESnapIf::Sus:    bOn = P.bSus; break;
+		case ESnapIf::Nest:   bOn = P.NestOuter != nullptr; break;
+		case ESnapIf::Ground: bOn = P.bGround; break;
+		case ESnapIf::WetDry: bOn = P.bWetDry; break;
+		default: break;
+		}
+		if (!bOn) { continue; }
+		const int64 Num = D.Count == ESnapN::Cell ? N : D.Count == ESnapN::Cell64 ? N * 64 : D.Count == ESnapN::Corner ? C : D.Count == ESnapN::Corner2 ? 2 * C : D.Count == ESnapN::NestY ? NestNY : 6;
+		Out.Add({ &D, (uint32)(Num * D.Stride) });
+	}
+}
+
+namespace
+{
+	TAutoConsoleVariable<int32> CVarSandGridSnapMB(TEXT("r.SandGrid.SnapMB"), 2048, TEXT("ui-02: 격자 하나의 스냅숏 슬롯 VRAM 예산 (MB) — 전용 VRAM 1/8 과 작은 쪽"), ECVF_Default);
+	constexpr uint32 GStMagic = 0x54534753u;   // "SGST"
+	constexpr int32 GStVersion = 1, GStNumCpu = 8;
+
+	// Run 과 같은 큐 (render thread): async (장면 hook) 면 이 프레임 격자 작업 뒤 (GSandJobs) · bPost 면 장면 끝 readback 자리 (GSandPost), 아니면 바로 그래프
+	void RunAfterGrid(FRHICommandListImmediate& RHICmdList, uint64 Frame, bool bPost, TFunction<void(FRDGBuilder&)>&& Fn)
+	{
+		if (CVarSandGridAsync.GetValueOnRenderThread() != 0 && GSandHooked.load())
+		{
+			if (bPost) { GSandPost.Add(MoveTemp(Fn)); } else { GSandJobs.Add({ Frame, MoveTemp(Fn) }); }
+			return;
+		}
+		FRDGBuilder G(RHICmdList, RDG_EVENT_NAME("SandGridSnap"));
+		Fn(G);
+		G.Execute();
+		RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
+	}
+
+	// CPU 상태 (Global Constraints): SeaLevel · BoundaryDepth · FricX · GwFixL/R · TideBaseSea/Depth · LastAMax
+	void SnapCpuIO(FSandGridGpuInit& P, float& TbS, float& TbD, float& LastA, float* V, bool bSet)
+	{
+		float* F[GStNumCpu] = { &P.SeaLevel, &P.BoundaryDepth, &P.FricX, &P.GwFixL, &P.GwFixR, &TbS, &TbD, &LastA };
+		for (int32 k = 0; k < GStNumCpu; ++k) { if (bSet) { *F[k] = V[k]; } else { V[k] = *F[k]; } }
+	}
+
+	// 묶음 = 머리 (매직 · 판 · NX · NY · 버퍼 (이름, 바이트) 순서표 · 렌더 스칼라 · CPU 상태) + 버퍼 바이트 (표 순서)
+	struct FStHead { int32 NX = 0, NY = 0; TArray<FString> Names; TArray<uint32> Bytes; uint8 bNestPrimed = 0, bSedIntPrev = 0; float GwZaq = 0.f; float Cpu[GStNumCpu] = {}; int64 DataOff = 0; };
+	bool ReadStHead(const TArray<uint8>& In, FStHead& H, FString& Err)
+	{
+		FMemoryReader Ar(In);
+		uint32 Magic = 0; int32 Ver = 0, NumBuf = 0, NumCpu = 0;
+		Ar << Magic << Ver;
+		if (Ar.IsError() || Magic != GStMagic) { Err = TEXT("격자 상태 묶음이 아님"); return false; }
+		if (Ver != GStVersion) { Err = FString::Printf(TEXT("묶음 판 %d (이 빌드 %d)"), Ver, GStVersion); return false; }
+		Ar << H.NX << H.NY << NumBuf;
+		if (Ar.IsError() || NumBuf < 0 || NumBuf > 256) { Err = TEXT("머리 깨짐 (버퍼 수)"); return false; }
+		H.Names.SetNum(NumBuf); H.Bytes.SetNum(NumBuf);
+		for (int32 k = 0; k < NumBuf && !Ar.IsError(); ++k) { Ar << H.Names[k] << H.Bytes[k]; }
+		Ar << H.bNestPrimed << H.bSedIntPrev << H.GwZaq << NumCpu;
+		if (Ar.IsError() || NumCpu != GStNumCpu) { Err = TEXT("머리 깨짐"); return false; }
+		for (float& V : H.Cpu) { Ar << V; }
+		if (Ar.IsError()) { Err = TEXT("머리 잘림"); return false; }
+		H.DataOff = Ar.Tell();
+		int64 Sum = H.DataOff; for (const uint32 B : H.Bytes) { Sum += B; }
+		if (Sum != In.Num()) { Err = FString::Printf(TEXT("크기 다름 (%d B, 머리 기준 %lld B)"), In.Num(), Sum); return false; }
+		return true;
+	}
+}
+
+FSandGridSnapshotInfo FSandGridGpu::SnapshotInfo() const
+{
+	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
+	FSandGridSnapshotInfo I; I.NumBuffers = L.Num();
+	for (const FState::FSnapEntry& E : L) { I.Bytes += E.Bytes; }
+	return I;
+}
+
+int32 FSandGridGpu::AllocSnapshotSlots(int32 Count)
+{
+	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
+	int64 Bytes = 0; for (const FState::FSnapEntry& E : L) { Bytes += E.Bytes; }
+	int64 Budget = (int64)FMath::Max(0, CVarSandGridSnapMB.GetValueOnGameThread()) << 20;
+	FTextureMemoryStats Ms; RHIGetTextureMemoryStats(Ms);
+	if (Ms.DedicatedVideoMemory > 0) { Budget = FMath::Min(Budget, Ms.DedicatedVideoMemory / 8); }
+	const int32 N = Bytes > 0 ? (int32)FMath::Clamp<int64>(Budget / Bytes, 0, FMath::Max(0, Count)) : 0;
+	if (N < Count) { UE_LOG(LogTemp, Warning, TEXT("SandGrid 스냅숏 슬롯: %d 칸 요청 → %d 칸 (한 칸 %.1f MB · 예산 %.0f MB)"), Count, N, Bytes / 1048576.0, Budget / 1048576.0); }
+	FState* S = State;
+	ENQUEUE_RENDER_COMMAND(SandGridSnapAlloc)([S, L, N](FRHICommandListImmediate& RHICmdList)
+	{
+		S->Snap.Reset(); S->Snap.SetNum(N);
+		FRDGBuilder G(RHICmdList, RDG_EVENT_NAME("SandGridSnapAlloc"));
+		for (FState::FSnapSlot& Sl : S->Snap) { for (const FState::FSnapEntry& E : L) { Sl.Bufs.Add(MakeBuffer(G, E.D->Stride, (int32)(E.Bytes / E.D->Stride), E.D->Name)); } }
+		G.Execute();
+	});
+	FlushRenderingCommands();
+	S->SnapCpu.Reset(); S->SnapCpu.SetNum(N);
+	return N;
+}
+
+void FSandGridGpu::FreeSnapshotSlots()
+{
+	FState* S = State;
+	S->SnapCpu.Empty();
+	ENQUEUE_RENDER_COMMAND(SandGridSnapFree)([S](FRHICommandListImmediate&) { S->Snap.Empty(); });
+}
+
+void FSandGridGpu::CaptureSlot(int32 Slot)
+{
+	FState* S = State;
+	if (!S->SnapCpu.IsValidIndex(Slot)) { UE_LOG(LogTemp, Warning, TEXT("SandGrid CaptureSlot %d: 슬롯 없음 (%d 칸)"), Slot, S->SnapCpu.Num()); return; }
+	SnapCpuIO(Params, TideBaseSea, TideBaseDepth, LastAMax, S->SnapCpu[Slot].V, false);
+	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
+	const uint64 Frame = GFrameCounter;
+	ENQUEUE_RENDER_COMMAND(SandGridCapture)([S, L, Slot, Frame](FRHICommandListImmediate& RHICmdList)
+	{
+		RunAfterGrid(RHICmdList, Frame, false, [S, L, Slot](FRDGBuilder& G)
+		{
+			// 그래프를 만드는 이 순간 (= 이 프레임 Run 의 Build 뒤) 의 핑퐁 포인터 · 스칼라
+			if (!S->Snap.IsValidIndex(Slot)) { return; }
+			FState::FSnapSlot& Sl = S->Snap[Slot];
+			for (int32 e = 0; e < L.Num(); ++e) { AddCopyBufferPass(G, G.RegisterExternalBuffer(Sl.Bufs[e]), G.RegisterExternalBuffer(S->*(L[e].D->Ptr))); }
+			Sl.Sc.bNestPrimed = S->bNestPrimed; Sl.Sc.bSedIntPrev = S->bSedIntPrev; Sl.Sc.GwZaq = S->GwZaq;
+		});
+	});
+}
+
+void FSandGridGpu::RestoreSlot(int32 Slot)
+{
+	FState* S = State;
+	if (!S->SnapCpu.IsValidIndex(Slot)) { UE_LOG(LogTemp, Warning, TEXT("SandGrid RestoreSlot %d: 슬롯 없음 (%d 칸)"), Slot, S->SnapCpu.Num()); return; }
+	SnapCpuIO(Params, TideBaseSea, TideBaseDepth, LastAMax, S->SnapCpu[Slot].V, true);
+	PendingStamps.Reset(); PendingBedPatch.Reset(); PendingSetTime = -1.f;   // 복원 전 상태에 쌓인 것
+	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
+	const uint64 Frame = GFrameCounter;
+	ENQUEUE_RENDER_COMMAND(SandGridRestore)([S, L, Slot, Frame](FRHICommandListImmediate& RHICmdList)
+	{
+		RunAfterGrid(RHICmdList, Frame, false, [S, L, Slot](FRDGBuilder& G)
+		{
+			if (!S->Snap.IsValidIndex(Slot)) { return; }
+			const FState::FSnapSlot& Sl = S->Snap[Slot];
+			for (int32 e = 0; e < L.Num(); ++e) { AddCopyBufferPass(G, G.RegisterExternalBuffer(S->*(L[e].D->Ptr)), G.RegisterExternalBuffer(Sl.Bufs[e])); }
+			S->bNestPrimed = Sl.Sc.bNestPrimed; S->bSedIntPrev = Sl.Sc.bSedIntPrev; S->GwZaq = Sl.Sc.GwZaq;
+		});
+	});
+}
+
+void FSandGridGpu::RequestState()
+{
+	FState* S = State;
+	if (S->bDlStWanted) { return; }
+	if (PendingStamps.Num() > 0 || PendingBedPatch.Num() > 0 || PendingSetTime >= 0.f) { UE_LOG(LogTemp, Warning, TEXT("SandGrid RequestState: 아직 안 돈 스탬프 · 패치는 묶음에 안 들어감 (뜨기는 Run 직후에)")); }
+	S->bDlStWanted = true;
+	float Cpu[GStNumCpu]; SnapCpuIO(Params, TideBaseSea, TideBaseDepth, LastAMax, Cpu, false);
+	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
+	const int32 NX = Params.NX, NY = Params.NY;
+	const uint64 Frame = GFrameCounter;
+	ENQUEUE_RENDER_COMMAND(SandGridRequestState)([S, L, NX, NY, Frame, Cpu0 = TArray<float>(Cpu, GStNumCpu)](FRHICommandListImmediate& RHICmdList)
+	{
+		RunAfterGrid(RHICmdList, Frame, true, [S, L, NX, NY, Cpu0](FRDGBuilder& G)
+		{
+			S->DlSt.Reset(); S->DlStBytes.Reset(); S->DlStHead.Reset();
+			{
+				FMemoryWriter Ar(S->DlStHead);
+				uint32 Magic = GStMagic; int32 Ver = GStVersion, X = NX, Y = NY, NumBuf = L.Num(), NumCpu = GStNumCpu;
+				Ar << Magic << Ver << X << Y << NumBuf;
+				for (const FState::FSnapEntry& E : L) { FString Nm(E.D->Name); uint32 B = E.Bytes; Ar << Nm << B; }
+				uint8 b0 = S->bNestPrimed ? 1 : 0, b1 = S->bSedIntPrev ? 1 : 0; float Z = S->GwZaq;
+				Ar << b0 << b1 << Z << NumCpu;
+				for (float V : Cpu0) { Ar << V; }
+			}
+			for (const FState::FSnapEntry& E : L)
+			{
+				TUniquePtr<FRHIGPUBufferReadback>& R = S->DlSt.Add_GetRef(MakeUnique<FRHIGPUBufferReadback>(TEXT("SandGrid.DlState")));
+				AddEnqueueCopyPass(G, R.Get(), G.RegisterExternalBuffer(S->*(E.D->Ptr)), E.Bytes);
+				S->DlStBytes.Add(E.Bytes);
+			}
+			S->bDlStBusy = true;
+		});
+	});
+}
+
+bool FSandGridGpu::PollState(TArray<uint8>& Out)
+{
+	FState* S = State;
+	{
+		FScopeLock Lk(&S->StLock);
+		if (S->bStReady) { Out = MoveTemp(S->StReady); S->StReady.Reset(); S->bStReady = false; S->bDlStWanted = false; return true; }
+	}
+	if (!S->bDlStWanted) { return false; }
+	ENQUEUE_RENDER_COMMAND(SandGridPollState)([S](FRHICommandListImmediate& RHICmdList)
+	{
+		if (!S->bDlStBusy) { return; }
+		for (const TUniquePtr<FRHIGPUBufferReadback>& R : S->DlSt) { if (!R->IsReady()) { return; } }   // 기다리지 않음 — 다음 Poll 에서
+		TArray<uint8> Buf = MoveTemp(S->DlStHead);
+		for (int32 e = 0; e < S->DlSt.Num(); ++e)
+		{
+			const uint32 B = S->DlStBytes[e];
+			const int32 Off = Buf.AddUninitialized(B);
+			if (const void* Src = S->DlSt[e]->Lock(B)) { FMemory::Memcpy(Buf.GetData() + Off, Src, B); } else { FMemory::Memzero(Buf.GetData() + Off, B); UE_LOG(LogTemp, Error, TEXT("SandGrid PollState: 버퍼 %d Lock 실패 — 0 으로 채움"), e); }
+			S->DlSt[e]->Unlock();
+		}
+		S->DlSt.Reset(); S->DlStBytes.Reset(); S->DlStHead.Reset(); S->bDlStBusy = false;
+		FScopeLock Lk(&S->StLock);
+		S->StReady = MoveTemp(Buf); S->bStReady = true;
+	});
+	return false;
+}
+
+bool FSandGridGpu::UploadState(const TArray<uint8>& In, FString& OutErr)
+{
+	FStHead H;
+	if (!ReadStHead(In, H, OutErr)) { return false; }
+	if (H.NX != Params.NX || H.NY != Params.NY) { OutErr = FString::Printf(TEXT("격자 크기 다름 (묶음 %d×%d · 이 격자 %d×%d)"), H.NX, H.NY, Params.NX, Params.NY); return false; }
+	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
+	if (H.Names.Num() != L.Num()) { OutErr = FString::Printf(TEXT("버퍼 수 다름 (묶음 %d · 이 격자 %d)"), H.Names.Num(), L.Num()); return false; }
+	int64 TimeOff = -1, Off = H.DataOff;
+	for (int32 e = 0; e < L.Num(); ++e)
+	{
+		if (H.Names[e] != L[e].D->Name || H.Bytes[e] != L[e].Bytes) { OutErr = FString::Printf(TEXT("버퍼 %d 다름 (묶음 %s %u B · 이 격자 %s %u B)"), e, *H.Names[e], H.Bytes[e], L[e].D->Name, L[e].Bytes); return false; }
+		if (L[e].D->Ptr == &FState::Time) { TimeOff = Off; }
+		Off += L[e].Bytes;
+	}
+	SnapCpuIO(Params, TideBaseSea, TideBaseDepth, LastAMax, H.Cpu, true);
+	PendingStamps.Reset(); PendingBedPatch.Reset(); PendingSetTime = -1.f;
+	float SimT = 0.f; if (TimeOff >= 0) { FMemory::Memcpy(&SimT, In.GetData() + TimeOff + 2 * sizeof(float), sizeof(float)); }
+	FState* S = State;
+	TSharedRef<TArray<uint8>> D = MakeShared<TArray<uint8>>(In);
+	FState::FSnapScalars Sc; Sc.bNestPrimed = H.bNestPrimed != 0; Sc.bSedIntPrev = H.bSedIntPrev != 0; Sc.GwZaq = H.GwZaq;
+	const int64 Off0 = H.DataOff; const float AMax = LastAMax;
+	const uint64 Frame = GFrameCounter;
+	ENQUEUE_RENDER_COMMAND(SandGridUploadState)([S, L, D, Off0, Sc, SimT, AMax, Frame](FRHICommandListImmediate& RHICmdList)
+	{
+		RunAfterGrid(RHICmdList, Frame, false, [S, L, D, Off0, Sc, SimT, AMax](FRDGBuilder& G)
+		{
+			// 임시 버퍼에 올리고 복사 패스 — QueueBufferUpload 는 그래프 맨 앞에서 돌아 같은 그래프의 Run 패스보다 먼저 쓰일 수 있다 (async)
+			int64 Off = Off0;
+			for (const FState::FSnapEntry& E : L)
+			{
+				FRDGBufferRef Tmp = G.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(E.D->Stride, E.Bytes / E.D->Stride), TEXT("SandGrid.StUpload"));
+				G.QueueBufferUpload(Tmp, D->GetData() + Off, E.Bytes, ERDGInitialDataFlags::None);
+				AddCopyBufferPass(G, G.RegisterExternalBuffer(S->*(E.D->Ptr)), Tmp);
+				Off += E.Bytes;
+			}
+			S->bNestPrimed = Sc.bNestPrimed; S->bSedIntPrev = Sc.bSedIntPrev; S->GwZaq = Sc.GwZaq;
+			S->SimTimeSeen.store(SimT, std::memory_order_relaxed); S->AMaxSeen.store(AMax, std::memory_order_relaxed);
+		});
+	});
+	return true;
+}
+
+TConstArrayView<uint8> FSandGridGpu::StateBuffer(const TArray<uint8>& In, const TCHAR* Name)
+{
+	FStHead H; FString Err;
+	if (!ReadStHead(In, H, Err)) { return {}; }
+	int64 Off = H.DataOff;
+	for (int32 e = 0; e < H.Names.Num(); ++e)
+	{
+		if (H.Names[e] == Name) { return TConstArrayView<uint8>(In.GetData() + Off, (int32)H.Bytes[e]); }
+		Off += H.Bytes[e];
+	}
+	return {};
 }
