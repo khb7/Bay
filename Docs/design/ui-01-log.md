@@ -93,3 +93,20 @@ ui-02 로 이월 (이번에 안 고침)
 - **M2**: 재지정이 재시작 뒤에도 읽히는지 `persist` 시나리오에 추가 (1 회차 Primary→G 저장 / 2 회차 `BayCurrentKey == G`).
 - **M5**: `GameUserSettingsClassName` 교체로 옛 `[/Script/Engine.GameUserSettings]` 값을 안 읽음 — 머지 뒤 master 에서 `-sandwavesshot` 한 번을 perf-01 기준과 대조.
 - **M6**: `IBaySimSource` 날 포인터를 `TWeakObjectPtr` / `TWeakInterfacePtr` 로 (저장 · 불러오기가 월드 수명 밖 콜백을 만들기 전에).
+
+## master 병합 (2026-12-09, b808b16)
+
+ui-01a (+ 그 밑의 mp-01) 을 master (M5 E1 조석 · M5 T1 삽 모양 파기 · perf-01 까지) 에 합침. 충돌 4 곳 — 병합 커밋 메시지에 풀이.
+- Tick: 일시정지 `bRun` 안에 E1 시계 Advance · SetTide → 메뉴가 떠 있는 동안 조석 시계도 멈춤.
+- SandGridGpu 시간 버퍼: perf-01 넘김 (TimeAddCS) 경로 / 예전 복사 경로 어느 쪽이든 그 뒤에 늦은 접속 SetT 가 [2] 를 덮음.
+
+| 시험 (병합 빌드) | 결과 |
+|---|---|
+| `-uitest` | 13/13 PASS |
+| `-uiscript` device · press · tools · hud · wheel · pause · persist · flagtitle (`-sandwaves -nest`) · title | 3 · 3 · 4 · 5 · 5 · 13 · 2 · 2 · 7 — 전부 PASS |
+| `-gridwaves -tidetest` | 물가 최대 6.55 m/h (6.58) · 평균 4.19 · 수위 1.3 mm — m5-log E1 과 같음 |
+| `-wavetooltest` | 파냄 22.6 · 쌓음 8.4 · 손 14.2 · 물 24.1 L — m5-log T1 과 같음 |
+| `-nettest -AllowCommandletRendering` | 17/17 PASS. 이 플래그 없이 돌리면 GPU 시험 (GpuBedRoundTrip) 에서 RHIContext 단언으로 죽음 — mp-01-impl 의 명령에 플래그 추가 |
+
+- 안 돌린 것: 측정 출력 바이트 비교 8 개 (병합 전 master 빌드가 기준이라 따로), mp-01 V1–V4 (창 여러 개).
+

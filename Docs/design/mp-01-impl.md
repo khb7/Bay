@@ -25,7 +25,7 @@
 
 ```
 빌드:  "D:\UE_5.8\Engine\Build\BatchFiles\Build.bat" BeachSimulatorEditor Win64 Development "-Project=<worktree>\BeachSimulator\BeachSimulator.uproject" -WaitMutex
-시험:  "D:\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "<worktree>\BeachSimulator\BeachSimulator.uproject" -run=SpikeSweep -nettest -log=nettest.log -unattended -nopause -nosplash
+시험:  "D:\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "<worktree>\BeachSimulator\BeachSimulator.uproject" -run=SpikeSweep -nettest -AllowCommandletRendering -log=nettest.log -unattended -nopause -nosplash
 바이트 비교 (끈 상태):  같은 커맨드릿 -gridwaves -nest -outly=340 -outdy=1 -morph -sus -wavesecs=60 을 기준 빌드 · 새 빌드로 돌려 Saved/SpikeRuns 의 출력 8 개 (waves_*.csv · _bed · _diag · _diago · _prof · _ry · _vort · _row.bin) 를 fc /b
 게임 끈 상태:  UnrealEditor.exe <uproject> -game -sandwaves -nest -wavetooltest -sandwavesshot=<경로>  → 로그 "T6 도구: 파냄 … 쌓음 … 손 … 부은 물" 이 기준 빌드와 같음
 ```
