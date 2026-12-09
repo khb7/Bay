@@ -93,3 +93,12 @@
 결론: 시뮬 · 서바이벌 계열은 **평면 그림이 아니라 음영 · 재질이 있는 물건 그림** (렌더 또는 그 느낌으로 그린 그림) 을 **어두운 반투명 칸** 에 놓는다. 우리는 도구 3D 메시가 없으므로 SVG 그라디언트로 음영을 그린다 (Slate SVG 래스터라이저가 그라디언트를 지원하는지는 시험 때 함께 확인).
 
 링크: docs.ficsit.app/satisfactory-modding/latest/Development/BeginnersGuide/generating_icons.html · …/Modeling/style.html · skylines-modding-docs.readthedocs.io/en/master/resources/UI-Sprites-8.html · unknownworlds.com/news/the-crew-of-subnautica · forums.unknownworlds.com/discussion/comment/2348859 · ss3d.gitbook.io/art-guide/2d/ui-elements/icons
+
+## 8. 멀티 저장 · 되돌리기 — Raft (2026-12-09 조사, ui-02 결정용)
+
+- **방장이 세계를 가짐**: 공식 전용 서버 없음, 방장 PC 에서만 세계가 돈다. 저장 파일도 방장 쪽 (`LocalLow\Redbeet Interactive\Raft\User\User_<SteamID>\World\`).
+- **자동 저장 10 분** (설정에서 끔), **손님이 나갈 때도 자동 저장**, 손님 인벤토리도 방장 저장에 같이 (Update 6).
+- **백업은 파일 깨짐 대비용** (Update 10 저장 개편부터) — 게임 안에서 과거로 되감는 기능 아님. 되감으려면 사람이 폴더를 복사해 두는 수밖에.
+- **되돌리기 · 롤백 없음**. 죽으면 바로 저장해 이전 저장을 덮음 (벌칙 회피 막기).
+- 시사점: 협동 생존 게임은 "되감기" 를 안 준다 — 세계는 하나, 계속 흐름. 우리 되돌리기 (§5.5) 는 혼자일 때의 창작 편의로 보는 게 맞음.
+- 출처: [Raft wiki Update 6](https://raft.fandom.com/wiki/Update_6?oldid=8457) · [Steam 토론 — 백업 목적](https://steamcommunity.com/app/648800/discussions/0/3044978436773733305) · [Steam 토론 — 죽음 저장](https://steamcommunity.com/app/648800/discussions/0/3002172045208758547) · [전용 서버 없음](https://www.redswitches.com/blog/raft-dedicated-server-setup-hosting-requirements-and-limits/) · [저장 위치](https://www.magicgameworld.com/?p=19370) — 공식 패치 노트 원문은 못 봄 (wiki · 커뮤니티 기준)
