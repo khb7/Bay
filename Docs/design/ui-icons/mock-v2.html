@@ -23,6 +23,8 @@ body{margin:0;background:#111;font-family:"Segoe UI","Malgun Gothic",sans-serif;
 <linearGradient id="woodH" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c08a55"/><stop offset=".5" stop-color="#97653a"/><stop offset="1" stop-color="#5e3c20"/></linearGradient>
 <linearGradient id="steel" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e9eef1"/><stop offset=".35" stop-color="#9aa7ae"/><stop offset=".7" stop-color="#5d6a72"/><stop offset="1" stop-color="#3a444a"/></linearGradient>
 <linearGradient id="steelV" x1="0" x2="1"><stop offset="0" stop-color="#4a555c"/><stop offset=".4" stop-color="#c9d2d7"/><stop offset=".6" stop-color="#8e9ba3"/><stop offset="1" stop-color="#3f494f"/></linearGradient>
+<linearGradient id="plastic" x1="0" x2="1"><stop offset="0" stop-color="#a8301a"/><stop offset=".32" stop-color="#ff8250"/><stop offset=".55" stop-color="#e5532c"/><stop offset="1" stop-color="#8a2210"/></linearGradient>
+<linearGradient id="plasticIn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a1c0c"/><stop offset=".6" stop-color="#b83a1e"/><stop offset="1" stop-color="#d9532e"/></linearGradient>
 <linearGradient id="glove" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e2c79a"/><stop offset=".6" stop-color="#b9925e"/><stop offset="1" stop-color="#7d5d36"/></linearGradient>
 <linearGradient id="cuff" x1="0" x2="1"><stop offset="0" stop-color="#2f5d6e"/><stop offset=".5" stop-color="#4f8aa0"/><stop offset="1" stop-color="#244756"/></linearGradient>
 <linearGradient id="can" x1="0" x2="1"><stop offset="0" stop-color="#1f5b52"/><stop offset=".35" stop-color="#4fa595"/><stop offset=".55" stop-color="#7cc7b7"/><stop offset="1" stop-color="#1c4c45"/></linearGradient>
@@ -31,12 +33,20 @@ body{margin:0;background:#111;font-family:"Segoe UI","Malgun Gothic",sans-serif;
 <linearGradient id="liquid" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9e4c8" stop-opacity=".9"/><stop offset="1" stop-color="#cfc59a"/></linearGradient>
 
 <symbol id="i-shovel" viewBox="0 0 48 48">
- <g stroke="#14100c" stroke-opacity=".55" stroke-width=".8" stroke-linejoin="round">
- <path d="M30.5 4.5 h9 a2 2 0 0 1 2 2 v4 a2 2 0 0 1 -2 2 h-1.5 l-2.5 2 l-2.5 -2 h-1.5 a2 2 0 0 1 -2 -2 v-4 a2 2 0 0 1 1 -2z M32 7 v3.5 h6 v-3.5z" fill="url(#woodH)" fill-rule="evenodd"/>
- <path d="M33.2 13.6 l3.6 1.4 l-14.6 18.4 l-3 -2.6z" fill="url(#wood)"/>
- <path d="M18.6 28.6 l6.2 5.2 l-1.6 2.2 q-6.5 9 -14.8 9.3 q-2.6 .1 -2.2 -2.4 q1.2 -8.4 10.4 -13.8z" fill="url(#steel)"/>
+ <!-- 플라스틱 장난감 삽: 한 덩어리 사출 (T 손잡이 · 굵은 자루 · 테두리 있는 넓은 날), 세로로 그리고 45° 돌림 -->
+ <g transform="rotate(45 24 24)">
+  <g stroke="#2a0c05" stroke-opacity=".55" stroke-width=".8" stroke-linejoin="round">
+   <rect x="16.5" y="1.5" width="15" height="5.5" rx="2.75" fill="url(#plastic)"/>
+   <rect x="21.4" y="5.5" width="5.2" height="20" rx="2" fill="url(#plastic)"/>
+   <path d="M13.5 29 q0 -4.5 4.5 -5 h12 q4.5 .5 4.5 5 v7.5 q0 9.5 -10.5 11 q-10.5 -1.5 -10.5 -11z" fill="url(#plastic)"/>
+  </g>
+  <path d="M16.6 29.5 q0 -2.4 2.4 -2.6 h10 q2.4 .2 2.4 2.6 v6.8 q0 7 -7.4 8.4 q-7.4 -1.4 -7.4 -8.4z" fill="url(#plasticIn)"/>
+  <!-- 광택 -->
+  <path d="M23 8 v15.5" stroke="#fff" stroke-opacity=".6" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M18.5 3.4 h8" stroke="#fff" stroke-opacity=".55" stroke-width="1.1" stroke-linecap="round"/>
+  <path d="M15.3 30 v5.5 q0 4.5 3 7" stroke="#fff" stroke-opacity=".5" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+  <path d="M19 30.5 q0 -1.3 1.3 -1.5" stroke="#fff" stroke-opacity=".35" stroke-width="1" fill="none" stroke-linecap="round"/>
  </g>
- <path d="M19.5 31.2 q-6.6 4.4 -8.6 10.6" stroke="#fff" stroke-opacity=".55" stroke-width="1.3" fill="none" stroke-linecap="round"/>
 </symbol>
 
 <symbol id="i-form" viewBox="0 0 48 48">
