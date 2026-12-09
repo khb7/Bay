@@ -688,6 +688,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	bUIShown = BayShouldShowUI(IsRunningCommandlet(), Cmd);
 	BeachArgs = FString(Cmd).TrimStartAndEnd();   // ui-02 t2
 	if (UBayUISubsystem* UI = UBayUISubsystem::Get(&World)) { UI->SetSimSource(this); }   // ui-01a t3: HUD 값
+	InitUndo();   // ui-02 t3
 }
 
 void USandWavesSubsystem::GetHudData(FBayHudData& Out) const
@@ -696,6 +697,7 @@ void USandWavesSubsystem::GetHudData(FBayHudData& Out) const
 	Out.HandFill01 = HandCapM3 > 0.f ? FMath::Clamp(HandM3 / HandCapM3, 0.f, 1.f) : 0.f;
 	Out.BrushRadiusM = BrushR;
 	Out.bTideKnown = false;   // 조석 M5
+	Out.UndoNote = UndoNoteText; Out.UndoNoteSerial = UndoNoteSerial;   // ui-02 t3
 }
 
 bool USandWavesSubsystem::DevHudOn() const
@@ -710,6 +712,8 @@ void USandWavesSubsystem::Deinitialize()
 	FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
 	if (SandComp) { SandComp->SetParticles({}); }
 	if (Grid.IsValid()) { Grid->SetStructSource(nullptr, FSandGridGpu::FStructMap()); }
+	if (Net) { Net->OnClientJoined.Remove(ClientJoinedHandle); }   // ui-02 t3
+	if (UndoRing.NumSlots() > 0) { Grid->FreeSnapshotSlots(); if (GridOuter.IsValid()) { GridOuter->FreeSnapshotSlots(); } UndoRing.Init(0); }   // ui-02 t3: 되돌리기 VRAM
 	FlushRenderingCommands();
 	Sand.Reset();
 	Grid.Reset();
@@ -898,6 +902,7 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 		FVector O, Dir;
 		if (PC->DeprojectMousePositionToWorld(O, Dir) && FVector2D(Dir.X, Dir.Y).Size() > 1e-3) { ShovelDir = FVector2f((float)Dir.X, (float)Dir.Y).GetSafeNormal(); }
 	}
+	UndoStrokeEdge(Tool >= 0, bHit && Tool >= 0);   // ui-02 t3: 누르기 시작 프레임에 되돌리기 칸 뜨기 — 이 프레임 스탬프를 넣기 (아래) 전
 	if (bHit && Tool == 0)
 	{
 		// 파기 = 삽질. 누른 순간 한 번, 누르고 있으면 주기마다 한 번 (Shift ×3 빠르게). 한 번에 날 모양 한 덩어리를 뜬다
@@ -1365,7 +1370,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	{ const double Now = FPlatformTime::Seconds(); if (AbMark == 0 || AbMark == 1) { if (LastWall > 0.0) { AbWall[AbMark] += Now - LastWall; ++AbN[AbMark]; } } if (SimTime > 10.f && LastWall > 0.0) { WallSum += Now - LastWall; ++WallN; GpuSumMs += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()); GameSumMs += FPlatformTime::ToMilliseconds(GGameThreadTime); RenderSumMs += FPlatformTime::ToMilliseconds(GRenderThreadTime); } LastWall = Now; }   // 프레임 시간 (T5 비용)
 	UWorld* World = GetWorld();
 	APlayerController* PC = World ? UGameplayStatics::GetPlayerController(World, 0) : nullptr;
-	if (!Grid.IsValid() || !PC || !Cam) { return true; }
+	if (!Grid.IsValid() || !PC || !Cam) { if (Grid.IsValid()) { TickStateJobs(); } return true; }   // ui-02 t3: 컨트롤러 · 카메라가 없어도 뜨기 대기 · 받기는 돈다 (Advance 없는 프레임 — 멈춤과 같음)
 	if (const int32 Sm = CVarSandWavesShadowMask.GetValueOnGameThread(); Sm != ShadowMaskNow)
 	{
 		ShadowMaskNow = Sm;
@@ -1400,6 +1405,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 		if (GridOuter.IsValid()) { GridOuter->Advance(Dt, 64); }   // 바깥 먼저 (안쪽 경계가 이 프레임 끝 값을 쓴다)
 		Grid->Advance(Dt, 64);
 	}
+	TickUndo();        // ui-02 t3: 되돌리기 · 다시하기 — Advance 직후 (쌓인 스탬프 없음 · 시계와 격자가 같은 순간). 아래 뜨기 앞이라 같은 프레임 뜨기는 복원 뒤 상태
 	TickStateJobs();   // ui-02 t2: 대기 중인 상태 뜨기 · 받기 — 두 격자 Advance 직후 (SetTide 와 Advance 사이 금지: CPU 상태는 요청 때 · 버퍼는 이 프레임 Run 뒤라 같은 순간). 멈춤 중에도
 	if (Net) { Net->Tick(SimTime, Dt); }   // mp-01 ② (멈춘 동안에도 접속 · 메시지는 돈다)
 	if (bRun)
@@ -2021,6 +2027,7 @@ bool USandWavesSubsystem::ApplyState(const FBayBeachState& S, FText& Err)
 {
 	FText Why;
 	if (!CanSave(Why)) { Err = Why; return false; }
+	if (!BayNetAllowsApply(Net.Get(), Why)) { Err = Why; return false; }   // ui-02 t3 (R4): 손님이 있는 방장도 적용 안 함 — 손님 화면이 뛰면 안 됨
 	UEnvironmentClock* Env = GetWorld() ? GetWorld()->GetSubsystem<UEnvironmentClock>() : nullptr;
 	if (!Env) { Err = LOCTEXT("ApplyNoClock", "환경 시계 없음"); return false; }
 	if (S.SwashLastDry.Num() != 0 && S.SwashLastDry.Num() != NX) { Err = LOCTEXT("ApplySwash", "물가 기록 크기 다름"); return false; }
@@ -2030,11 +2037,141 @@ bool USandWavesSubsystem::ApplyState(const FBayBeachState& S, FText& Err)
 	Yaw = S.Yaw; Pitch = S.Pitch;
 	if (Cam) { Cam->SetActorLocationAndRotation(S.CamPos, FRotator(Pitch, Yaw, 0.f)); }
 	Swash.LastDry = S.SwashLastDry;
-	// 격자 시각에 묶인 것: 시각 (UploadState 가 바로 맞춤) · 다음 수면 요청 · 진단 · 누르던 도구
+	AfterStateReplaced();
+	return true;
+}
+
+void USandWavesSubsystem::AfterStateReplaced()
+{
+	// 격자 시각에 묶인 것: 시각 (UploadState 는 바로 · RestoreSlot 은 렌더 명령이 맞춤) · 다음 수면 요청 · 진단 · 누르던 도구
 	SimTime = Grid->LastSimTime();
 	NextWReq = SimTime; LastDiag = -1;
 	LastTool = -1; ScoopWait = 0.f;
+}
+
+// ------------------------------------------------------------------------------------------------
+// ui-02 t3 — 되돌리기 · 다시하기 10 단계 (설계 §3.2: 혼자일 때만). 고리 장부는 UI/BayUndo (월드 없이 -nettest 가 시험), 여기는 격자 · CPU · 시계
+//   뜨기 순간 두 곳:
+//   ① 도구 누르기 시작 (UpdateTools, 이 프레임 스탬프를 넣기 전 · 시계 Advance 전): CaptureSlot 은 쌓인 스탬프가 있으면 거부하므로 스탬프보다 먼저.
+//      앞 프레임 Advance 가 쌓인 것을 다 넣었으니 비어 있다. GPU 큐 (render 명령 · async 면 GSandJobs) 는 넣은 순서대로 돌므로 이 복사는
+//      앞 프레임 Run 뒤 · 이 프레임 Run 앞 = 누르기 직전 상태. 격자 CPU 상태 (SetTide 값) · 시계도 앞 프레임 끝 값이라 같은 순간.
+//   ② 되돌리기 · 다시하기 (TickUndo, Advance 직후): 지금 상태 (이 프레임 Run 뒤 · 이 프레임 시계) 를 빈 칸에 뜨고 → 칸 복원.
+
+FBayUndoGate USandWavesSubsystem::UndoGate() const
+{
+	FBayUndoGate G;
+	G.bReady = UndoRing.MaxDepth() > 0;
+	G.bParticles = Sand.IsValid();
+	G.Net = Net.Get();
+	return G;
+}
+
+void USandWavesSubsystem::InitUndo()
+{
+	// UI 가 뜨는 실행 · 손님 아님 · 입자 아님 — 측정 · 스크린샷 · -wavetooltest 실행은 슬롯 0 (바뀌는 것 없음)
+	if (!bUIShown || !Grid.IsValid() || Sand.IsValid() || (Net && Net->Mode() == ESandNetMode::Client)) { return; }
+	constexpr int32 Want = 11;   // 되돌리기 10 단계 + 되돌릴 때 지금 상태를 담을 칸 하나 (UI/BayUndo.h)
+	const FSandGridSnapshotInfo Ii = Grid->SnapshotInfo(), Io = GridOuter.IsValid() ? GridOuter->SnapshotInfo() : FSandGridSnapshotInfo();
+	int32 N = Grid->AllocSnapshotSlots(Want);
+	if (GridOuter.IsValid())
+	{
+		const int32 No = GridOuter->AllocSnapshotSlots(N);   // 두 격자 같은 칸 수
+		if (No < N) { N = Grid->AllocSnapshotSlots(No); }
+	}
+	UndoRing.Init(N);
+	if (UndoRing.NumSlots() == 0 && N > 0) { Grid->FreeSnapshotSlots(); if (GridOuter.IsValid()) { GridOuter->FreeSnapshotSlots(); } }
+	FTextureMemoryStats Ms; RHIGetTextureMemoryStats(Ms);
+	const double Mb = 1.0 / 1048576.0;
+	UE_LOG(LogSandWaves, Display, TEXT("ui-02 되돌리기 고리: 슬롯 %d (되돌리기 %d 단계) · 한 칸 안쪽 %.1f MB + 바깥 %.1f MB → VRAM %.1f MB · 전용 VRAM %.0f MB"),
+		UndoRing.NumSlots(), UndoRing.MaxDepth(), Ii.Bytes * Mb, Io.Bytes * Mb, UndoRing.NumSlots() * (Ii.Bytes + Io.Bytes) * Mb, Ms.DedicatedVideoMemory * Mb);
+	if (Net) { ClientJoinedHandle = BayClearUndoOnJoin(*Net, UndoRing, [this]() { UndoNote(LOCTEXT("UndoClearedGuest", "손님이 들어와 되돌리기 기록을 비움")); }); }   // 설계 §3.2 (Deinitialize 에서 해제)
+}
+
+bool USandWavesSubsystem::CanUndo(FText& WhyNot) const
+{
+	if (!BayUndoAllowed(UndoGate(), WhyNot)) { return false; }
+	if (bToolHeld) { WhyNot = LOCTEXT("UndoHeld", "도구를 누르는 중"); return false; }
+	if (UndoRing.UndoDepth() == 0) { WhyNot = LOCTEXT("UndoEmpty", "되돌릴 것 없음"); return false; }
 	return true;
+}
+
+bool USandWavesSubsystem::CanRedo(FText& WhyNot) const
+{
+	if (!BayUndoAllowed(UndoGate(), WhyNot)) { return false; }
+	if (bToolHeld) { WhyNot = LOCTEXT("UndoHeld", "도구를 누르는 중"); return false; }
+	if (UndoRing.RedoDepth() == 0) { WhyNot = LOCTEXT("RedoEmpty", "다시 할 것 없음"); return false; }
+	return true;
+}
+
+void USandWavesSubsystem::UndoStrokeEdge(bool bHeld, bool bWillStamp)
+{
+	bToolHeld = bHeld;
+	if (!bHeld) { bStrokeCaptured = false; return; }
+	if (bStrokeCaptured || !bWillStamp) { return; }   // 누른 동안 한 번 — 땅을 겨누지 않고 눌렀으면 처음 땅에 닿는 프레임에
+	bStrokeCaptured = true;
+	FText Why;
+	if (!BayUndoAllowed(UndoGate(), Why)) { return; }
+	const int32 Slot = UndoRing.PeekPush();
+	if (Slot >= 0 && CaptureUndoSlot(Slot)) { UndoRing.CommitPush(Slot); }
+}
+
+bool USandWavesSubsystem::CaptureUndoSlot(int32 Slot)
+{
+	UEnvironmentClock* Env = GetWorld() ? GetWorld()->GetSubsystem<UEnvironmentClock>() : nullptr;
+	if (!Env || !UndoRing.Cpu.IsValidIndex(Slot)) { return false; }
+	if (!Grid->CaptureSlot(Slot)) { return false; }   // 스탬프는 안쪽에만 쌓인다 — 안쪽이 받으면 바깥도 받음
+	if (GridOuter.IsValid() && !GridOuter->CaptureSlot(Slot))
+	{
+		// 안쪽만 덮인 칸 (꽉 찬 고리면 가장 오래된 칸이었을 수 있음) — 짝이 깨진 기록을 남기지 않는다
+		UE_LOG(LogSandWaves, Warning, TEXT("ui-02 되돌리기: 바깥 격자 뜨기 거부 — 고리 비움"));
+		UndoRing.Clear();
+		return false;
+	}
+	FBayUndoCpu& C = UndoRing.Cpu[Slot];
+	Env->Clock().GetTimes(C.EnvSimTime, C.EnvRealTime);
+	C.HandM3 = HandM3; C.ToolWaterM3 = ToolWaterM3; C.DugM3 = DugM3; C.PiledM3 = PiledM3;
+	C.SwashLastDry = Swash.LastDry;
+	return true;
+}
+
+void USandWavesSubsystem::RestoreUndoSlot(int32 Slot)
+{
+	const FBayUndoCpu& C = UndoRing.Cpu[Slot];
+	if (GridOuter.IsValid()) { GridOuter->RestoreSlot(Slot); }
+	Grid->RestoreSlot(Slot);   // 격자 CPU 상태 (SeaLevel · FricX · …) 도 그 칸 값
+	HandM3 = C.HandM3; ToolWaterM3 = C.ToolWaterM3; DugM3 = C.DugM3; PiledM3 = C.PiledM3;
+	Swash.LastDry = C.SwashLastDry;
+	// 시계 · 조석은 저장 적용과 같은 길 (BaySetBeachClock) — 다음 Advance 의 경계 · 조석 시각 = 복원한 격자 시각
+	if (UEnvironmentClock* Env = GetWorld() ? GetWorld()->GetSubsystem<UEnvironmentClock>() : nullptr) { BaySetBeachClock(Env->Clock(), C.EnvSimTime, C.EnvRealTime, *Grid, GridOuter.Get()); }
+	FlushRenderingCommands();   // RestoreSlot 렌더 명령이 SimTimeSeen 을 칸의 시각으로 — 이 프레임부터 HUD · 물가 시각이 복원 값 (사용자 동작 한 번에 한 번)
+	AfterStateReplaced();
+}
+
+void USandWavesSubsystem::TickUndo()
+{
+	if (UndoQueue.IsEmpty()) { return; }
+	const TArray<bool> Q = MoveTemp(UndoQueue);
+	UndoQueue.Reset();
+	for (const bool bUndo : Q)
+	{
+		FText Why;
+		if (!(bUndo ? CanUndo(Why) : CanRedo(Why)))
+		{
+			UndoNote(FText::Format(bUndo ? LOCTEXT("UndoNo", "되돌리기 안 됨 — {0}") : LOCTEXT("RedoNo", "다시하기 안 됨 — {0}"), Why));
+			continue;
+		}
+		int32 Cap = -1, Res = -1;
+		if (!(bUndo ? UndoRing.PeekUndo(Cap, Res) : UndoRing.PeekRedo(Cap, Res))) { continue; }
+		if (!CaptureUndoSlot(Cap))   // 지금 상태 (다시하기 · 되돌리기 쪽으로) — 담지 못하면 복원도 안 함
+		{
+			UndoNote(LOCTEXT("UndoCaptureFail", "지금 상태를 담지 못해 되돌리기 안 됨"));
+			continue;
+		}
+		RestoreUndoSlot(Res);
+		if (bUndo) { UndoRing.CommitUndo(Cap); } else { UndoRing.CommitRedo(Cap); }
+		UndoNote(FText::Format(bUndo ? LOCTEXT("UndoDone", "되돌림 {0}/{1}") : LOCTEXT("RedoDone", "다시함 {0}/{1}"), FText::AsNumber(UndoRing.UndoDepth()), FText::AsNumber(UndoRing.MaxDepth())));
+		UE_LOG(LogSandWaves, Display, TEXT("ui-02 %s: 칸 %d 복원 (지금 → 칸 %d) · 되돌리기 %d · 다시하기 %d · 시뮬 %.3f s"), bUndo ? TEXT("되돌리기") : TEXT("다시하기"), Res, Cap, UndoRing.UndoDepth(), UndoRing.RedoDepth(), SimTime);
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

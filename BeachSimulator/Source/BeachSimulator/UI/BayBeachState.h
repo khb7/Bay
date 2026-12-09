@@ -38,3 +38,5 @@ bool BayRequestBeachState(FBayStateRequest& R, const FString& Args, FSandGridGpu
 ESandStatePoll BayPollBeachState(FBayStateRequest& R, FSandGridGpu& Inner, FSandGridGpu* Outer);
 /** 판 · 인자 · 격자 크기 · 두 묶음 머리를 먼저 다 검사한 뒤에만 올린다 (반만 적용되는 일 없음). 성공이면 두 격자 상태 · CPU 상태 + 시계 SimTime · RealTime + SetTide */
 bool BayApplyBeachState(const FBayBeachState& S, const FString& Args, FSandGridGpu& Inner, FSandGridGpu* Outer, FEnvClock& Clock, FString& OutErr);
+/** 시계 두 시각을 놓고 두 격자 조석 (SetTide) 을 그 시각 값으로 — 적용 · 되돌리기 (ui-02 t3) 가 같이 쓴다. 격자 상태를 바꾼 직후, 다음 Advance 전에 */
+void BaySetBeachClock(FEnvClock& Clock, double EnvSimTime, double EnvRealTime, FSandGridGpu& Inner, FSandGridGpu* Outer);

@@ -33,6 +33,8 @@ public:
 	/** t6 처음 안내 (카메라 조작 한 줄) 가 보이나 · 그 글자 */
 	bool IsCameraHintShown() const;
 	FText GetCameraHintText() const;
+	/** ui-02 t3: 되돌리기 알림 ("되돌림 n/10" · 안 된 이유) — 보이는 동안 그 글자, 아니면 빈 글자 */
+	FText GetUndoToast() const;
 
 	/** 놀이 중 입력 설정 (BeginPlay 의 FInputModeGameAndUI 와 같음: 마우스 누르는 동안만 가둠 · 커서 보임 · 안 가둠).
 	 *  메뉴 · 원형 메뉴가 닫혀 Game 층만 남으면 UBayUISubsystem 이 이것으로 되돌린다 (HUD 는 포커스를 안 잡아 CommonUI 가 스스로는 안 고름) */
@@ -60,6 +62,10 @@ private:
 	UPROPERTY() TObjectPtr<UProgressBar> HandBar = nullptr;
 	UPROPERTY() TObjectPtr<UBorder> CameraHintBox = nullptr;   // t6 처음 안내
 	UPROPERTY() TObjectPtr<UBayText> CameraHint = nullptr;
+	UPROPERTY() TObjectPtr<UBorder> UndoToastBox = nullptr;   // ui-02 t3 위 가운데 잠깐
+	UPROPERTY() TObjectPtr<UBayText> UndoToast = nullptr;
+	int32 ShownUndoSerial = 0;
+	double UndoToastUntil = 0.0;   // 실시간 (멈춤과 무관)
 
 	EBayTool ShownTool = EBayTool::Shovel;
 	EBayDevice ShownDevice = EBayDevice::MouseKeyboard;

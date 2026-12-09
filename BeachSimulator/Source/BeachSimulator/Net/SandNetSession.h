@@ -29,6 +29,13 @@ public:
 	~FSandNetSession();
 
 	ESandNetMode Mode() const { return NetMode; }
+	/** ui-02 t3: 방장에 접속한 손님 수 (준비 전 포함). 되돌리기 · 상태 적용은 0 일 때만 (설계 §3.2) */
+	int32 NumClients() const { return Clients.Num(); }
+	/** ui-02 t3: 손님이 들어온 순간 (방장) — SandWaves 가 되돌리기 고리를 비운다 */
+	FSimpleMulticastDelegate OnClientJoined;
+	/** -nettest 전용: relay 없는 가짜 손님 하나 더하기 (OnClientJoined 알림) · 다 빼기 */
+	void TestAddFakeClient();
+	void TestRemoveFakeClients();
 	/** Grid->Advance 뒤 매 프레임 — 5 Hz 리드백 → 인코드 → (Loop: 크기만 셈 · Host: 조각 송신) · 명령 묶음 송신 */
 	void Tick(float SimTime, float Dt);
 	/** 로컬 도구 명령 (이미 로컬에 적용됨). 보낼 게 있으면 true. Loop 는 false */

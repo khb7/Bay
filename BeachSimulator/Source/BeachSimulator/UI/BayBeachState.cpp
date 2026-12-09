@@ -64,9 +64,14 @@ bool BayApplyBeachState(const FBayBeachState& S, const FString& Args, FSandGridG
 	if (Outer && !Outer->UploadState(S.Outer, E)) { OutErr = TEXT("바깥 격자: ") + E; return false; }   // 검사 통과 뒤 — 안 일어남
 	if (!Inner.UploadState(S.Inner, E)) { OutErr = TEXT("안쪽 격자: ") + E; return false; }
 	// 시계 → 조석. 묶음의 SeaLevel 도 그 순간 SetTide 값이라 같은 값 (같은 시계 · 같은 TideBase)
-	Clock.SetTimes(S.EnvSimTime, S.EnvRealTime);
+	BaySetBeachClock(Clock, S.EnvSimTime, S.EnvRealTime, Inner, Outer);
+	return true;
+}
+
+void BaySetBeachClock(FEnvClock& Clock, double EnvSimTime, double EnvRealTime, FSandGridGpu& Inner, FSandGridGpu* Outer)
+{
+	Clock.SetTimes(EnvSimTime, EnvRealTime);
 	const float Tide = (float)Clock.TideOffset();
 	if (Outer) { Outer->SetTide(Tide); }
 	Inner.SetTide(Tide);
-	return true;
 }

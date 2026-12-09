@@ -48,7 +48,7 @@ ABayPlayerController* FBayUIScriptRun::PC() const
 void FBayUIScriptRun::Check(const TCHAR* Name, bool bOk, const FString& Why)
 {
 	++NTotal;
-	if (bOk) { ++NPass; UE_LOG(LogBayUIScript, Display, TEXT("UITEST %s PASS"), Name); }
+	if (bOk) { ++NPass; UE_LOG(LogBayUIScript, Display, TEXT("UITEST %s PASS%s%s"), Name, Why.IsEmpty() ? TEXT("") : TEXT(" "), *Why); }   // ui-02 t3: 통과도 값을 남김 (기록용)
 	else { UE_LOG(LogBayUIScript, Error, TEXT("UITEST %s FAIL %s"), Name, *Why); }
 }
 
@@ -1213,6 +1213,183 @@ namespace
 		S.Add(Wait(3));
 	}
 
+	// ---- 시나리오: undo — 되돌리기 · 다시하기 10 단계 (ui-02 Task 3). `-sandwaves -nest` ----
+	//   삽 3 번 → Ctrl+Z 3 번 = 첫 삽 직전 (파냄 · 손 · 시계 · 격자 시각 · 바닥) → Ctrl+Y = 첫 삽 뒤 → 삽 11 번 → Ctrl+Z 11 번 중 10 번 → 누르는 중 Ctrl+Z 무시
+	FBayUIStep CtrlTap(FKey Key)
+	{
+		// Ctrl 을 한 프레임 먼저 (화음 액션이 쥔 상태로 평가되게) → 키 누름 → 둘 다 뗌
+		return [Key](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame == 0) { BayUIInject::Key(EKeys::LeftControl, true); return false; }
+			if (R.StepFrame == 1) { BayUIInject::Key(Key, true); return false; }
+			BayUIInject::Key(Key, false);
+			BayUIInject::Key(EKeys::LeftControl, false);
+			return true;
+		};
+	}
+
+	void BuildUndo(TArray<FBayUIStep>& S)
+	{
+		struct FState
+		{
+			FVector2D Px;
+			double Dug0 = 0.0, D1 = -1.0, PrevEnv = -1.0, EnvPre = -1.0, EnvAt = -1.0, DBatch1 = -1.0, DHeld = -1.0;
+			float Hand0 = 0.f, PrevT = -1.f, TPre = -1.f, TAt = -1.f;
+			TArray<float> Bed0, Bed3;
+			int32 Depth = 0, NApplied = 0, DepthAfter11 = 0;
+			bool bFirstSeen = false;
+		};
+		TSharedRef<FState> St = MakeShared<FState>();
+		auto SW = [](FBayUIScriptRun& R) { return R.World->GetSubsystem<USandWavesSubsystem>(); };
+		auto Dug = [SW](FBayUIScriptRun& R) { double D, P; float W; SW(R)->GetToolTotals(D, P, W); return D; };
+		auto Env = [](FBayUIScriptRun& R) { const UEnvironmentClock* E = R.World->GetSubsystem<UEnvironmentClock>(); return E ? E->Clock().SimTime : -1.0; };
+		auto HudT = [SW](FBayUIScriptRun& R) { FBayHudData H; SW(R)->GetHudData(H); return H.SimTime; };
+		auto Toast = [](FBayUIScriptRun& R) { const UBayHud* H = Hud(R); return H ? H->GetUndoToast().ToString() : FString(TEXT("(HUD 없음)")); };
+		// 삽 한 번: 누름 → 4 프레임 뒤 뗌 → 뗀 게 시뮬에 닿을 때까지 6 프레임 더
+		auto Shovel = [St](TArray<FBayUIStep>& Out)
+		{
+			Out.Add([St](FBayUIScriptRun& R)
+			{
+				if (R.StepFrame == 0) { BayUIInject::MouseButton(EKeys::LeftMouseButton, true, St->Px); }
+				if (R.StepFrame == 4) { BayUIInject::MouseButton(EKeys::LeftMouseButton, false, St->Px); }
+				return R.StepFrame >= 10;
+			});
+		};
+		// Ctrl+K 를 누르고 되돌리기 깊이가 바뀔 때까지 (최대 30 프레임) — 바뀌면 St->NApplied 하나 더
+		//   바뀐 프레임의 시계 · HUD 시각도 남김 (시뮬 Tick 의 되돌리기는 Advance 뒤라 그 프레임 끝 값 = 복원 값)
+		//   한 단계 안에서 누르면서 매 프레임 본다 — 바뀐 그 프레임에 읽어야 시계가 한 번 더 흐르기 전 값
+		auto CtrlUntilDepth = [St, SW, Env, HudT](TArray<FBayUIStep>& Out, FKey K)
+		{
+			Out.Add([St, SW, Env, HudT, K](FBayUIScriptRun& R)
+			{
+				if (R.StepFrame == 0) { St->Depth = SW(R)->UndoDepth(); BayUIInject::Key(EKeys::LeftControl, true); return false; }   // Ctrl 한 프레임 먼저 (화음)
+				if (R.StepFrame == 1) { BayUIInject::Key(K, true); }
+				if (R.StepFrame == 2) { BayUIInject::Key(K, false); BayUIInject::Key(EKeys::LeftControl, false); }
+				if (R.StepFrame >= 2 && SW(R)->UndoDepth() != St->Depth) { ++St->NApplied; St->EnvAt = Env(R); St->TAt = HudT(R); return true; }   // Z 는 프레임 1 에 눌러 2 부터 바뀜
+				return R.StepFrame >= 30;
+			});
+		};
+
+		S.Add(WaitReady(4.0));
+		S.Add([St, SW, Dug](FBayUIScriptRun& R)
+		{
+			USandWavesSubsystem* W = SW(R);
+			if (!W) { R.Check(TEXT("UndoRing"), false, TEXT("-sandwaves 없음")); R.bStop = true; return true; }
+			FText Why;
+			const bool bOff = !W->CanUndo(Why);   // 아직 아무것도 안 함 → 되돌릴 것 없음
+			R.Check(TEXT("UndoRing"), W->UndoMaxDepth() == 10 && W->UndoDepth() == 0 && bOff, FString::Printf(TEXT("최대 %d · 깊이 %d · 처음 '%s'"), W->UndoMaxDepth(), W->UndoDepth(), *Why.ToString()));
+			const FVector2D V = ViewSize(R);
+			St->Px = FVector2D(FMath::RoundToDouble(V.X * 0.5), FMath::RoundToDouble(V.Y * 0.5));
+			BayUIInject::MouseMove(St->Px);
+			St->Dug0 = Dug(R); St->Hand0 = W->GetHandM3();
+			return true;
+		});
+		AddSelect(S, EKeys::One, EBayTool::Shovel);
+		// 첫 삽: 시뮬이 누름을 본 프레임 (파냄이 처음 는 프레임) 의 바로 앞 단계에서 읽은 시계 · 격자 시각 = 뜬 순간 (뜨기는 그 프레임 스탬프 전)
+		S.Add([St, SW, Dug, Env, HudT](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame == 0)
+			{
+				SW(R)->TestDownloadBed(St->Bed0);
+				St->PrevEnv = Env(R); St->PrevT = HudT(R);
+				BayUIInject::MouseButton(EKeys::LeftMouseButton, true, St->Px);
+				return false;
+			}
+			if (!St->bFirstSeen)
+			{
+				if (Dug(R) > St->Dug0) { St->bFirstSeen = true; St->EnvPre = St->PrevEnv; St->TPre = St->PrevT; }
+				else { St->PrevEnv = Env(R); St->PrevT = HudT(R); }
+			}
+			if (R.StepFrame == 4) { BayUIInject::MouseButton(EKeys::LeftMouseButton, false, St->Px); }
+			return R.StepFrame >= 10 && (St->bFirstSeen || R.StepFrame >= 60);
+		});
+		S.Add([St, Dug](FBayUIScriptRun& R) { St->D1 = Dug(R); return true; });
+		Shovel(S);
+		Shovel(S);
+		S.Add([St, SW, Dug](FBayUIScriptRun& R)
+		{
+			SW(R)->TestDownloadBed(St->Bed3);
+			const double D3 = Dug(R);
+			R.Check(TEXT("UndoThreeStrokes"), St->bFirstSeen && St->D1 > St->Dug0 && D3 > St->D1 && SW(R)->UndoDepth() == 3,
+				FString::Printf(TEXT("파냄 %.2f → %.2f → … %.2f L · 깊이 %d · 첫 누름 봄 %d"), St->Dug0 * 1e3, St->D1 * 1e3, D3 * 1e3, SW(R)->UndoDepth(), (int32)St->bFirstSeen));
+			return true;
+		});
+		for (int32 k = 0; k < 3; ++k) { CtrlUntilDepth(S, EKeys::Z); }
+		S.Add(Wait(5));   // 복원 뒤 GPU 작업이 돈 다음 바닥을 읽는다
+		S.Add([St, SW, Dug, Env, HudT, Toast](FBayUIScriptRun& R)
+		{
+			USandWavesSubsystem* W = SW(R);
+			TArray<float> BedU; W->TestDownloadBed(BedU);
+			double Sh = 0.0, Un = 0.0; int32 N = 0;
+			if (BedU.Num() == St->Bed0.Num() && St->Bed3.Num() == St->Bed0.Num())
+			{
+				for (int32 c = 0; c < BedU.Num(); ++c)
+				{
+					if (FMath::Abs(St->Bed3[c] - St->Bed0[c]) <= 2e-3f) { continue; }   // 삽이 바꾼 꼭짓점
+					++N; Sh += FMath::Abs(St->Bed3[c] - St->Bed0[c]); Un += FMath::Abs(BedU[c] - St->Bed0[c]);
+				}
+			}
+			// 시계 = 첫 삽 직전과 정확히 같음 · 격자 시각 (HUD) = 뜬 순간 GPU 시각 — 첫 삽 직전 HUD 값 (readback 이라 1–3 프레임 늦음) 이상, 0.15 s 안
+			const bool bOk = St->NApplied == 3 && W->UndoDepth() == 0 && W->RedoDepth() == 3 && Dug(R) == St->Dug0 && St->Dug0 == 0.0 && W->GetHandM3() == St->Hand0
+				&& St->EnvAt == St->EnvPre && St->TAt >= St->TPre && St->TAt < St->TPre + 0.15f && N > 0 && Un < 0.05 * Sh;
+			R.Check(TEXT("UndoRestores"), bOk, FString::Printf(TEXT("적용 %d · 깊이 %d/%d · 파냄 %.3f L (처음 %.3f) · 손 %.3f / %.3f L · 시계 %.4f (첫 삽 직전 %.4f) · 격자 시각 %.4f (첫 삽 직전 HUD %.4f) · 삽 꼭짓점 %d 개 |Δ| 합 삽 %.4f → 되돌린 뒤 %.4f m · 알림 '%s'"),
+				St->NApplied, W->UndoDepth(), W->RedoDepth(), Dug(R) * 1e3, St->Dug0 * 1e3, W->GetHandM3() * 1e3f, St->Hand0 * 1e3f, St->EnvAt, St->EnvPre, St->TAt, St->TPre, N, Sh, Un, *Toast(R)));
+			R.Shot(TEXT("undo"));
+			return true;
+		});
+		S.Add([St](FBayUIScriptRun& R) { St->NApplied = 0; return true; });
+		CtrlUntilDepth(S, EKeys::Y);
+		S.Add([St, SW, Dug, Toast](FBayUIScriptRun& R)
+		{
+			USandWavesSubsystem* W = SW(R);
+			R.Check(TEXT("RedoRestores"), St->NApplied == 1 && W->UndoDepth() == 1 && W->RedoDepth() == 2 && Dug(R) == St->D1,
+				FString::Printf(TEXT("적용 %d · 깊이 %d/%d · 파냄 %.3f L (첫 삽 뒤 %.3f) · 알림 '%s'"), St->NApplied, W->UndoDepth(), W->RedoDepth(), Dug(R) * 1e3, St->D1 * 1e3, *Toast(R)));
+			return true;
+		});
+		// 삽 11 번 → 되돌리기 11 번 중 10 번
+		for (int32 k = 0; k < 11; ++k)
+		{
+			Shovel(S);
+			if (k == 0) { S.Add([St, Dug](FBayUIScriptRun& R) { St->DBatch1 = Dug(R); return true; }); }   // 묶음 첫 삽 뒤 파냄 (10 번 되돌린 끝)
+		}
+		S.Add([St, SW](FBayUIScriptRun& R) { St->NApplied = 0; St->DepthAfter11 = SW(R)->UndoDepth(); return true; });
+		for (int32 k = 0; k < 11; ++k) { CtrlUntilDepth(S, EKeys::Z); }
+		S.Add([St, SW, Dug, Toast](FBayUIScriptRun& R)
+		{
+			USandWavesSubsystem* W = SW(R);
+			R.Check(TEXT("UndoRingTen"), St->DepthAfter11 == 10 && St->NApplied == 10 && W->UndoDepth() == 0 && W->RedoDepth() == 10 && Dug(R) == St->DBatch1 && Toast(R).Contains(TEXT("되돌릴 것 없음")),
+				FString::Printf(TEXT("삽 11 번 뒤 깊이 %d · 11 번 중 적용 %d · 깊이 %d/%d · 파냄 %.3f L (묶음 첫 삽 뒤 %.3f) · 알림 '%s'"), St->DepthAfter11, St->NApplied, W->UndoDepth(), W->RedoDepth(), Dug(R) * 1e3, St->DBatch1 * 1e3, *Toast(R)));
+			return true;
+		});
+		// 누르는 중 Ctrl+Z — 무시 (깊이 · 파냄 그대로, 알림에 이유)
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame == 0) { BayUIInject::MouseButton(EKeys::LeftMouseButton, true, St->Px); }
+			return R.StepFrame >= 5;
+		});
+		S.Add([St, SW, Dug](FBayUIScriptRun& R) { St->Depth = SW(R)->UndoDepth(); St->DHeld = Dug(R); return true; });
+		S.Add(CtrlTap(EKeys::Z));
+		S.Add([St, SW, Dug, Toast](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 8) { return false; }
+			USandWavesSubsystem* W = SW(R);
+			FText Why;
+			const bool bCan = W->CanUndo(Why);
+			R.Check(TEXT("UndoWhileHeld"), St->Depth == 1 && W->UndoDepth() == 1 && Dug(R) >= St->DHeld && !bCan && Toast(R).Contains(TEXT("누르는 중")),
+				FString::Printf(TEXT("누른 채 깊이 %d → %d · 파냄 %.3f → %.3f L · CanUndo %d '%s' · 알림 '%s'"), St->Depth, W->UndoDepth(), St->DHeld * 1e3, Dug(R) * 1e3, (int32)bCan, *Why.ToString(), *Toast(R)));
+			BayUIInject::MouseButton(EKeys::LeftMouseButton, false, St->Px);
+			return true;
+		});
+		S.Add(Wait(6));
+		CtrlUntilDepth(S, EKeys::Z);
+		S.Add([St, SW](FBayUIScriptRun& R)
+		{
+			R.Check(TEXT("UndoAfterRelease"), SW(R)->UndoDepth() == 0 && St->NApplied >= 1, FString::Printf(TEXT("뗀 뒤 깊이 %d"), SW(R)->UndoDepth()));
+			return true;
+		});
+		S.Add(Wait(3));
+	}
+
 	struct FBayUIScenario { const TCHAR* Name; void (*Build)(TArray<FBayUIStep>&); };
 	/** 시나리오 표 — 뒤 Task 가 hud · wheel · pause · title 을 더한다 */
 	const FBayUIScenario GScenarios[] = {
@@ -1227,6 +1404,7 @@ namespace
 		{ TEXT("title"), &BuildTitle },
 		{ TEXT("flagtitle"), &BuildFlagTitle },
 		{ TEXT("state"), &BuildState },
+		{ TEXT("undo"), &BuildUndo },
 	};
 }
 

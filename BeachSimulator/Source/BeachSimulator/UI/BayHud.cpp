@@ -152,6 +152,16 @@ void UBayHud::BuildTree()
 		S->SetVerticalAlignment(VAlign_Top);
 		S->SetPadding(FMargin(FBayStyle::Margin, FBayStyle::Margin * 4.f, FBayStyle::Margin, 0.f));
 	}
+	// ui-02 t3: 위 가운데 맨 위 — 되돌리기 알림 (처음 안내보다 위 줄)
+	{
+		UndoToast = Text(FBayStyle::FontBody, FBayStyle::Ink);
+		UndoToastBox = Panel(UndoToast, FMargin(18.f, 8.f));
+		UndoToastBox->SetVisibility(ESlateVisibility::Collapsed);
+		UOverlaySlot* S = Root->AddChildToOverlay(UndoToastBox);
+		S->SetHorizontalAlignment(HAlign_Center);
+		S->SetVerticalAlignment(VAlign_Top);
+		S->SetPadding(FMargin(FBayStyle::Margin));
+	}
 	Root->SetVisibility(ESlateVisibility::HitTestInvisible);
 	WidgetTree->RootWidget = Root;
 }
@@ -199,6 +209,11 @@ bool UBayHud::IsCameraHintShown() const
 FText UBayHud::GetCameraHintText() const
 {
 	return CameraHintText;
+}
+
+FText UBayHud::GetUndoToast() const
+{
+	return UndoToastBox && UndoToast && UndoToastBox->GetVisibility() != ESlateVisibility::Collapsed ? UndoToast->GetText() : FText::GetEmpty();
 }
 
 void UBayHud::SetCameraHint(bool bShow)
@@ -291,6 +306,19 @@ void UBayHud::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 		// 조석은 M5 — 그 전엔 자리만 (보이되 비활성)
 		Tide->SetText(D.bTideKnown ? LOCTEXT("HudTide", "조석") : LOCTEXT("HudTideUnknown", "조석 —"));
 		Tide->SetColorAndOpacity(FSlateColor(D.bTideKnown ? FBayStyle::Ink : FBayStyle::InkMuted));
+	}
+	// ui-02 t3: 되돌리기 알림 — 새 알림이면 2 s 보임
+	if (D.UndoNoteSerial != ShownUndoSerial && UndoToast)
+	{
+		ShownUndoSerial = D.UndoNoteSerial;
+		UndoToast->SetText(D.UndoNote);
+		UndoToastUntil = FPlatformTime::Seconds() + 2.0;
+		UndoToastBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
+	if (UndoToastUntil > 0.0 && FPlatformTime::Seconds() > UndoToastUntil && UndoToastBox)
+	{
+		UndoToastUntil = 0.0;
+		UndoToastBox->SetVisibility(ESlateVisibility::Collapsed);
 	}
 	const float Fill = FMath::Clamp(D.HandFill01, 0.f, 1.f);
 	if (!FMath::IsNearlyEqual(Fill, ShownFill, 1e-3f) && HandBar)

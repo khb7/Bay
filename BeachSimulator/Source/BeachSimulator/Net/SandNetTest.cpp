@@ -5,6 +5,9 @@
 #include "Serialization/MemoryReader.h"
 #include "SandGridGpu.h"
 #include "RenderingThread.h"
+#include "SandNetSession.h"
+#include "../UI/BayUndo.h"
+#include "Engine/World.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandNetTest, Log, All);
 
@@ -329,6 +332,85 @@ namespace SandNetTest
 	}
 }
 
+namespace SandNetTest
+{
+	// ---------------------------------------------------------------- ui-02 t3: 되돌리기 고리 · 멀티 (설계 §3.2)
+	void UndoRingLogic()
+	{
+		// 슬롯 11 → 되돌리기 10 단계. 11 번 사용 → 11 번 되돌리기 중 10 번. 다시하기 10 번. 새 사용이 다시하기를 비움. 칸은 늘 서로 다름
+		FBayUndoRing R; R.Init(11);
+		FString Why;
+		auto Distinct = [&R](int32 Cap, int32 Res) { return Cap != Res && Cap >= 0 && Res >= 0 && Cap < R.NumSlots() && Res < R.NumSlots(); };
+		for (int32 k = 0; k < 11; ++k) { const int32 S = R.PeekPush(); if (S < 0) { Why += TEXT("push −1 "); } R.CommitPush(S); }
+		if (R.UndoDepth() != 10) { Why += FString::Printf(TEXT("11 번 뒤 깊이 %d "), R.UndoDepth()); }
+		int32 NUndo = 0, NRedo = 0;
+		for (int32 k = 0; k < 11; ++k)
+		{
+			int32 C, S;
+			if (!R.PeekUndo(C, S)) { continue; }
+			if (!Distinct(C, S)) { Why += FString::Printf(TEXT("되돌리기 칸 %d/%d "), C, S); }
+			R.CommitUndo(C); ++NUndo;
+		}
+		for (int32 k = 0; k < 11; ++k)
+		{
+			int32 C, S;
+			if (!R.PeekRedo(C, S)) { continue; }
+			if (!Distinct(C, S)) { Why += FString::Printf(TEXT("다시하기 칸 %d/%d "), C, S); }
+			R.CommitRedo(C); ++NRedo;
+		}
+		int32 C0, S0; R.PeekUndo(C0, S0); R.CommitUndo(C0);   // 하나 되돌리고 새 사용 → 다시하기 0
+		R.CommitPush(R.PeekPush());
+		const bool bCleared = R.RedoDepth() == 0 && R.UndoDepth() == 10;
+		FBayUndoRing Off; Off.Init(1);
+		const bool bOff = Off.PeekPush() == -1 && Off.MaxDepth() == 0;
+		Report(TEXT("UndoRingLogic"), Why.IsEmpty() && NUndo == 10 && NRedo == 10 && bCleared && bOff, FString::Printf(TEXT("되돌리기 %d · 다시하기 %d · 새 사용 뒤 %d/%d · 1 칸 꺼짐 %d %s"), NUndo, NRedo, R.UndoDepth(), R.RedoDepth(), (int32)bOff, *Why));
+	}
+
+	void UndoDisabledWithClient()
+	{
+		// 가짜 방장 세션 (relay 없는 손님) — 손님 1 → 되돌리기 · 상태 적용 안 됨 + 이유, 고리 비움. 손님 0 → 새 뜨기부터 다시 됨. 손님 모드 → 안 됨
+		FSandGridGpu G; G.Init(DryGrid(64, 32, 0.05f, false));
+		UWorld* W = UWorld::CreateWorld(EWorldType::None, false);
+		FString Why; bool bOk = true;
+		auto Fail = [&](const FString& M) { bOk = false; Why += M; };
+		{
+			FSandNetSession S(ESandNetMode::Host, *W, G, 0.05f, 0.05f, false, 0u, [](const FSandResolvedStamp&) {});
+			FBayUndoRing R; R.Init(11);
+			int32 NCleared = 0;
+			const FDelegateHandle H = BayClearUndoOnJoin(S, R, [&NCleared]() { ++NCleared; });   // SandWaves 와 같은 연결
+			for (int32 k = 0; k < 3; ++k) { R.CommitPush(R.PeekPush()); }
+			FBayUndoGate Gt; Gt.bReady = true; Gt.Net = &S;
+			FText T;
+			const bool bSolo = BayUndoAllowed(Gt, T) && BayNetAllowsApply(&S, T) && R.UndoDepth() == 3;
+			S.TestAddFakeClient();
+			FText Tu, Ta;
+			const bool bUndo1 = BayUndoAllowed(Gt, Tu), bApply1 = BayNetAllowsApply(&S, Ta);
+			const int32 Depth1 = R.UndoDepth();
+			S.TestRemoveFakeClients();
+			FText T2;
+			const bool bUndo0 = BayUndoAllowed(Gt, T2);
+			const int32 Depth0 = R.UndoDepth();   // 나가도 예전 기록은 안 돌아옴
+			R.CommitPush(R.PeekPush());
+			S.OnClientJoined.Remove(H);
+			if (!bSolo) { Fail(TEXT("혼자인데 안 됨 ")); }
+			if (S.NumClients() != 0) { Fail(TEXT("손님 안 빠짐 ")); }
+			if (bUndo1 || Tu.IsEmpty()) { Fail(TEXT("손님 1 인데 되돌리기 됨 ")); }
+			if (bApply1 || Ta.IsEmpty()) { Fail(TEXT("손님 1 인데 적용 됨 ")); }
+			if (Depth1 != 0 || NCleared != 1) { Fail(FString::Printf(TEXT("들어올 때 고리 %d (비움 %d 번) "), Depth1, NCleared)); }
+			if (!bUndo0 || Depth0 != 0 || R.UndoDepth() != 1) { Fail(FString::Printf(TEXT("손님 0 → 허용 %d · 깊이 %d → 새 뜨기 %d "), bUndo0, Depth0, R.UndoDepth())); }
+			Why += FString::Printf(TEXT("[이유 '%s' / '%s'] "), *Tu.ToString(), *Ta.ToString());
+		}
+		{
+			FSandNetSession C(ESandNetMode::Client, *W, G, 0.05f, 0.05f, false, 0u, [](const FSandResolvedStamp&) {});
+			FBayUndoGate Gt; Gt.bReady = true; Gt.Net = &C;
+			FText Tu, Ta;
+			if (BayUndoAllowed(Gt, Tu) || BayNetAllowsApply(&C, Ta)) { Fail(TEXT("손님 모드인데 됨 ")); }
+		}
+		W->DestroyWorld(false);
+		Report(TEXT("UndoDisabledWithClient"), bOk, Why);
+	}
+}
+
 int32 RunSandNetTest(const FString& Params)
 {
 	using namespace SandNetTest;
@@ -353,6 +435,8 @@ int32 RunSandNetTest(const FString& Params)
 	UploadDerived();
 	UploadPeriodicRow();
 	GridSetSimTime();
+	UndoRingLogic();
+	UndoDisabledWithClient();
 	UE_LOG(LogSandNetTest, Display, TEXT("NETTEST 끝: 실패 %d"), NFail);
 	return NFail > 0 ? 1 : 0;
 }

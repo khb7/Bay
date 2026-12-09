@@ -18,6 +18,7 @@
 #include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
 #include "../UI/BaySimSource.h"
 #include "../UI/BayBeachState.h"
+#include "../UI/BayUndo.h"
 #include "SandWaves.generated.h"
 
 /** 파도 장면 (화면 · 측정 커맨드릿이 같이 쓴다) — 명령줄 옵션은 위 주석 */
@@ -54,6 +55,9 @@ public:
 	virtual void Deinitialize() override;
 	/** 도구 누계 (T6 줄과 같은 값, m³) — ui-01a -uiscript 시험이 읽음 */
 	void GetToolTotals(double& OutDug, double& OutPiled, float& OutWater) const { OutDug = DugM3; OutPiled = PiledM3; OutWater = ToolWaterM3; }
+	/** ui-02 t3 -uiscript=undo 시험용: 손 재고 (m³) · 안쪽 바닥 동기 내려받기 (꼭짓점 m) */
+	float GetHandM3() const { return HandM3; }
+	void TestDownloadBed(TArray<float>& Out) const { if (Grid.IsValid()) { Grid->DownloadBed(Out); } }
 	// ui-01a t3 IBaySimSource — HUD 값 · 멈춤 (멈춤은 지금 깃발만, Tick 이 따르는 건 Task 5)
 	virtual void GetHudData(FBayHudData& Out) const override;
 	virtual void SetSimPaused(bool b) override { bSimPaused = b; }
@@ -62,6 +66,14 @@ public:
 	virtual bool CanSave(FText& WhyNot) const override;
 	virtual void BeginCaptureState(TFunction<void(TSharedPtr<FBayBeachState>)> Done) override;
 	virtual bool ApplyState(const FBayBeachState& S, FText& Err) override;
+	// ui-02 t3 되돌리기 · 다시하기 (혼자일 때만). Undo · Redo 는 요청 — 다음 Tick 의 Advance 직후에 처리
+	virtual bool CanUndo(FText& WhyNot) const override;
+	virtual bool CanRedo(FText& WhyNot) const override;
+	virtual void Undo() override { UndoQueue.Add(true); }
+	virtual void Redo() override { UndoQueue.Add(false); }
+	virtual int32 UndoDepth() const override { return UndoRing.UndoDepth(); }
+	virtual int32 RedoDepth() const override { return UndoRing.RedoDepth(); }
+	virtual int32 UndoMaxDepth() const override { return UndoRing.MaxDepth(); }
 
 private:
 	bool Tick(float DeltaTime);
@@ -157,6 +169,20 @@ private:
 	FString BeachArgs;   // 이 해변의 실행 인자 (BayBeachCmd) — 상태 묶음 · 적용 검사
 	FBayStateRequest StateReq;
 	TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> StateWaiting, StateInFlight;
+	void AfterStateReplaced();   // 복원 · 적용 뒤 격자 시각에 묶인 CPU 값 (시각 · 수면 요청 · 진단 · 누르던 도구)
+	// ui-02 t3 되돌리기 고리 (UI/BayUndo.h): 슬롯 = 두 격자 같은 번호 + UndoRing.Cpu
+	void InitUndo();             // OnWorldBeginPlay 끝 — UI 가 뜨고 손님 · 입자가 아닐 때만 슬롯 잡음 (측정 · 스크린샷 실행은 0)
+	void UndoStrokeEdge(bool bHeld, bool bWillStamp);   // UpdateTools: 도구 누르기 시작 프레임에 한 번 뜨기 (스탬프 넣기 전)
+	void TickUndo();             // Tick: Advance 직후 — 쌓인 되돌리기 · 다시하기 요청
+	bool CaptureUndoSlot(int32 Slot);   // 두 격자 CaptureSlot + CPU
+	void RestoreUndoSlot(int32 Slot);   // 두 격자 RestoreSlot + CPU + 시계 · 조석
+	FBayUndoGate UndoGate() const;
+	void UndoNote(const FText& T) { UndoNoteText = T; ++UndoNoteSerial; }
+	FBayUndoRing UndoRing;
+	TArray<bool> UndoQueue;      // true = 되돌리기
+	bool bToolHeld = false, bStrokeCaptured = false;
+	FText UndoNoteText; int32 UndoNoteSerial = 0;
+	FDelegateHandle ClientJoinedHandle;
 	// mp-01 멀티 (-mploop · -mphost · -mpjoin 일 때만). 격자보다 뒤에 선언 → 먼저 사라진다
 	TUniquePtr<FSandNetSession> Net;
 };

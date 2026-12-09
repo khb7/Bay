@@ -52,3 +52,26 @@
 - 시간 절약: RestoreClockConsistent 는 시계 · 두 격자 시각을 590 s · 1190 s 로 뛰고 (SetSimTime, 늦은 접속과 같은 길) 각 10 s 를 실제로 돈다.
 - **발견 (고치지 않음)**: 안쪽 격자 시각 (GPU `Time[2]`, float) 이 1190 s 에서 고정 Δt 1/960 s × 9,600 서브스텝 = 10 s 진행 뒤 1200.49 s — **+4.9 %**. float 누적 반올림 (1200 s 근처 ulp 1.2e-4 s vs Δt 1.04e-3 s). 바깥 (Δt 1/240) 은 1199.96. 오래 놀면 격자 시각이 환경 시계보다 빨라진다 (입사파 위상 · 조석과 격자 시각 어긋남). M5 쪽 판단 필요.
 - 측정 경로 불변: `-gridwaves … -wavesecs=60` 8 개 `cmp` 같음 · `-tidetest` 같음 (csv 바이트 같음, 6.55 / 4.19 m/h · 1.3 mm) · `-uitest` 13/13 · `-wavetooltest` T6 줄 3 번 중 2 번 기준과 글자 같음 (첫 번 `파냄 26.4 L · 손 18.0 L` — 게임 비동기 K 흔들림, 이 실행에선 새 코드가 안 돎).
+
+## t3 되돌리기 · 다시하기 10 단계 (2026-12-09)
+
+- 구조: 장부 `UI/BayUndo.h/.cpp` (`FBayUndoRing` — 슬롯 번호 · 슬롯별 CPU 값, `BayUndoAllowed` · `BayNetAllowsApply` · `BayClearUndoOnJoin`, 월드 없이 `-nettest` 가 시험) + SandWaves (두 격자 `CaptureSlot` / `RestoreSlot` · 손 · 통계 · 물가 · 시계). 입력: 컨트롤러가 `IBaySimSource::Undo/Redo` 요청만, 처리는 시뮬 Tick.
+- **칸 수 11 = 되돌리기 10 + 빈 칸 1.** 되돌릴 때 지금 상태를 다시하기 쪽에 담을 칸이 따로 있어야 한다 — 10 칸이면 꽉 찬 고리 (10 개 기록) 에서 첫 되돌리기가 지금 상태를 둘 데가 없어 가장 오래된 기록을 버려야 하고 9 단계만 된다. 장부는 Undo + Redo ≤ 칸 − 1 을 지켜 빈 칸이 늘 하나 있다 (`UndoRingLogic`). 계획의 `AllocSnapshotSlots(10)` 대신 11 을 부른다 (VRAM 예산이 적으면 그 수 − 1 단계).
+- **VRAM**: 기본 해변 (`-sandwaves -nest`, 게임) 한 칸 안쪽 61.1 MB + 바깥 16.1 MB → 11 칸 **848.8 MB** (로그 `ui-02 되돌리기 고리: 슬롯 11 (되돌리기 10 단계) · 한 칸 안쪽 61.1 MB + 바깥 16.1 MB → VRAM 848.8 MB · 전용 VRAM 7949 MB`). 칸 바이트 × 칸 수 (RHI 버퍼 메모리 통계는 이 엔진에 공개 함수가 없음 — `RHIGetTextureMemoryStats` 는 텍스처만이라 전용 VRAM 만 같이 남김). 8 GB 카드 예산 (1/8 = 993 MB / 격자) 안, 4 GB 카드는 안쪽 8 칸 → 7 단계.
+- 잡는 때: `OnWorldBeginPlay` 끝 (불러오기 중이라 끊김 안 보임), UI 가 뜨는 실행 (`BayShouldShowUI`) · 입자 아님 · 손님 아님일 때만. 측정 · 스크린샷 · `-wavetooltest` 실행은 0 칸 → 그대로. `Deinitialize` 에서 해제.
+- 뜨기 순간: 도구 누르기 시작 프레임의 `UpdateTools` 안, 이 프레임 스탬프를 넣기 **전** (`CaptureSlot` 은 쌓인 스탬프가 있으면 거부). 앞 프레임 Advance 가 쌓인 것을 다 넣었고, GPU 큐는 넣은 순서대로 (async 면 `GSandJobs` 에 이 프레임 Run 앞) 라 복사 = 앞 프레임 Run 뒤 = 누르기 직전. 시계 · 격자 CPU 상태도 앞 프레임 끝 값 (시계 Advance · SetTide 는 UpdateTools 뒤). 누른 동안 한 번 (땅을 안 겨누고 눌렀으면 처음 땅에 닿는 프레임).
+- 되돌리기 처리: Tick 의 Advance 직후 (`TickUndo`, `TickStateJobs` 앞). 지금 상태를 빈 칸에 뜨고 → 칸 복원 → CPU (손 · 통계 · 물가) → 시계 + 조석은 저장 적용과 같은 `BaySetBeachClock` → `FlushRenderingCommands` 로 `RestoreSlot` 렌더 명령이 격자 시각 (`SimTimeSeen`) 을 칸 값으로 맞춘 뒤 `AfterStateReplaced` (적용과 같은 함수).
+- 되돌리지 않는 것: 카메라 · 브러시 크기 (보는 자리 · 손 설정은 세계가 아님 — 되돌릴 때 화면이 튀지 않게).
+- 비활성: 손님 · 손님 1 명 이상인 방장 · 입자 모드 · 도구 누르는 중 · 고리 빔 → HUD 위 가운데 알림 "되돌리기 안 됨 — <이유>" (2 s). 성공은 "되돌림 n/10" (n = 남은 단계). 손님이 들어오면 고리 비움 + 알림. **R4**: 손님 있는 방장은 `ApplyState` (불러오기) 도 거부 (`BayNetAllowsApply`).
+- **패드 배치: 되돌리기 = X (면 버튼 왼쪽), 다시하기 패드 없음.** 계획의 십자 아래는 이미 `Move_PadDown` (카메라 아래로), 십자 좌우는 브러시 크기, 위는 카메라 위, Y 는 원형 메뉴, LB/RB 도구, RT/LT 주 · 보조, L3 빠르게, 메뉴 = 멈춤, B 는 CommonUI 뒤로 — 놀이 중 비어 있는 면 버튼은 A · X. A 는 메뉴 고르기 (Click) 와 같은 자리라 놀이 중 누름이 메뉴에서 버릇으로 이어질 수 있어 X.
+- 키보드: Ctrl+Z · Ctrl+Y = `IA_Undo` · `IA_Redo` 의 Z · Y 매핑에 `UInputTriggerChordAction` (Ctrl = `IA_UndoChord`, System 컨텍스트 · 재지정 안 함). 재지정 표에 "되돌리기 (Ctrl+)" (Undo · Undo_Pad) · "다시하기 (Ctrl+)" (Redo).
+
+| 시험 | 결과 |
+|---|---|
+| `-nettest` UndoRingLogic | PASS — 11 칸: 11 번 사용 → 깊이 10, 되돌리기 11 번 중 10, 다시하기 10, 새 사용이 다시하기 비움, 1 칸 = 꺼짐 |
+| `-nettest` UndoDisabledWithClient | PASS — 가짜 방장 세션: 손님 1 → 되돌리기 · 적용 거부 + 이유, 고리 3 → 0 (들어올 때 비움 1 번), 손님 0 → 허용 · 예전 기록 안 돌아옴 · 새 뜨기 1. 손님 모드 → 거부 |
+| `-uiscript=undo` (게임, async) | 7/7 — UndoRing (최대 10) · UndoThreeStrokes · UndoRestores (파냄 0 · 손 처음 · 시계 = 첫 삽 직전 값 정확히 · 격자 시각 ∈ [첫 삽 직전 HUD, +0.15 s] · 삽이 바꾼 꼭짓점 110 개 Σ|Δb| 4.35 m → 되돌린 뒤 0.0000) · RedoRestores (파냄 = 첫 삽 뒤) · UndoRingTen · UndoWhileHeld · UndoAfterRelease |
+- 시각 판정의 시험 쪽 함정 (기록): 처음엔 되돌린 다음 단계에서 시계를 읽어 한 프레임 늦은 값 (1.4697 vs 1.4503) 이 나와 FAIL — 뜬 값 진단 로그로 뜨기 시계 = 첫 삽 직전 값이 맞음을 확인하고, 시험이 Ctrl+Z 를 누르는 같은 단계 안에서 깊이가 바뀐 그 프레임에 읽게 고침. 최종: 시계 1.5709 = 1.5709, 격자 시각 1.5709 (첫 삽 직전 HUD 1.5460 — readback 지연).
+- 측정 경로 불변: `-gridwaves -nest -outly=340 -outdy=1 -morph -sus -wavesecs=60` 8 개 `cmp` 같음 · `-tidetest` csv 같음 (6.55 / 4.19 m/h · 1.3 mm) · `-wavetooltest` 3 번 모두 `T6 도구: 파냄 22.6 L · 쌓음 8.4 L · 손 14.2 L · 부은 물 24.1 L` (기준과 글자 같음) · 로그에 고리 줄 없음 (0 칸).
+- 회귀: `-uitest` 13/13 · `-savetest` 실패 0 · `-uiscript` device 3/3 · press 3/3 · tools 4/4 · hud 5/5 · wheel 5/5 · pause 13/13 · persist 2/2 · flagtitle 2/2 · state 8/8 · title 7/7 (단, 처음 두 번은 6/7 — 아래).
+- **title 흔들림**: 회귀 첫 두 실행에서 `BeachAgain` FAIL ("월드 바뀜 0 · HUD 0", 시뮬은 정상 속도로 돎). 되돌리기 고리를 끈 빌드에서 7/7, 그 뒤 고리 켠 빌드로 3 번 연속 7/7. 재현 안 됨 — 원인 미확정. 의심: 시험의 `UWorld*` 비교 (새 월드가 옛 월드 주소를 다시 쓰면 "바뀜 0") + 두 번째 해변 로드 때 `AllocSnapshotSlots` 의 `FlushRenderingCommands` 로 GC · 할당 시점이 달라짐.

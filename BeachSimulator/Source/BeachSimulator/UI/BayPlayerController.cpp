@@ -1,6 +1,7 @@
 #include "BayPlayerController.h"
 #include "BayPauseMenu.h"
 #include "BayUISubsystem.h"
+#include "BaySimSource.h"
 #include "CommonInputSubsystem.h"
 #include "Engine/LocalPlayer.h"
 #include "EnhancedInputSubsystems.h"
@@ -83,6 +84,16 @@ void ABayPlayerController::PlayerTick(float DeltaTime)
 	BuildFrame();
 	// 멈춤: 누를 때 한 번 (트리거). 메뉴가 떠 있으면 CommonUI 가 게임 입력을 막고 Esc · B 는 메뉴의 Back 으로 간다
 	if (InputSet && bGameInput && ActionTriggered(InputSet->Pause)) { OpenPause(); }
+	// ui-02 t3: 되돌리기 · 다시하기 (누를 때 한 번) — 시뮬 원천에 요청만, 처리 · 거부 이유는 시뮬 Tick 이 (원형 메뉴가 열려 있으면 안 받음)
+	if (InputSet && bGameInput && !Wheel)
+	{
+		const UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
+		if (IBaySimSource* Src = Sub ? Sub->GetSimSource() : nullptr)
+		{
+			if (ActionTriggered(InputSet->Undo)) { Src->Undo(); }
+			if (ActionTriggered(InputSet->Redo)) { Src->Redo(); }
+		}
+	}
 }
 
 void ABayPlayerController::OpenPause()

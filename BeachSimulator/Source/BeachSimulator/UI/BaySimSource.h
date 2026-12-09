@@ -11,6 +11,8 @@ struct FBayHudData
 	float HandFill01 = 0.f;    // 손 재고 / 손 용량
 	float BrushRadiusM = 0.f;  // m
 	bool bTideKnown = false;   // 조석은 M5 — 그 전엔 false (HUD 가 "조석 —" 을 흐리게)
+	FText UndoNote;            // ui-02 t3: 되돌리기 · 다시하기 결과 ("되돌림 n/10") 또는 안 된 이유 — HUD 가 잠깐 보임
+	int32 UndoNoteSerial = 0;  // 바뀌면 새 알림
 };
 
 class IBaySimSource
@@ -27,4 +29,13 @@ public:
 	virtual void BeginCaptureState(TFunction<void(TSharedPtr<FBayBeachState>)> Done) = 0;
 	/** 적용 — 판 · 실행 인자 · 격자 크기가 다르면 false + 이유 (해변 그대로). 멈춤 중에도 */
 	virtual bool ApplyState(const FBayBeachState& S, FText& Err) = 0;
+	// ui-02 t3 되돌리기 · 다시하기 (혼자일 때만 — 손님 · 손님 있는 방장 · 입자 모드 · 도구 누르는 중 · 고리 빔이면 안 됨)
+	virtual bool CanUndo(FText& WhyNot) const = 0;
+	virtual bool CanRedo(FText& WhyNot) const = 0;
+	/** 요청 — 다음 시뮬 Tick 에 처리 (안 되면 이유를 HUD 알림으로) */
+	virtual void Undo() = 0;
+	virtual void Redo() = 0;
+	virtual int32 UndoDepth() const = 0;
+	virtual int32 RedoDepth() const = 0;
+	virtual int32 UndoMaxDepth() const = 0;   // 고리 칸 − 1 (VRAM 이 모자라면 10 보다 적음)
 };

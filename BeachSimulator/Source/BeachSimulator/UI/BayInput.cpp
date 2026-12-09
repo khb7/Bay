@@ -28,7 +28,7 @@ namespace
 
 	/** 키 하나를 묶고 수정자 (Negate · Swizzle · DeadZone) · 누른 프레임만 트리거를 붙인다.
 	 *  Name 이 있으면 재지정 가능 (Enhanced Input User Settings 의 매핑 이름 — 묶음마다 하나, 슬롯 First 하나) */
-	void Map(UInputMappingContext* C, UInputAction* A, const FKey& Key, const TCHAR* Name, bool bNegate = false, int32 Swizzle = -1, bool bDeadZone = false, bool bPressedOnly = false)
+	void Map(UInputMappingContext* C, UInputAction* A, const FKey& Key, const TCHAR* Name, bool bNegate = false, int32 Swizzle = -1, bool bDeadZone = false, bool bPressedOnly = false, UInputAction* Chord = nullptr)
 	{
 		FEnhancedActionKeyMapping& M = C->MapKey(A, Key);
 		if (Name)
@@ -45,6 +45,7 @@ namespace
 		if (bNegate) { M.Modifiers.Add(NewObject<UInputModifierNegate>(C)); }
 		if (bDeadZone) { M.Modifiers.Add(NewObject<UInputModifierDeadZone>(C)); }   // 반지름 0.2 (엔진 기본)
 		if (bPressedOnly) { M.Triggers.Add(NewObject<UInputTriggerPressed>(C)); }
+		if (Chord) { UInputTriggerChordAction* T = NewObject<UInputTriggerChordAction>(C); T->ChordAction = Chord; M.Triggers.Add(T); }   // ui-02 t3: Ctrl 을 쥔 동안만
 	}
 
 	constexpr int32 ToY = (int32)EInputAxisSwizzle::YXZ;   // 1D → Y (오른쪽)
@@ -67,6 +68,9 @@ UBayInputSet* UBayInputSet::Create(UObject* Outer)
 	S->ToolNext = MakeAction(S, TEXT("IA_ToolNext"), EInputActionValueType::Boolean, true);
 	S->ToolWheel = MakeAction(S, TEXT("IA_ToolWheel"), EInputActionValueType::Boolean);
 	S->Pause = MakeAction(S, TEXT("IA_Pause"), EInputActionValueType::Boolean, true);
+	S->Undo = MakeAction(S, TEXT("IA_Undo"), EInputActionValueType::Boolean, true);
+	S->Redo = MakeAction(S, TEXT("IA_Redo"), EInputActionValueType::Boolean, true);
+	S->UndoChord = MakeAction(S, TEXT("IA_UndoChord"), EInputActionValueType::Boolean);
 
 	UInputMappingContext* G = S->Game = NewObject<UInputMappingContext>(S, TEXT("IMC_Game"));
 	// Move: (앞, 오른쪽, 위)
@@ -97,11 +101,18 @@ UBayInputSet* UBayInputSet::Create(UObject* Outer)
 	Map(G, S->ToolNext, EKeys::Gamepad_RightShoulder, TEXT("ToolNext_Pad"));
 	Map(G, S->ToolWheel, EKeys::Tab, TEXT("ToolWheel"));
 	Map(G, S->ToolWheel, EKeys::Gamepad_FaceButton_Top, TEXT("ToolWheel_Pad"));
+	// ui-02 t3: 패드 되돌리기 = X (십자 아래는 이동 아래 · 좌우는 브러시라 비어 있는 면 버튼 — ui-02-log), 다시하기는 패드 없음
+	Map(G, S->Undo, EKeys::Z, TEXT("Undo"), false, -1, false, false, S->UndoChord);
+	Map(G, S->Undo, EKeys::Gamepad_FaceButton_Left, TEXT("Undo_Pad"));
+	Map(G, S->Redo, EKeys::Y, TEXT("Redo"), false, -1, false, false, S->UndoChord);
 
 	// System (멈춤) 은 재지정 안 함 — 메뉴 닫기 (CommonUI Back) 가 같은 Esc · 메뉴 버튼 자리에 기대고, 잃으면 메뉴를 못 염
 	UInputMappingContext* Sys = S->System = NewObject<UInputMappingContext>(S, TEXT("IMC_System"));
 	Map(Sys, S->Pause, EKeys::Escape, nullptr);
 	Map(Sys, S->Pause, EKeys::Gamepad_Special_Right, nullptr);
+	// ui-02 t3: Ctrl (되돌리기 · 다시하기 화음). 재지정 칸 없음 — 바꾸는 건 Z · Y 쪽
+	Map(Sys, S->UndoChord, EKeys::LeftControl, nullptr);
+	Map(Sys, S->UndoChord, EKeys::RightControl, nullptr);
 	return S;
 }
 
@@ -124,6 +135,8 @@ FText BayGlyph(FName Action, EBayDevice D)
 		{ TEXT("Boost"), { LOCTEXT("GlyphBoostMK", "Shift"), LOCTEXT("GlyphBoostPad", "L3") } },
 		{ TEXT("Look"), { LOCTEXT("GlyphLookMK", "가운데 끌기"), LOCTEXT("GlyphLookPad", "오른 스틱") } },
 		{ TEXT("Move"), { LOCTEXT("GlyphMoveMK", "WASD · QE"), LOCTEXT("GlyphMovePad", "왼 스틱 · 십자 위아래") } },
+		{ TEXT("Undo"), { LOCTEXT("GlyphUndoMK", "Ctrl+Z"), LOCTEXT("GlyphUndoPad", "X") } },
+		{ TEXT("Redo"), { LOCTEXT("GlyphRedoMK", "Ctrl+Y"), FText::GetEmpty() } },
 	};
 	for (const FRow& R : Rows)
 	{
@@ -159,6 +172,8 @@ TConstArrayView<FBayRemapRow> BayRemapRows()
 		{ LOCTEXT("RemapPrev", "이전 도구"), NAME_None, TEXT("ToolPrev_Pad") },
 		{ LOCTEXT("RemapNext", "다음 도구"), NAME_None, TEXT("ToolNext_Pad") },
 		{ LOCTEXT("RemapWheel", "원형 메뉴"), TEXT("ToolWheel"), TEXT("ToolWheel_Pad") },
+		{ LOCTEXT("RemapUndo", "되돌리기 (Ctrl+)"), TEXT("Undo"), TEXT("Undo_Pad") },
+		{ LOCTEXT("RemapRedo", "다시하기 (Ctrl+)"), TEXT("Redo"), NAME_None },
 	};
 	return Rows;
 }
@@ -241,13 +256,19 @@ FText BayHintGlyph(const UEnhancedInputUserSettings* US, FName Action, EBayDevic
 		{ TEXT("Boost"), { TEXT("Boost"), TEXT("Boost_Pad") } },
 		{ TEXT("ToolPrev"), { NAME_None, TEXT("ToolPrev_Pad") } },
 		{ TEXT("ToolNext"), { NAME_None, TEXT("ToolNext_Pad") } },
+		{ TEXT("Undo"), { TEXT("Undo"), TEXT("Undo_Pad") } },
+		{ TEXT("Redo"), { TEXT("Redo"), NAME_None } },
 	};
 	for (const FRow& R : Rows)
 	{
 		const FName M = R.Mapping[D == EBayDevice::Gamepad ? 1 : 0];
 		if (R.Action != Action || M.IsNone()) { continue; }
 		const FKey Cur = BayCurrentKey(US, M);
-		if (Cur.IsValid() && Cur != BayDefaultKey(US, M)) { return BayKeyLabel(Cur); }
+		if (Cur.IsValid() && Cur != BayDefaultKey(US, M))
+		{
+			const bool bCtrl = D == EBayDevice::MouseKeyboard && (Action == FName(TEXT("Undo")) || Action == FName(TEXT("Redo")));   // 키보드 되돌리기 · 다시하기는 Ctrl 화음
+			return bCtrl ? FText::Format(LOCTEXT("GlyphCtrlKey", "Ctrl+{0}"), BayKeyLabel(Cur)) : BayKeyLabel(Cur);
+		}
 		break;
 	}
 	return BayGlyph(Action, D);

@@ -73,6 +73,10 @@ public:
 	UPROPERTY() TObjectPtr<UInputAction> ToolNext = nullptr;
 	UPROPERTY() TObjectPtr<UInputAction> ToolWheel = nullptr;  // 누르는 동안 원형 메뉴 (Task 4)
 	UPROPERTY() TObjectPtr<UInputAction> Pause = nullptr;
+	// ui-02 t3: 되돌리기 (Ctrl+Z · 패드 X) · 다시하기 (Ctrl+Y, 패드 없음) — 누를 때 한 번. Ctrl 은 화음 (System 컨텍스트, 재지정 안 함)
+	UPROPERTY() TObjectPtr<UInputAction> Undo = nullptr;
+	UPROPERTY() TObjectPtr<UInputAction> Redo = nullptr;
+	UPROPERTY() TObjectPtr<UInputAction> UndoChord = nullptr;
 
 	UPROPERTY() TObjectPtr<UInputMappingContext> Game = nullptr;
 	UPROPERTY() TObjectPtr<UInputMappingContext> System = nullptr;

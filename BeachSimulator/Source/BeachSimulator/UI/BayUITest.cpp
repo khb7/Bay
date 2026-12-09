@@ -8,6 +8,7 @@
 #include "BaySession.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
+#include "InputTriggers.h"
 #include "Misc/Parse.h"
 #include "UObject/Package.h"
 
@@ -136,6 +137,9 @@ namespace BayUITest
 			{ true, EKeys::Gamepad_LeftShoulder, TEXT("IA_ToolPrev") }, { true, EKeys::Gamepad_RightShoulder, TEXT("IA_ToolNext") },
 			{ true, EKeys::Tab, TEXT("IA_ToolWheel") }, { true, EKeys::Gamepad_FaceButton_Top, TEXT("IA_ToolWheel") },
 			{ false, EKeys::Escape, TEXT("IA_Pause") }, { false, EKeys::Gamepad_Special_Right, TEXT("IA_Pause") },
+			// ui-02 t3: 되돌리기 Ctrl+Z · 패드 X, 다시하기 Ctrl+Y (Ctrl = System 의 화음 액션)
+			{ true, EKeys::Z, TEXT("IA_Undo") }, { true, EKeys::Gamepad_FaceButton_Left, TEXT("IA_Undo") }, { true, EKeys::Y, TEXT("IA_Redo") },
+			{ false, EKeys::LeftControl, TEXT("IA_UndoChord") }, { false, EKeys::RightControl, TEXT("IA_UndoChord") },
 		};
 		UBayInputSet* Set = UBayInputSet::Create(GetTransientPackage());
 		if (!Set || !Set->Game || !Set->System) { Report(TEXT("KeyMap"), false, TEXT("컨텍스트 없음")); return; }
@@ -153,6 +157,13 @@ namespace BayUITest
 		for (const UInputMappingContext* C : { Set->Game.Get(), Set->System.Get() })
 		{
 			if (C->GetMappings().ContainsByPredicate([](const FEnhancedActionKeyMapping& M) { return M.Key == EKeys::F; })) { Why += TEXT("F 있음 "); }
+		}
+		// ui-02 t3: 키보드 되돌리기 · 다시하기는 Ctrl 화음이 붙어 있어야 (Z 만 눌러서는 안 됨)
+		for (const FKey& K : { EKeys::Z, EKeys::Y })
+		{
+			const FEnhancedActionKeyMapping* M = Set->Game->GetMappings().FindByPredicate([&K](const FEnhancedActionKeyMapping& X) { return X.Key == K; });
+			const bool bChord = M && M->Triggers.ContainsByPredicate([Set](const UInputTrigger* T) { const UInputTriggerChordAction* C = Cast<UInputTriggerChordAction>(T); return C && C->ChordAction == Set->UndoChord; });
+			if (!bChord) { Why += FString::Printf(TEXT("%s 에 Ctrl 화음 없음 "), *K.ToString()); }
 		}
 		Report(TEXT("KeyMap"), Why.IsEmpty(), Why);
 	}
@@ -199,6 +210,8 @@ namespace BayUITest
 			{ TEXT("Secondary"), EBayDevice::MouseKeyboard, TEXT("우클릭") }, { TEXT("Secondary"), EBayDevice::Gamepad, TEXT("LT") },
 			{ TEXT("ToolWheel"), EBayDevice::MouseKeyboard, TEXT("Tab") }, { TEXT("ToolWheel"), EBayDevice::Gamepad, TEXT("Y") },
 			{ TEXT("Pause"), EBayDevice::MouseKeyboard, TEXT("Esc") },
+			{ TEXT("Undo"), EBayDevice::MouseKeyboard, TEXT("Ctrl+Z") }, { TEXT("Undo"), EBayDevice::Gamepad, TEXT("X") },
+			{ TEXT("Redo"), EBayDevice::MouseKeyboard, TEXT("Ctrl+Y") }, { TEXT("Redo"), EBayDevice::Gamepad, TEXT("") },
 		};
 		FString Why;
 		for (const FRow& R : Rows)
@@ -268,6 +281,10 @@ namespace BayUITest
 			}
 		}
 		if (NCells != Names.Num()) { Why += FString::Printf(TEXT("표 칸 %d / 매핑 %d "), NCells, Names.Num()); }
+		for (const TCHAR* N : { TEXT("Undo"), TEXT("Undo_Pad"), TEXT("Redo") })   // ui-02 t3 되돌리기 · 다시하기 줄
+		{
+			if (!BayRemapRows().ContainsByPredicate([N](const FBayRemapRow& R) { return R.MouseKeyboard == FName(N) || R.Gamepad == FName(N); })) { Why += FString::Printf(TEXT("재지정 표에 %s 없음 "), N); }
+		}
 		// 바꿀 수 있는 키: 버튼 · 트리거 (스틱 · 휠 축은 아님). 트리거 디지털은 축으로 묶음
 		const bool bRebind = BayCanRebind(EKeys::LeftMouseButton) && BayCanRebind(EKeys::Gamepad_RightTriggerAxis) && BayCanRebind(EKeys::G)
 			&& !BayCanRebind(EKeys::Gamepad_Left2D) && !BayCanRebind(EKeys::MouseWheelAxis) && BayNormalizeCapturedKey(EKeys::Gamepad_RightTrigger) == EKeys::Gamepad_RightTriggerAxis;

@@ -121,6 +121,19 @@ void FSandNetSession::OnPostLogin(AGameModeBase* GM, APlayerController* PC)
 	FClient C; C.Relay = R; C.Player = R->Player;
 	Clients.Add(MoveTemp(C));
 	UE_LOG(LogSandNetSession, Display, TEXT("MP 방장: 플레이어 %d 접속 (%s)"), R->Player, *PC->GetName());
+	OnClientJoined.Broadcast();   // ui-02 t3: 되돌리기 고리 비움
+}
+
+void FSandNetSession::TestAddFakeClient()
+{
+	FClient C; C.Player = NextPlayer++;
+	Clients.Add(MoveTemp(C));
+	OnClientJoined.Broadcast();
+}
+
+void FSandNetSession::TestRemoveFakeClients()
+{
+	Clients.RemoveAll([](const FClient& C) { return !C.Relay.IsValid(); });
 }
 
 void FSandNetSession::OnLogout(AGameModeBase* GM, AController* Ctl)
