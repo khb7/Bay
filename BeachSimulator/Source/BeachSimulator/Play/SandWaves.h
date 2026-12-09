@@ -100,7 +100,11 @@ private:
 	double DugM3 = 0.0, PiledM3 = 0.0;
 	FVector2f LastToolXY = FVector2f::ZeroVector;
 	int32 LastTool = -1;
+	float ScoopWait = 0.f;          // 다음 삽질까지 남은 시간 (s) — 누르고 있으면 ScoopPeriod 마다 한 번
+	FVector2f ShovelDir = FVector2f(1.f, 0.f);
 	bool bToolTest = false;
+	void Scoop(const FVector2f& XY, const FVector2f& Dir);
+	float ShovelHalfW() const { return FMath::Max(0.5f * BrushR, FMath::Max(Dx, Dy)); }   // 날 폭 최소 두 칸 (격자가 그릴 수 있게)
 	// M4 T1 (m4-plan): 입자 모래 — 좌표 = 격자 좌표 (cm), 지면 = 격자 바닥 버퍼
 	TUniquePtr<class FSandSpike> Sand;
 	UPROPERTY()

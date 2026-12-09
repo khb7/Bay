@@ -679,6 +679,38 @@ namespace
 		UE_LOG(LogSandGrid, Display, TEXT("T6 3 s 뒤: Σb 차 %.3e L · Σh 차 %.3e L · 유한 %d"), (B4 - B3) * 1e3, (H4 - H3) * 1e3, FMath::IsFinite(B4 + H4) ? 1 : 0);
 	}
 
+	void GpuShovel(bool bDiag)
+	{
+		// 삽 한 번 (QueueBedShovel): 판 부피 = 돌려준 값 · 모양 = 날 (45° 방향) · 사태 뒤 모양 (4 / 8 이웃). 마른 평지, 칸 5 cm
+		const int32 NX = 40, NY = 40; const double Dx = 0.05;
+		FSandGridGpuInit In = GroundGrid(NX, NY, Dx, [](double) { return 0.5; });
+		In.bGround = false; In.bMorph = true; In.bAvalDiag = bDiag;
+		FSandGridGpu G; G.Init(In);
+		TArray<float> B0; G.DownloadBed(B0);
+		const float V = G.QueueBedShovel(1.f, 1.f, FVector2f(1.f, 1.f), 0.1f, 0.14f, 0.12f);
+		G.StepFixed(1e-3f, 1);
+		auto Dump = [&](const TCHAR* Tag)
+		{
+			TArray<float> Bc; G.DownloadBed(Bc);
+			double D = 0.0, Dmax = 0.0;
+			for (int32 k = 0; k < Bc.Num(); ++k) { D += Bc[k] - B0[k]; Dmax = FMath::Max<double>(Dmax, B0[k] - Bc[k]); }
+			UE_LOG(LogSandGrid, Display, TEXT("삽 %s (사태 %s): ΣΔb %.3f L (돌려준 판 부피 %.3f L) · 최대 깊이 %.1f cm"), Tag, bDiag ? TEXT("8 이웃") : TEXT("4 이웃"), D * Dx * Dx * 1e3, V * 1e3, Dmax * 100.0);
+			for (int32 j = 8; j <= 32; ++j)
+			{
+				FString L;
+				for (int32 i = 8; i <= 32; ++i)
+				{
+					const float Cm = 100.f * (B0[j * (NX + 1) + i] - Bc[j * (NX + 1) + i]);
+					L += Cm < 0.5f ? (Cm > -0.5f ? TEXT(" .") : TEXT(" +")) : FString::Printf(TEXT("%2d"), FMath::Min(99, FMath::RoundToInt(Cm)));
+				}
+				UE_LOG(LogSandGrid, Display, TEXT("  %s"), *L);
+			}
+		};
+		Dump(TEXT("직후"));
+		G.StepFixed(1e-3f, 3000);
+		Dump(TEXT("3 s 뒤"));
+	}
+
 	void GpuLoad()
 	{
 		// M4 T4 ① (m4-plan): 벽 하중 F = ρ g h ∇b_struct ΔA. ① 한쪽 물 0.2 m → ΣFx = ½ρgh²·폭 ② 양쪽 같은 물 → ΣFx ≈ 0
@@ -848,6 +880,7 @@ int32 RunSandGridGpuTest(const FString& Params)
 	FParse::Value(*Params, TEXT("gridmanning="), GOpt.N);
 	if (FParse::Param(*Params, TEXT("gridground"))) { GpuGround(); return 0; }
 	if (FParse::Param(*Params, TEXT("gridtool"))) { GpuTool(); return 0; }
+	if (FParse::Param(*Params, TEXT("gridshovel"))) { GpuShovel(false); GpuShovel(true); return 0; }
 	if (FParse::Param(*Params, TEXT("gridstruct"))) { GpuStruct(); return 0; }
 	if (FParse::Param(*Params, TEXT("gridload"))) { GpuLoad(); return 0; }
 	if (FParse::Param(*Params, TEXT("gridmorph"))) { GpuMorph(); GpuSus(); return 0; }

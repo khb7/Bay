@@ -394,6 +394,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	const double Xs = Sc.Xs;
 	// T6: 게임은 모래 켬 — 판 구덩이가 사태로 무너져야 한다. 측정 경로 기본은 그대로 (BuildWaveScene). -nomorph 로 끔
 	if (!FParse::Param(Cmd, TEXT("nomorph"))) { G.bMorph = true; G.bSus = FParse::Param(Cmd, TEXT("sus")); }
+	G.bAvalDiag = !FParse::Param(Cmd, TEXT("aval4"));   // 사태 8 이웃 — 판 구덩이가 사각뿔이 되지 않게. -aval4 로 예전 4 이웃
 	FParse::Value(Cmd, TEXT("handcap="), HandCapM3);
 	bToolTest = FParse::Param(Cmd, TEXT("wavetooltest"));
 	Xs1 = (float)Xs;
@@ -778,6 +779,16 @@ void USandWavesSubsystem::ApplyStamp(const FSandToolStamp& T)
 	}
 }
 
+void USandWavesSubsystem::Scoop(const FVector2f& XY, const FVector2f& Dir)
+{
+	// 삽 한 번: 날 반폭 0.5R · 반길이 0.7R · 가운데 깊이 0.6R (R 기본 20 cm → 날 20 × 28 cm, 깊이 12 cm, ≈ 4 L — 손 50 L 에 열두 번쯤).
+	// 날 크기는 손 삽 실물 (날 폭 ~20 cm) 에 맞춘 임시값 — 사용자 화면 판정
+	const float Room = HandCapM3 - HandM3;
+	if (Room <= 1e-6f) { return; }   // 손이 차면 더 못 판다 (M2 와 같음)
+	const float V = Grid->QueueBedShovel(XY.X, XY.Y, Dir, ShovelHalfW(), 0.7f * BrushR, 0.6f * BrushR, Room);
+	HandM3 += V; DugM3 += V;
+}
+
 void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 {
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp)) { BrushR = FMath::Min(0.8f, BrushR * 1.15f); }
@@ -803,7 +814,23 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 		else if (PC->IsInputKeyDown(EKeys::F)) { Tool = 2; }
 	}
 	PileStackCm.Reset();
-	if (bHit && Tool >= 0)
+	if (bHit && !bToolTest && ShotPath.IsEmpty())
+	{
+		// 삽날은 시선 방향 (화면 안쪽) 으로 — 커서 광선의 수평 성분
+		FVector O, Dir;
+		if (PC->DeprojectMousePositionToWorld(O, Dir) && FVector2D(Dir.X, Dir.Y).Size() > 1e-3) { ShovelDir = FVector2f((float)Dir.X, (float)Dir.Y).GetSafeNormal(); }
+	}
+	if (bHit && Tool == 0)
+	{
+		// 파기 = 삽질. 누른 순간 한 번, 누르고 있으면 주기마다 한 번 (Shift ×3 빠르게). 한 번에 날 모양 한 덩어리를 뜬다
+		ScoopWait -= GetWorld()->GetDeltaSeconds() * Mul;
+		if (LastTool != 0 || ScoopWait <= 0.f)
+		{
+			Scoop(XY, ShovelDir);
+			ScoopWait = 0.4f;
+		}
+	}
+	else if (bHit && Tool >= 0)
 	{
 		// 연속 브러시 (M2 ApplyStroke): 같은 도구로 끌면 지난 점 → 지금 점을 반지름 0.4 배 간격으로. 한 프레임 양을 나눠 놓는다. 너무 먼 점프는 잇지 않는다
 		const float Len = FVector2f::Distance(LastToolXY, XY), Gap = 0.4f * BrushR;
@@ -827,11 +854,23 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 	{
 		const FColor C = Tool == 0 ? FColor::Red : Tool == 1 ? FColor::Green : Tool == 2 ? FColor::Cyan : FColor::White;
 		DrawDebugCircle(GetWorld(), GridBase + FVector(XY.X * 100.0, XY.Y * 100.0, Z * 100.0 + 1.0), BrushR * 100.f, 48, C, false, -1.f, SDPG_Foreground, 0.5f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+		// 삽날 윤곽 (ShovelShape 의 0 등고선): 앞 = 둥근 날끝, 뒤 = 곧은 날 뿌리
+		const float A = ShovelHalfW(), B = 0.7f * BrushR;
+		const FVector2f Fw = ShovelDir, Sd(-ShovelDir.Y, ShovelDir.X);
+		auto At = [&](float U, float V) { const FVector2f P = XY + Fw * U + Sd * V; return GridBase + FVector(P.X * 100.0, P.Y * 100.0, Z * 100.0 + 1.5); };
+		const FColor Cs = Tool == 0 ? FColor::Red : FColor(255, 160, 120);
+		constexpr int32 Ns = 16;
+		for (int32 k = 0; k < Ns; ++k)
+		{
+			const float T0 = -1.f + 2.f * k / Ns, T1 = -1.f + 2.f * (k + 1) / Ns;
+			DrawDebugLine(GetWorld(), At(B * FMath::Sqrt(1.f - T0 * T0), A * T0), At(B * FMath::Sqrt(1.f - T1 * T1), A * T1), Cs, false, -1.f, SDPG_Foreground, 0.6f);
+			DrawDebugLine(GetWorld(), At(-B * FMath::Pow(1.f - T0 * T0, 1.f / 6.f), A * T0), At(-B * FMath::Pow(1.f - T1 * T1, 1.f / 6.f), A * T1), Cs, false, -1.f, SDPG_Foreground, 0.6f);
+		}
 	}
 	if (GEngine)
 	{
 		const int32 Fill = FMath::Clamp(FMath::RoundToInt(20.f * HandM3 / HandCapM3), 0, 20);
-		GEngine->AddOnScreenDebugMessage(2, 0.f, FColor::Green, FString::Printf(TEXT("좌 파기 · 우 쌓기 · F 물붓기 · 휠 반지름 %.0f cm · Shift ×3 · 손 [%s%s] %.1f L"), BrushR * 100.f, *FString::ChrN(Fill, TEXT('#')), *FString::ChrN(20 - Fill, TEXT('.')), HandM3 * 1e3f));
+		GEngine->AddOnScreenDebugMessage(2, 0.f, FColor::Green, FString::Printf(TEXT("좌 삽질 · 우 쌓기 · F 물붓기 · 휠 크기 %.0f cm · Shift ×3 · 손 [%s%s] %.1f L"), BrushR * 100.f, *FString::ChrN(Fill, TEXT('#')), *FString::ChrN(20 - Fill, TEXT('.')), HandM3 * 1e3f));
 	}
 }
 

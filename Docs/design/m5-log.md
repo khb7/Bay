@@ -46,3 +46,15 @@
 ### E1 결론
 - E1 통과. 조석은 기본 꺼짐 (`-tide`) — 지난 측정 재현성 유지. E6 (세션 시작 조건) 에서 게임 기본으로 켠다.
 - 다음: E2 (Torrey Pines 지하수 검증) — `-tidetest -tideground` 에 Torrey Pines 단면 · K · n_e · D 를 넣는 쪽으로.
+
+## T1 — 삽 모양 파기 · 사태 8 이웃 (2026-12-09)
+사용자: "파내는 게 순차적으로 파지고 네모나게 된다 — 삽으로 파면 삽 모양대로".
+- 원인 ① 순차: 파기 = 반구 스탬프를 프레임마다 반구 부피의 2 % 씩. ② 네모: 사태가 축 이웃 4 개만 봄 (papers D-T1).
+- 코드:
+  - `FSandGridGpu::QueueBedShovel(X, Y, Dir, HalfW, HalfL, Depth, MaxVolume)` — 스탬프 종류 2 (바닥). `SandGrid.usf ShovelShape`: 가로 오목 단면 √(1−t²) · 뒤 곧은 날 뿌리 (s⁶) · 앞 둥근 날끝 (s²). 판 부피 = 깊이 × 꼭짓점 표본 합 × 칸 넓이 (셰이더와 같은 표본), 손 남은 자리보다 크면 얕게.
+  - `FSandGridGpuInit::bAvalDiag` → 셰이더 `AvalDiag`: SedBedCS · SedBedTileCS 대각 이웃 넷 추가 (젖음 = 대각이 가로지르는 칸), 넘친 양 ⅛. 게임 (`OnWorldBeginPlay`) 만 켬, `-aval4` 로 끔.
+  - `USandWavesSubsystem::Scoop` — 좌클릭 누른 순간 한 번, 누르고 있으면 0.4 s 마다 (Shift ×3). 날끝 = 커서 광선의 수평 방향. 커서에 날 윤곽 표시. HUD "좌 삽질 · 휠 크기".
+- 시험:
+  - `-run=SpikeSweep -gridtest -gridgpu -gridshovel -AllowCommandletRendering` (마른 평지, 칸 5 cm, 45° 방향 날 20 × 28 cm · 깊이 12 cm): ΣΔb −3.922 L = 돌려준 부피 3.922 L (일치) · 최대 깊이 12.0 cm · 날 방향으로 긴 발자국.
+  - `-wavetooltest`: 파냄 22.6 L · 쌓음 8.4 L · 손 14.2 L · 물 24.1 L (예전 50/50 — 이제 0.4 s 마다 한 삽이라 5 s 에 13 삽). 35 s 화면: 8 이웃 구덩이 둥긂, `-aval4` 는 마름모 — 원인 확인. NaN · 오류 없음 (시작 프레임 RHI 쿼리 ensure 는 예전부터).
+- 한계: 칸 5 cm 라 기본 날은 4 × 6 칸 — 날 모양이 거칠게만 보인다 (휠로 키우면 또렷). 마른 모래 사태 문턱 1.0 (45°) 이라 날 벽은 곧 무너져 비스듬해진다 — 젖은 모래 (모세관 결합) 가 수직 벽을 버티는 건 지금 격자에 없음.

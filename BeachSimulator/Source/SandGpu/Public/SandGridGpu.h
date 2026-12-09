@@ -74,6 +74,7 @@ struct FSandGridGpuInit
 	float SedAccTauW = 0.1f;        // 가속도 저역 통과 τ·ω_p (임의)
 	float SedAccHMin = 0.02f;       // 가속 항 최소 수심 m (임의)           // ω_p = 2π/T_p (rad/s)
 	float AvalDry = 1.f, AvalWet = 0.3f;   // 사태 임계 기울기 (XBeach dryslp · wetslp)
+	bool  bAvalDiag = false;        // 사태 이웃 8 (대각 포함) — 4 이웃은 판 구덩이가 사각뿔이 된다. 게임만 켬 (측정 경로는 예전 그대로)
 	TArray<float> GwInit;           // 처음 지하수면 NX·NY (비면 min(B, SeaLevel)) — 시험용
 	TArray<float> BCorner;          // (NX+1)·(NY+1)
 	TArray<float> W, HU, HV;        // NX·NY
@@ -91,6 +92,9 @@ public:
 	/** T6 도구: 다음 Advance / StepFixed 맨 앞에 반영. (X, Y) m · 반지름 m · 바닥 부피 m³ (+ 쌓기, − 파기) 또는 물 부피 m³ (+). 칸 합으로 정규화해 요청 부피가 격자에 정확히 들어간다 */
 	void QueueBedStamp(float X, float Y, float Radius, float Volume);
 	void QueueWaterStamp(float X, float Y, float Radius, float Volume);
+	/** 삽 한 번: 날 모양 (반폭 HalfW · 반길이 HalfL, 방향 Dir = 날끝 쪽) 으로 가운데 깊이 Depth (m) 만큼 판다. 부피가 MaxVolume 을 넘으면 그만큼 얕게.
+	 *  판 부피 m³ 를 돌려준다 (대수층 바닥에 잘리는 몫은 빼지 않음 — QueueBedStamp 와 같음) */
+	float QueueBedShovel(float X, float Y, FVector2f Dir, float HalfW, float HalfL, float Depth, float MaxVolume = FLT_MAX);
 	void SetFricX(float X) { Params.FricX = X; }   // swash 구역 경계 갱신 (FSwashZone)
 	/** M5 E1 조석 (m5-plan E1, papers D-M5-2): 정지 수위 · 바다 경계 정지 수심을 Init 값 + Offset 으로 — 다음 Advance 부터.
 	 *  흡수 경계 (리만) 의 기준 수위가 조석을 따라가고 입사파는 그 위에 얹힌다 (FUNWAVE TIDAL_BC_GEN_ABS 꼴). 쇄파 · 분산 · TKE 의 정지 수심도 같이 */

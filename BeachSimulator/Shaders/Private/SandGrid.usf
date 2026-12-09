@@ -1789,6 +1789,7 @@ float SedPor;            // 공극률 p
 float Morfac;            // 지형 과장 배수 (XBeach morfac, 기본 1)
 float AvalDry;           // 사태 임계 기울기 — 마름 1.0 · 젖음 0.3 (XBeach dryslp · wetslp)
 float AvalWet;
+uint  AvalDiag;          // 1: 사태 이웃 8 (대각 포함, 거리 √(Dx²+Dy²)) · 넘친 양 ⅛ — 4 이웃만이면 구덩이가 축 방향 사각뿔이 된다 (게임만 켬)
 uint  bSedClosed;        // 바다 경계 모래 플럭스 0 (시험용, -sedclosed)
 float SedPhiCos;         // Nielsen 위상 앞섬 cos φτ (끄면 1) — papers D-M6-1
 float SedPhiSinW;        // sin φτ / ω_p (s, 끄면 0)
@@ -2111,7 +2112,7 @@ float SedBc(int ci, int cj)
 float AvalOut(float Ba, float Bn, float D, bool bWet)
 {
 	const float Ex = abs(Ba - Bn) - (bWet ? AvalWet : AvalDry) * D;
-	return Ex > 0.f ? 0.25f * Ex * sign(Ba - Bn) : 0.f;
+	return Ex > 0.f ? (AvalDiag != 0u ? 0.125f : 0.25f) * Ex * sign(Ba - Bn) : 0.f;
 }
 
 [numthreads(8, 8, 1)]
@@ -2131,6 +2132,16 @@ void SedBedCS(uint3 Tid : SV_DispatchThreadID)
 	if (ci - 1 >= 0)       { dB -= AvalOut(Ba, SedBc(ci - 1, cj), Dx, SedWet(ci - 1, cj - 1) || SedWet(ci - 1, cj)); }
 	if (cj + 1 <= (int)NY || bPeriodicY != 0u) { dB -= AvalOut(Ba, SedBc(ci, cj + 1), Dy, SedWet(ci - 1, cj) || SedWet(ci, cj)); }
 	if (cj - 1 >= 0 || bPeriodicY != 0u)       { dB -= AvalOut(Ba, SedBc(ci, cj - 1), Dy, SedWet(ci - 1, cj - 1) || SedWet(ci, cj - 1)); }
+	if (AvalDiag != 0u)
+	{
+		// 대각 — 젖음 = 그 대각이 가로지르는 칸 하나
+		const float Dd = sqrt(Dx * Dx + Dy * Dy);
+		const bool bN = cj + 1 <= (int)NY || bPeriodicY != 0u, bS = cj - 1 >= 0 || bPeriodicY != 0u;
+		if (ci + 1 <= (int)NX && bN) { dB -= AvalOut(Ba, SedBc(ci + 1, cj + 1), Dd, SedWet(ci, cj)); }
+		if (ci - 1 >= 0 && bN)       { dB -= AvalOut(Ba, SedBc(ci - 1, cj + 1), Dd, SedWet(ci - 1, cj)); }
+		if (ci + 1 <= (int)NX && bS) { dB -= AvalOut(Ba, SedBc(ci + 1, cj - 1), Dd, SedWet(ci, cj - 1)); }
+		if (ci - 1 >= 0 && bS)       { dB -= AvalOut(Ba, SedBc(ci - 1, cj - 1), Dd, SedWet(ci - 1, cj - 1)); }
+	}
 	DBRW[cj * (NX + 1) + ci] = dB;
 }
 
@@ -2173,6 +2184,15 @@ void SedBedTileCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
 	if (ci - 1 >= 0)       { dB -= AvalOut(Ba, SbB[v - 1u], Dx, (SbW[c00] | SbW[c01]) != 0u); }
 	if (cj + 1 <= (int)NY || bPeriodicY != 0u) { dB -= AvalOut(Ba, SbB[v + 10u], Dy, (SbW[c01] | SbW[c11]) != 0u); }
 	if (cj - 1 >= 0 || bPeriodicY != 0u)       { dB -= AvalOut(Ba, SbB[v - 10u], Dy, (SbW[c00] | SbW[c10]) != 0u); }
+	if (AvalDiag != 0u)
+	{
+		const float Dd = sqrt(Dx * Dx + Dy * Dy);
+		const bool bN = cj + 1 <= (int)NY || bPeriodicY != 0u, bS = cj - 1 >= 0 || bPeriodicY != 0u;
+		if (ci + 1 <= (int)NX && bN) { dB -= AvalOut(Ba, SbB[v + 11u], Dd, SbW[c11] != 0u); }
+		if (ci - 1 >= 0 && bN)       { dB -= AvalOut(Ba, SbB[v + 9u],  Dd, SbW[c01] != 0u); }
+		if (ci + 1 <= (int)NX && bS) { dB -= AvalOut(Ba, SbB[v - 9u],  Dd, SbW[c10] != 0u); }
+		if (ci - 1 >= 0 && bS)       { dB -= AvalOut(Ba, SbB[v - 11u], Dd, SbW[c00] != 0u); }
+	}
 	DBRW[cj * (NX + 1) + ci] = dB;
 }
 
@@ -2261,12 +2281,30 @@ void SortRankCS(uint3 Gid : SV_GroupID, uint3 Gt : SV_GroupThreadID)
 uint  NumStamps;
 float StampFloor;        // 바닥 하한 — 대수층 바닥 위 (여기서 잘리면 파낸 양이 요청보다 적다)
 StructuredBuffer<float4> StampsRO;
+// 삽날 모양 (종류 2, 바닥): u = 날 방향 (+ 끝), v = 옆. 가로는 날의 오목한 단면 · 뒤는 곧은 날 뿌리 · 앞은 둥근 날끝. 가운데 1, 가장자리 0 (벽이 가파름)
+// SandGridGpu.cpp ShovelShape 와 같은 식 (부피 정규화)
+float ShovelShape(float u, float v, float A, float B)
+{
+	const float s = u / B, t = v / A;
+	const float Q = 1.f - t * t - (s > 0.f ? s * s : s * s * s * s * s * s);
+	return Q > 0.f ? sqrt(Q) : 0.f;
+}
 float StampHeight(float x, float y, uint Kind)
 {
 	float H = 0.f;
 	for (uint n = 0u; n < NumStamps; ++n)
 	{
 		const float4 S = StampsRO[n * 2u];
+		if ((uint)S.w == 2u && Kind == 0u)
+		{
+			// (x, y, 날 반폭, 2) · (깊이 진폭, 방향 x, 방향 y, 날 반길이)
+			const float4 P = StampsRO[n * 2u + 1u];
+			float Dyy = y - S.y;
+			if (bPeriodicY != 0u) { const float Ly = NY * Dy; Dyy -= Ly * round(Dyy / Ly); }
+			const float2 R = float2(x - S.x, Dyy);
+			H += P.x * ShovelShape(dot(R, P.yz), dot(R, float2(-P.z, P.y)), S.z, P.w);
+			continue;
+		}
 		if ((uint)S.w != Kind) { continue; }
 		const float Rx = x - S.x;
 		float Ry = abs(y - S.y);

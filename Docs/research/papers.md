@@ -5035,3 +5035,10 @@ Pure Data로 자연음을 직접 만들어보는 구성이고, **바람·물·�
   → 우리 추정 (수십–100 KB/s) 은 기본값을 넘는다. NetDriver 가 있을 때만 쓰이는 `[/Script/Engine.Player]` · `[/Script/OnlineSubsystemUtils.IpNetDriver]` 값을 올린다. 실제로 걸리는 값은 `stat net` 으로 확인한다.
 - UE 서버 시계: `GetServerWorldTimeSeconds` = 로컬 시간 + 몇 초마다 받는 오프셋이다. 왕복 시간 보정이 없어서 0.35–0.4 s 틀린다고 측정됐다. 왕복 보정을 하면 5–40 ms 다. https://medium.com/@invicticide/accurately-syncing-unreals-network-clock-87a3f9262594 · https://vorixo.github.io/devtricks/non-destructive-synced-net-clock
   → 우리: 엔진 시계를 쓰지 않는다. 방장이 sim 시간을 보내고, 클라이언트가 왕복 시간을 직접 재서 보정한다 (NTP 식). 파도 위상 0.3 s 차이는 12 s 주기 너울에서 9° 라 보이기용으로는 괜찮다. 다만 처오름 화면 위치가 사람마다 다르게 보이는 건 피하고 싶다.
+
+### D-T1. 격자 사태 이웃 — 4 이웃 (축) vs 8 이웃 (대각 포함) · 삽 스탬프 (2026-12-09, m5-log T1)
+- 문제: 게임에서 판 구덩이가 사각 (마름모) 뿔이 된다. 사태 (XBeach avalanching, D-M3-23 줄 2040) 가 x · y 축 이웃만 보므로 각 축 기울기만 m_cr 로 묶인다 → 평형 구덩이의 등고선이 축에 맞춘 다각형.
+- 문헌 확인 시도: 열침식 (thermal erosion / talus) 그래픽 문헌 (Musgrave 1989 · Olsen 2004 · Beneš & Forsbach 2004 "Simulating desert scenery") 에서 이웃 선택을 찾으려 함. **원문 미확인** — 검색 결과에 이웃 비교 서술 없음, Beneš 2004 PDF 는 받았지만 본문 추출 도구 (pypdf) 설치가 막혀 못 읽음. 다시 열 때: 그 PDF 의 sand slippage 절.
+- 판단 (유도, 문헌 아님): 쌍마다 같은 식으로 주고받는 구조는 이웃을 늘려도 보존 (반대 부호). 대각 거리 √(Dx²+Dy²) 로 같은 m_cr. 한 꼭짓점이 이웃 8 에 동시에 주므로 넘친 양의 ⅛ (4 이웃 때 ¼ 과 같은 과보정 방지 논리).
+- 측정: `-wavetooltest` 35 s 화면 — 4 이웃 (`-aval4`) 은 마름모, 8 이웃은 둥근 구덩이. 측정 경로 (BuildWaveScene) 는 4 이웃 그대로 (바이트 동일), 게임만 8 이웃.
+- 삽 스탬프: 반구를 매 프레임 2 % 깎던 파기 → 삽질 한 번 = 날 모양 한 덩어리 (반폭 0.5R · 반길이 0.7R · 깊이 0.6R, 날끝 = 시선 방향). 날 크기는 손 삽 실물 (폭 ~20 cm) 에 맞춘 임시값 — 문헌 근거 없음, 사용자 화면 판정.

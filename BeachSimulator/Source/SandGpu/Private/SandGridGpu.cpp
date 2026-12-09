@@ -73,6 +73,7 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER(float, Morfac)
 	SHADER_PARAMETER(float, AvalDry)
 	SHADER_PARAMETER(float, AvalWet)
+	SHADER_PARAMETER(uint32, AvalDiag)
 	SHADER_PARAMETER(uint32, bSedClosed)
 	SHADER_PARAMETER(float, SedKbOn)
 	SHADER_PARAMETER(uint32, bBoreKb)
@@ -865,6 +866,42 @@ void FSandGridGpu::QueueStamp(float X, float Y, float Radius, float Volume, bool
 	PendingStamps.Add(FVector4f((float)(Volume / (Sum * Params.Dx * Params.Dy)), 0.f, 0.f, 0.f));
 }
 void FSandGridGpu::QueueBedStamp(float X, float Y, float Radius, float Volume) { QueueStamp(X, Y, Radius, Volume, false); }
+
+// SandGrid.usf ShovelShape 와 같은 식
+static float ShovelShape(float U, float V, float A, float B)
+{
+	const float S = U / B, T = V / A;
+	const float Q = 1.f - T * T - (S > 0.f ? S * S : FMath::Pow(S, 6.f));
+	return Q > 0.f ? FMath::Sqrt(Q) : 0.f;
+}
+
+float FSandGridGpu::QueueBedShovel(float X, float Y, FVector2f Dir, float HalfW, float HalfL, float Depth, float MaxVolume)
+{
+	Dir = Dir.GetSafeNormal();
+	if (Dir.IsNearlyZero() || Depth <= 0.f || HalfW <= 0.f || HalfL <= 0.f) { return 0.f; }
+	// 판 부피 = 깊이 × 꼭짓점 표본 합 × 칸 넓이 (셰이더와 같은 표본 · 주기 y 줄 NY 는 줄 0 과 같아 뺀다)
+	const int32 Jmax = Params.bPeriodicY ? Params.NY - 1 : Params.NY;
+	const float Ly = Params.NY * Params.Dy, Ext = FMath::Max(HalfW, HalfL);
+	double Sum = 0.0;
+	for (int32 j = 0; j <= Jmax; ++j)
+	{
+		float Ry = j * Params.Dy - Y;
+		if (Params.bPeriodicY) { Ry -= Ly * FMath::RoundToFloat(Ry / Ly); }
+		if (FMath::Abs(Ry) >= Ext) { continue; }
+		const int32 I0 = FMath::Max(0, FMath::FloorToInt((X - Ext) / Params.Dx)), I1 = FMath::Min(Params.NX, FMath::CeilToInt((X + Ext) / Params.Dx));
+		for (int32 i = I0; i <= I1; ++i)
+		{
+			const FVector2f R(i * Params.Dx - X, Ry);
+			Sum += ShovelShape(FVector2f::DotProduct(R, Dir), FVector2f::DotProduct(R, FVector2f(-Dir.Y, Dir.X)), HalfW, HalfL);
+		}
+	}
+	if (Sum <= 0.0) { return 0.f; }
+	Depth = FMath::Min(Depth, (float)(MaxVolume / (Sum * Params.Dx * Params.Dy)));   // 손에 남은 자리만큼만 — 얕게 뜬다
+	if (Depth <= 0.f) { return 0.f; }
+	PendingStamps.Add(FVector4f(X, Y, HalfW, 2.f));
+	PendingStamps.Add(FVector4f(-Depth, Dir.X, Dir.Y, HalfL));
+	return (float)(Depth * Sum * Params.Dx * Params.Dy);
+}
 void FSandGridGpu::QueueWaterStamp(float X, float Y, float Radius, float Volume) { QueueStamp(X, Y, Radius, Volume, true); }
 
 void FSandGridGpu::EnableSceneHook()
@@ -1010,7 +1047,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 				B.SusAss = 0.012f * P.SedD50 * FMath::Pow(Ds, -0.6f) / FMath::Pow(Dg, 1.2f);
 				B.SusWs = 1e-6f / P.SedD50 * (FMath::Sqrt(10.36f * 10.36f + 1.049f * Ds * Ds * Ds) - 10.36f);
 			}
-			B.bMorph = P.bMorph ? 1u : 0u; B.SedS = P.SedS; B.SedD = P.SedD50; B.SedPor = P.SedPor; B.Morfac = P.Morfac; B.AvalDry = P.AvalDry; B.AvalWet = P.AvalWet;
+			B.bMorph = P.bMorph ? 1u : 0u; B.SedS = P.SedS; B.SedD = P.SedD50; B.SedPor = P.SedPor; B.Morfac = P.Morfac; B.AvalDry = P.AvalDry; B.AvalWet = P.AvalWet; B.AvalDiag = P.bAvalDiag ? 1u : 0u;
 			B.bSedClosed = P.bSedClosed ? 1u : 0u; B.SedKbOn = P.bSedKb ? 1.f : 0.f; B.bBoreKb = (P.bBoreKb && P.bSus && !P.bDispersive) ? 1u : 0u; B.bTke = P.bTke ? 1u : 0u; B.TkeKappa = P.TkeKappa; B.TkeSigma = P.TkeSigma; B.bSedDiag = P.bSedDiag ? 1u : 0u; B.bVrBed = P.VrF25 > 0.f ? 1u : 0u; B.SedCfUp = P.SedCfUp; B.SedCfBack = P.SedCfBack; B.VrF25 = P.VrF25;
 			{ const float Ph = FMath::DegreesToRadians(P.SedPhaseDeg); B.SedPhiCos = FMath::Cos(Ph); B.SedPhiSinW = P.SedOmega > 0.f ? FMath::Sin(Ph) / P.SedOmega : 0.f; B.SedAccTau = P.SedOmega > 0.f ? P.SedAccTauW / P.SedOmega : 0.f; B.SedAccHMin = P.SedAccHMin; }
 			{
