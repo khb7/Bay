@@ -15,6 +15,8 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "SandGridGpu.h"   // TUniquePtr 소멸에 완전한 형 (generated.cpp 에서도)
 #include "BeachSky.h"
+#include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
+#include "../UI/BaySimSource.h"
 #include "SandWaves.generated.h"
 
 /** 파도 장면 (화면 · 측정 커맨드릿이 같이 쓴다) — 명령줄 옵션은 위 주석 */
@@ -41,7 +43,7 @@ struct FSwashZone
 };
 
 UCLASS()
-class USandWavesSubsystem : public UWorldSubsystem
+class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource
 {
 	GENERATED_BODY()
 
@@ -49,6 +51,12 @@ public:
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
 	virtual void OnWorldBeginPlay(UWorld& World) override;
 	virtual void Deinitialize() override;
+	/** 도구 누계 (T6 줄과 같은 값, m³) — ui-01a -uiscript 시험이 읽음 */
+	void GetToolTotals(double& OutDug, double& OutPiled, float& OutWater) const { OutDug = DugM3; OutPiled = PiledM3; OutWater = ToolWaterM3; }
+	// ui-01a t3 IBaySimSource — HUD 값 · 멈춤 (멈춤은 지금 깃발만, Tick 이 따르는 건 Task 5)
+	virtual void GetHudData(FBayHudData& Out) const override;
+	virtual void SetSimPaused(bool b) override { bSimPaused = b; }
+	virtual bool IsSimPaused() const override { return bSimPaused; }
 
 private:
 	bool Tick(float DeltaTime);
@@ -59,6 +67,9 @@ private:
 	float BedAt(const TArray<float>& Bc, float X, float Y) const;   // m, 꼭짓점 이선형
 	void UpdateTools(class APlayerController* PC, float Mul);
 	void ApplyStamp(const struct FSandToolStamp& T);
+	bool ResolveStamp(const struct FSandToolStamp& T, struct FSandResolvedStamp& Out);   // mp-01: 손 재고로 부피를 정함 (HandM3 바뀜). 적용할 게 없으면 false
+	void ApplyResolved(const struct FSandResolvedStamp& S);                              // mp-01: 정해진 부피를 격자에 + DugM3 · PiledM3 · ToolWaterM3
+	void ApplyPileParticles(const struct FSandToolStamp& T);                             // M4 T1 입자 쌓기 (멀티에선 안 씀)
 	bool PickBed(const FVector& O, const FVector& Dir, FVector2f& OutXY, float& OutZ) const;
 
 	TUniquePtr<class FSandGridGpu> Grid;
@@ -88,7 +99,7 @@ private:
 	TObjectPtr<class UProceduralMeshComponent> BackMesh = nullptr;   // 후빈 고정 모래 (perf-01 v1 그림자 A/B 용)
 	int32 ShadowMaskNow = -1;
 	float SimTime = 0.f, Hs = 0.f, H0 = 0.f;
-	// T6 도구 (m3-plan): 좌 파기 · 우 쌓기 · F 물붓기. 손 재고 = 벌크 부피 m³
+	// T6 도구 (m3-plan): 좌 파기 · 우 쌓기 · F 물붓기 (ui-01a: ABayPlayerController 면 입력 묶음 — 도구 1–6, 물 = 5 + 좌). 손 재고 = 벌크 부피 m³
 	FVector GridBase = FVector::ZeroVector;
 	bool  bPileParticles = true; float PileW = 0.f;   // M4 T1 쌓기 = 입자
 	TMap<FIntPoint, float> PileStackCm;
@@ -133,4 +144,9 @@ private:
 	int32 AbArm = -1, AbN[2] = { 0, 0 };
 	double AbWall[2] = { 0.0, 0.0 };
 	FTSTicker::FDelegateHandle TickHandle;
+	bool bSimPaused = false;
+	bool bUIShown = false;   // BayShouldShowUI — Bay.DevHud 자동 (−1) 이면 UI 가 뜰 때 디버그 글자를 끔
+	bool DevHudOn() const;
+	// mp-01 멀티 (-mploop · -mphost · -mpjoin 일 때만). 격자보다 뒤에 선언 → 먼저 사라진다
+	TUniquePtr<FSandNetSession> Net;
 };

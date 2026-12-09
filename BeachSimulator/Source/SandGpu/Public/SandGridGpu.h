@@ -114,6 +114,14 @@ public:
 	/** 비동기 수면 내려받기 — 요청하고 다음 Tick 들에서 Poll (기다리지 않음). swash 구역 · 진단용 */
 	void RequestW();
 	bool PollW(TArray<float>& OutW);
+	/** mp-01: 비동기 꼭짓점 바닥 내려받기 (RequestW / PollW 와 같은 형식) — (NX+1)·(NY+1), b + b_struct */
+	void RequestBed();
+	bool PollBed(TArray<float>& OutBCorner);
+	/** mp-01: 꼭짓점 바닥 타일 덮어쓰기 — Tiles (ty·NTX + tx, Tile×Tile 꼭짓점) 의 점을 BCorner 값으로. 다음 Run 맨 앞 (스탬프 앞) 에 반영,
+	 *  스탬프와 같은 길 (DB → SedApply → SedCell: 물 깊이 유지 · BSort). 주기 y 면 줄 0 을 쓸 때 줄 NY 도 같은 값 */
+	void UploadBedPatch(const TArray<float>& BCorner, const TArray<int32>& Tiles, int32 Tile);
+	/** mp-01 t6: 다음 Advance 시작에 시뮬 시간 ([2]) 을 T 로 — 늦은 접속 클라이언트가 방장 시간으로 한 번 뛸 때만 */
+	void SetSimTime(float T) { PendingSetTime = T; }
 	float LastSimTime() const;
 	void DownloadSus(TArray<float>& OutS) const;
 	void DownloadFoam(TArray<float>& OutF) const;   // 칸 거품 F (0–1), 동기 — 거품 진단 (m3-log #74)   // 칸 S = hC (m), 동기
@@ -155,6 +163,8 @@ private:
 	void Run(bool bFixed, float DtOrFrame, int32 NumSub);
 	void QueueStamp(float X, float Y, float Radius, float Volume, bool bWater);
 	TArray<FVector4f> PendingStamps;
+	float PendingSetTime = -1.f;
+	TMap<int32, float> PendingBedPatch;   // mp-01: 꼭짓점 번호 → 덮어쓸 바닥 (m)
 	const class FSandGpuSim* StructSim = nullptr;
 	FStructMap StructMap;
 	float ReturnScale = 0.f;

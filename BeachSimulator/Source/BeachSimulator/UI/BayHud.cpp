@@ -1,0 +1,303 @@
+#include "BayHud.h"
+#include "UserSettings/EnhancedInputUserSettings.h"
+#include "BayGameUserSettings.h"
+#include "BayPlayerController.h"
+#include "BayStyle.h"
+#include "BayUISubsystem.h"
+#include "CommonInputModeTypes.h"
+#include "Blueprint/WidgetTree.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
+#include "Components/Border.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
+#include "Components/ProgressBar.h"
+#include "Components/SizeBox.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
+
+#define LOCTEXT_NAMESPACE "Bay"
+
+namespace
+{
+	const FName GlyphAction[2] = { TEXT("Primary"), TEXT("Secondary") };
+
+	FSlateRoundedBoxBrush PanelBrush(bool bCurrent)
+	{
+		return bCurrent ? FSlateRoundedBoxBrush(FBayStyle::Paper, 6.f, FBayStyle::Accent, 2.f) : FSlateRoundedBoxBrush(FBayStyle::Paper, 6.f, FBayStyle::Paper, 2.f);
+	}
+
+	bool SlotHasAvailable(EBayTool T)
+	{
+		const FBayToolSlot& S = BayToolSlot(T);
+		return S.bAvailable[0] || S.bAvailable[1];
+	}
+}
+
+UBayHud::UBayHud(const FObjectInitializer& ObjectInitializer) : Super(ObjectInitializer)
+{
+	// HUD 는 포커스 · 입력을 잡지 않는다 (게임 뷰포트가 그대로 받음) — 입력 설정도 안 바꿈 (GetDesiredInputConfig 는 놀이 설정 GameplayInputConfig — 메뉴가 없을 때 입력 모드를 게임으로 둠)
+	bSupportsActivationFocus = false;
+	SetVisibility(ESlateVisibility::HitTestInvisible);
+}
+
+FUIInputConfig UBayHud::GameplayInputConfig()
+{
+	return FUIInputConfig(ECommonInputMode::All, EMouseCaptureMode::CaptureDuringMouseDown, EMouseLockMode::DoNotLock, false);
+}
+
+int32 UBayHud::GetClockFontSize() const
+{
+	return Clock ? Clock->GetAppliedSize() : -1;
+}
+
+void UBayHud::BuildTree()
+{
+	auto Text = [this](int32 Size, const FLinearColor& C) { return MakeText(Size, C); };
+	auto Panel = [this](UWidget* Content, const FMargin& Pad)
+	{
+		UBorder* B = WidgetTree->ConstructWidget<UBorder>();
+		B->SetBrush(PanelBrush(false));
+		B->SetPadding(Pad);
+		B->SetContent(Content);
+		return B;
+	};
+	const FMargin PanelPad(12.f, 6.f);
+
+	UOverlay* Root = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass(), TEXT("Hud"));
+	auto Place = [Root](UWidget* W, EHorizontalAlignment H, EVerticalAlignment V)
+	{
+		UOverlaySlot* S = Root->AddChildToOverlay(W);
+		S->SetHorizontalAlignment(H);
+		S->SetVerticalAlignment(V);
+		S->SetPadding(FMargin(FBayStyle::Margin));
+	};
+
+	// 왼쪽 위: 시계 · 조위 자리
+	{
+		UVerticalBox* V = WidgetTree->ConstructWidget<UVerticalBox>();
+		Clock = Text(FBayStyle::FontBody, FBayStyle::Ink);
+		Tide = Text(FBayStyle::FontSmall, FBayStyle::InkMuted);
+		V->AddChildToVerticalBox(Clock);
+		V->AddChildToVerticalBox(Tide);
+		Place(Panel(V, PanelPad), HAlign_Left, VAlign_Top);
+	}
+	// 아래 가운데: 힌트 줄 위 · 도구 6 칸
+	{
+		UVerticalBox* V = WidgetTree->ConstructWidget<UVerticalBox>();
+		UHorizontalBox* HintRow = WidgetTree->ConstructWidget<UHorizontalBox>();
+		for (int32 a = 0; a < 2; ++a)
+		{
+			Hint[a] = Text(FBayStyle::FontSmall, FBayStyle::Ink);
+			UHorizontalBoxSlot* S = HintRow->AddChildToHorizontalBox(Hint[a]);
+			S->SetPadding(FMargin(a == 0 ? 0.f : 28.f, 0.f, 0.f, 0.f));
+		}
+		UVerticalBoxSlot* HS = V->AddChildToVerticalBox(Panel(HintRow, PanelPad));
+		HS->SetHorizontalAlignment(HAlign_Center);
+		HS->SetPadding(FMargin(0.f, 0.f, 0.f, FBayStyle::Gap));
+		UHorizontalBox* Tools = WidgetTree->ConstructWidget<UHorizontalBox>();
+		for (int32 k = 0; k < (int32)EBayTool::Count; ++k)
+		{
+			SlotText[k] = Text(FBayStyle::FontBody, FBayStyle::Ink);
+			SlotText[k]->SetText(BayToolSlot((EBayTool)k).Name);
+			USizeBox* Size = WidgetTree->ConstructWidget<USizeBox>();
+			Size->SetMinDesiredWidth(84.f);
+			SlotBox[k] = Panel(SlotText[k], PanelPad);
+			SlotBox[k]->SetHorizontalAlignment(HAlign_Center);
+			Size->SetContent(SlotBox[k]);
+			UHorizontalBoxSlot* S = Tools->AddChildToHorizontalBox(Size);
+			S->SetPadding(FMargin(k == 0 ? 0.f : FBayStyle::Gap, 0.f, 0.f, 0.f));
+		}
+		UVerticalBoxSlot* TS = V->AddChildToVerticalBox(Tools);
+		TS->SetHorizontalAlignment(HAlign_Center);
+		Place(V, HAlign_Center, VAlign_Bottom);
+	}
+	// 오른쪽 아래: 브러시 · 손 막대
+	{
+		UVerticalBox* V = WidgetTree->ConstructWidget<UVerticalBox>();
+		Brush = Text(FBayStyle::FontSmall, FBayStyle::Ink);
+		V->AddChildToVerticalBox(Brush);
+		UHorizontalBox* HandRow = WidgetTree->ConstructWidget<UHorizontalBox>();
+		UBayText* HandLabel = Text(FBayStyle::FontSmall, FBayStyle::Ink);
+		HandLabel->SetText(LOCTEXT("HudHand", "손"));
+		UHorizontalBoxSlot* LS = HandRow->AddChildToHorizontalBox(HandLabel);
+		LS->SetPadding(FMargin(0.f, 0.f, 8.f, 0.f));
+		LS->SetVerticalAlignment(VAlign_Center);
+		HandBar = WidgetTree->ConstructWidget<UProgressBar>();
+		FProgressBarStyle BarStyle;   // 기본 스타일은 빈 막대가 흰색이라 가득 찬 것처럼 보임 → 빈 곳은 옅게
+		BarStyle.SetBackgroundImage(FSlateRoundedBoxBrush(FLinearColor(1.f, 1.f, 1.f, 0.15f), 3.f));
+		BarStyle.SetFillImage(FSlateRoundedBoxBrush(FLinearColor::White, 3.f));
+		BarStyle.SetMarqueeImage(FSlateRoundedBoxBrush(FLinearColor::White, 3.f));
+		HandBar->SetWidgetStyle(BarStyle);
+		HandBar->SetFillColorAndOpacity(FBayStyle::Accent);
+		HandBar->SetPercent(0.f);
+		USizeBox* BarSize = WidgetTree->ConstructWidget<USizeBox>();
+		BarSize->SetWidthOverride(160.f);
+		BarSize->SetHeightOverride(10.f);
+		BarSize->SetContent(HandBar);
+		UHorizontalBoxSlot* BS = HandRow->AddChildToHorizontalBox(BarSize);
+		BS->SetVerticalAlignment(VAlign_Center);
+		V->AddChildToVerticalBox(HandRow);
+		Place(Panel(V, PanelPad), HAlign_Right, VAlign_Bottom);
+	}
+	// 위 가운데: 처음 안내 (카메라 조작 한 줄) — 보일지는 NativeConstruct 에서
+	{
+		CameraHint = Text(FBayStyle::FontBody, FBayStyle::Ink);
+		CameraHintBox = Panel(CameraHint, FMargin(18.f, 10.f));
+		CameraHintBox->SetVisibility(ESlateVisibility::Collapsed);
+		UOverlaySlot* S = Root->AddChildToOverlay(CameraHintBox);
+		S->SetHorizontalAlignment(HAlign_Center);
+		S->SetVerticalAlignment(VAlign_Top);
+		S->SetPadding(FMargin(FBayStyle::Margin, FBayStyle::Margin * 4.f, FBayStyle::Margin, 0.f));
+	}
+	Root->SetVisibility(ESlateVisibility::HitTestInvisible);
+	WidgetTree->RootWidget = Root;
+}
+
+ABayPlayerController* UBayHud::BayPC() const
+{
+	return Cast<ABayPlayerController>(GetOwningPlayer());
+}
+
+void UBayHud::NativeConstruct()
+{
+	Super::NativeConstruct();
+	if (ABayPlayerController* PC = BayPC())
+	{
+		ShownDevice = PC->GetDevice();
+		ToolHandle = PC->OnToolChanged.AddWeakLambda(this, [this]() { RefreshTools(); });
+		DeviceHandle = PC->OnDeviceChanged.AddWeakLambda(this, [this](EBayDevice D) { ShownDevice = D; RefreshTools(); });
+		BoundPC = PC;
+	}
+	ShownSec = ShownBrushCm = ShownTide = -1;
+	ShownFill = -1.f;
+	const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+	SetCameraHint(GS && !GS->bSeenCameraHint);
+	RefreshTools();
+}
+
+void UBayHud::NativeDestruct()
+{
+	if (ABayPlayerController* PC = BoundPC.Get())
+	{
+		PC->OnToolChanged.Remove(ToolHandle);
+		PC->OnDeviceChanged.Remove(DeviceHandle);
+	}
+	BoundPC.Reset();
+	if (UEnhancedInputUserSettings* US = BoundUS.Get()) { US->OnSettingsChanged.RemoveDynamic(this, &UBayHud::OnInputSettingsChanged); }
+	BoundUS.Reset();
+	Super::NativeDestruct();
+}
+
+bool UBayHud::IsCameraHintShown() const
+{
+	return bCameraHint && CameraHintBox && CameraHintBox->GetVisibility() != ESlateVisibility::Collapsed;
+}
+
+FText UBayHud::GetCameraHintText() const
+{
+	return CameraHintText;
+}
+
+void UBayHud::SetCameraHint(bool bShow)
+{
+	bCameraHint = bShow;
+	if (CameraHintBox) { CameraHintBox->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed); }
+}
+
+bool UBayHud::IsSlotMuted(EBayTool T) const
+{
+	return !SlotHasAvailable(T);
+}
+
+void UBayHud::RefreshTools()
+{
+	if (const ABayPlayerController* PC = BayPC()) { ShownTool = PC->Tools.Current; }
+	for (int32 k = 0; k < (int32)EBayTool::Count; ++k)
+	{
+		if (!SlotBox[k]) { continue; }
+		const bool bCur = (int32)ShownTool == k, bAvail = SlotHasAvailable((EBayTool)k);
+		SlotBox[k]->SetBrush(PanelBrush(bCur));
+		SlotText[k]->SetColorAndOpacity(FSlateColor(!bAvail ? FBayStyle::InkMuted : bCur ? FBayStyle::Accent : FBayStyle::Ink));
+	}
+	// 재지정 (설정 화면 · 기본값 되돌리기) 때 힌트 글자를 다시 씀 — MapPlayerKey · ResetKeyProfileIdToDefault 가 바로 알림.
+	//   입력 설정은 컨트롤러 입력 준비 뒤에 생기므로 처음 잡히는 때 묶는다
+	const ABayPlayerController* PC = BayPC();
+	UEnhancedInputUserSettings* US = PC ? PC->GetInputUserSettings() : nullptr;
+	if (US && BoundUS.Get() != US)
+	{
+		US->OnSettingsChanged.AddUniqueDynamic(this, &UBayHud::OnInputSettingsChanged);
+		BoundUS = US;
+	}
+	// 처음 안내: 장치별 글자 (재지정 반영 — 여러 키 묶음은 정적 글자)
+	CameraHintText = FText::Format(LOCTEXT("HudCameraHint", "{0} 이동 · {1} 둘러보기"), BayHintGlyph(US, TEXT("Move"), ShownDevice), BayHintGlyph(US, TEXT("Look"), ShownDevice));
+	if (CameraHint) { CameraHint->SetText(CameraHintText); }
+	const FBayToolSlot& S = BayToolSlot(ShownTool);
+	for (int32 a = 0; a < 2; ++a)
+	{
+		const FText Glyph = BayHintGlyph(US, GlyphAction[a], ShownDevice);
+		HintText[a] = FText::Format(LOCTEXT("HudHint", "{0} {1}"), Glyph, S.bAvailable[a] ? S.ActionName[a] : LOCTEXT("HudNotReady", "준비 중"));
+		if (Hint[a])
+		{
+			Hint[a]->SetText(HintText[a]);
+			Hint[a]->SetColorAndOpacity(FSlateColor(S.bAvailable[a] ? FBayStyle::Ink : FBayStyle::InkMuted));
+		}
+	}
+}
+
+void UBayHud::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (!BoundUS.IsValid())
+	{
+		const ABayPlayerController* PC = BayPC();
+		if (PC && PC->GetInputUserSettings()) { RefreshTools(); }   // 입력 설정이 HUD 보다 늦게 생긴 경우 (한 번)
+	}
+	// 처음 안내: 카메라를 처음 움직이면 (이동 · 둘러보기 — 메뉴가 떠 있으면 묶음이 비어 안 걸림) 끄고 저장
+	if (bCameraHint)
+	{
+		const ABayPlayerController* PC = BayPC();
+		const FBayInputFrame* F = PC ? &PC->GetFrame() : nullptr;
+		if (F && (!F->Move.IsNearlyZero() || !F->Look.IsNearlyZero()))
+		{
+			SetCameraHint(false);
+			if (UBayGameUserSettings* GS = UBayGameUserSettings::Get()) { GS->bSeenCameraHint = true; GS->SaveSettings(); }
+		}
+	}
+	const UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
+	const IBaySimSource* Src = Sub ? Sub->GetSimSource() : nullptr;
+	FBayHudData D;
+	if (Src) { Src->GetHudData(D); }
+	// 보이는 값이 바뀔 때만 글자를 만든다
+	const int32 Sec = FMath::Max(0, FMath::FloorToInt(D.SimTime));
+	if (Sec != ShownSec && Clock)
+	{
+		ShownSec = Sec;
+		static const FNumberFormattingOptions Two = FNumberFormattingOptions().SetMinimumIntegralDigits(2).SetUseGrouping(false);
+		Clock->SetText(FText::Format(LOCTEXT("HudClock", "{0}:{1}"), FText::AsNumber(Sec / 60, &Two), FText::AsNumber(Sec % 60, &Two)));
+	}
+	const int32 Cm = FMath::RoundToInt(D.BrushRadiusM * 100.f);
+	if (Cm != ShownBrushCm && Brush)
+	{
+		ShownBrushCm = Cm;
+		Brush->SetText(FText::Format(LOCTEXT("HudBrush", "브러시 {0} cm"), FText::AsNumber(Cm)));
+	}
+	const int32 TideState = D.bTideKnown ? 1 : 0;
+	if (TideState != ShownTide && Tide)
+	{
+		ShownTide = TideState;
+		// 조석은 M5 — 그 전엔 자리만 (보이되 비활성)
+		Tide->SetText(D.bTideKnown ? LOCTEXT("HudTide", "조석") : LOCTEXT("HudTideUnknown", "조석 —"));
+		Tide->SetColorAndOpacity(FSlateColor(D.bTideKnown ? FBayStyle::Ink : FBayStyle::InkMuted));
+	}
+	const float Fill = FMath::Clamp(D.HandFill01, 0.f, 1.f);
+	if (!FMath::IsNearlyEqual(Fill, ShownFill, 1e-3f) && HandBar)
+	{
+		ShownFill = Fill;
+		HandBar->SetPercent(Fill);
+	}
+}
+
+#undef LOCTEXT_NAMESPACE

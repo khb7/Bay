@@ -27,12 +27,18 @@
 #include "../Grid/SandGridCpu.h"
 #include "../Mesh/SandMaterialBuilder.h"
 #include "../Spike/SandSpike.h"
+#include "../Net/SandNetCore.h"
 #include "../Mesh/SandSurfaceComponent.h"
 #include "EnvironmentClock.h"
 #include "DrawDebugHelpers.h"
+#include "../UI/BayPlayerController.h"
+#include "../UI/BayUISubsystem.h"
+#include "../UI/BaySession.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
 // perf-01 v1: 그림자 드리우는 메시 고르기 (v2: 바깥 바닥이 VSM 래스터의 대부분 −0.91 ms) (비트 1 안쪽 조각·옆 장 · 2 바깥 · 4 후빈 · 8 모래 블록). WPO 메시는 VSM 캐시가 매 프레임 무효
+// ui-01a t3: 화면 디버그 글자 (AddOnScreenDebugMessage). −1 = 자동 (UI 가 뜨면 0, 아니면 1 — 측정 · 스크린샷 실행은 그대로). 브러시 원 (DrawDebugCircle) 은 지금 유일한 커서 표시라 늘 그림
+static TAutoConsoleVariable<int32> CVarBayDevHud(TEXT("Bay.DevHud"), -1, TEXT("ui-01a: SandWaves 디버그 글자. -1 자동 (UI 가 뜨면 0, 아니면 1) · 0 끔 · 1 켬"), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarSandWavesShadowMask(TEXT("r.SandWaves.ShadowMask"), 13, TEXT("perf-01 v1: 그림자 드리우는 메시 비트 (1 안쪽 · 2 바깥 · 4 후빈 · 8 모래 블록). 기본 13 = 바깥 (깊은 물 아래 바닥) 끔 — 장면 −0.9 ms, 화면 차 없음"), ECVF_Default);
 
 namespace
@@ -379,21 +385,23 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 
 bool USandWavesSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
-	return FString(FCommandLine::Get()).Contains(TEXT("-sandwaves"));
+	// ui-01a t6: 명령줄 -sandwaves, 또는 세션이 정한 해변 (타이틀 "새 해변"). 세션은 Outer 월드의 GameInstance 에서 —
+	//   LoadMap 이 SetGameInstance 를 InitWorld (→ 서브시스템 만듦) 앞에서 부른다. 세션이 "타이틀로" 를 정했으면 명령줄 플래그가 있어도 안 만든다
+	return BayWantsSandWaves(BayBeachCmd(UBaySession::Get(Outer), FCommandLine::Get()));
 }
 
 void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 {
 	Super::OnWorldBeginPlay(World);
 	if (!World.IsGameWorld()) { return; }
-	const TCHAR* Cmd = FCommandLine::Get();
+	const TCHAR* Cmd = BayBeachCmd(UBaySession::Get(&World), FCommandLine::Get());   // ui-01a t6: 세션이 정했으면 그 인자 (기본 해변), 아니면 명령줄. 개발 플래그 (t6profile 등) 는 계속 명령줄
 	FWaveScene Sc;
 	BuildWaveScene(Cmd, Sc);
 	NX = Sc.NX; NY = Sc.NY; Dy = Sc.Dy; BCorner = Sc.BCorner; BCellV = Sc.BCellV; H0 = Sc.H0; Hs = Sc.Hs; bZone = Sc.G.FricX > 0.f; Xs0 = (float)Sc.Xs;
 	FSandGridGpuInit& G = Sc.G;
 	const double Xs = Sc.Xs;
-	// T6: 게임은 모래 켬 — 판 구덩이가 사태로 무너져야 한다. 측정 경로 기본은 그대로 (BuildWaveScene). -nomorph 로 끔
-	if (!FParse::Param(Cmd, TEXT("nomorph"))) { G.bMorph = true; G.bSus = FParse::Param(Cmd, TEXT("sus")); }
+	// T6: 게임은 모래 켬 — 판 구덩이가 사태로 무너져야 한다. 측정 경로 기본은 그대로 (BuildWaveScene). -nomorph 로 끔. mp-01 5-6: 클라이언트 (-mpjoin) 는 끔 — bed 는 방장 것
+	if (!FParse::Param(Cmd, TEXT("nomorph")) && !FSandNetSession::IsClient(Cmd)) { G.bMorph = true; G.bSus = FParse::Param(Cmd, TEXT("sus")); }
 	G.bAvalDiag = !FParse::Param(Cmd, TEXT("aval4"));   // 사태 8 이웃 — 판 구덩이가 사각뿔이 되지 않게. -aval4 로 예전 4 이웃
 	FParse::Value(Cmd, TEXT("handcap="), HandCapM3);
 	bToolTest = FParse::Param(Cmd, TEXT("wavetooltest"));
@@ -654,7 +662,8 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		FInputModeGameAndUI Mode; Mode.SetHideCursorDuringCapture(false);
 		PC->SetInputMode(Mode);
 	}
-	if (FParse::Param(Cmd, TEXT("wavesand")))
+	if (FParse::Param(Cmd, TEXT("wavesand")) && FSandNetSession::IsRequested(Cmd)) { UE_LOG(LogSandWaves, Warning, TEXT("mp-01: 멀티에선 입자 모래 (-wavesand) 를 켜지 않는다 — 입자 동기화 전 (설계 5-6)")); }
+	else if (FParse::Param(Cmd, TEXT("wavesand")))
 	{
 		if (FMath::Abs(Dy - Dx) > 1e-4f) { UE_LOG(LogSandWaves, Warning, TEXT("-wavesand 는 dx = dy 격자만 (지금 dy %.2f m) — 입자 모래 끔"), Dy); }
 		else { InitSand(Cmd); }
@@ -669,11 +678,34 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		if (!IConsoleManager::Get().FindConsoleVariable(*AbName)) { UE_LOG(LogSandWaves, Error, TEXT("A/B: cvar %s 없음 — 끔"), *AbName); AbName.Empty(); }
 		else { UE_LOG(LogSandWaves, Display, TEXT("A/B: %s = %s / %s, %.1f s 부터 %.1f s 마다 (바꾼 뒤 %.2f s 버림)"), *AbName, *AbV[0], *AbV[1], AbStart, AbPeriod, AbGuard); }
 	}
+	if (FSandNetSession::IsRequested(Cmd))   // mp-01 ④ — 플래그 없으면 null
+	{
+		const float Key[4] = { (float)NX, (float)NY, Dx, Dy };
+		const uint32 SceneHash = FCrc::MemCrc32(Key, sizeof(Key), FCrc::StrCrc32(*Sc.Info));   // 방장 · 클라이언트 장면이 같은지 (5-4)
+		Net = FSandNetSession::CreateFromCommandLine(Cmd, World, *Grid, Dx, Dy, G.bPeriodicY, SceneHash, [this](const FSandResolvedStamp& S) { ApplyResolved(S); });
+	}
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USandWavesSubsystem::Tick));
+	bUIShown = BayShouldShowUI(IsRunningCommandlet(), Cmd);
+	if (UBayUISubsystem* UI = UBayUISubsystem::Get(&World)) { UI->SetSimSource(this); }   // ui-01a t3: HUD 값
+}
+
+void USandWavesSubsystem::GetHudData(FBayHudData& Out) const
+{
+	Out.SimTime = SimTime;
+	Out.HandFill01 = HandCapM3 > 0.f ? FMath::Clamp(HandM3 / HandCapM3, 0.f, 1.f) : 0.f;
+	Out.BrushRadiusM = BrushR;
+	Out.bTideKnown = false;   // 조석 M5
+}
+
+bool USandWavesSubsystem::DevHudOn() const
+{
+	const int32 V = CVarBayDevHud.GetValueOnGameThread();
+	return V < 0 ? !bUIShown : V != 0;
 }
 
 void USandWavesSubsystem::Deinitialize()
 {
+	if (UBayUISubsystem* UI = UBayUISubsystem::Get(GetWorld())) { if (UI->GetSimSource() == this) { UI->SetSimSource(nullptr); } }
 	FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
 	if (SandComp) { SandComp->SetParticles({}); }
 	if (Grid.IsValid()) { Grid->SetStructSource(nullptr, FSandGridGpu::FStructMap()); }
@@ -686,6 +718,18 @@ void USandWavesSubsystem::Deinitialize()
 
 void USandWavesSubsystem::UpdateCamera(APlayerController* PC, float Dt)
 {
+	if (const ABayPlayerController* BPC = Cast<ABayPlayerController>(PC))   // ui-01a: 입력 묶음 (마우스 끌기 = 예전과 같은 0.25 °/px · 스틱 = 120 °/s)
+	{
+		const FBayInputFrame& F = BPC->GetFrame();
+		const float K = F.bLookIsStick ? 120.f * Dt : 0.25f;
+		Yaw += K * (float)F.Look.X;
+		Pitch = FMath::Clamp(Pitch + (F.bLookIsStick ? K : -K) * (float)F.Look.Y, -89.f, 89.f);   // 스틱 위 = 위로 · 마우스 위 (−y) = 위로
+		const FRotator Rot(Pitch, Yaw, 0.f);
+		FVector Move = Rot.Vector() * F.Move.X + FRotationMatrix(Rot).GetUnitAxis(EAxis::Y) * F.Move.Y + FVector::UpVector * F.Move.Z;
+		if (Move.SizeSquared() > 1.0) { Move.Normalize(); }   // 키 = 예전 GetSafeNormal 과 같음, 스틱 = 기울인 만큼
+		Cam->SetActorLocationAndRotation(Cam->GetActorLocation() + Move * (F.bBoost ? 600.f : 200.f) * Dt, Rot);
+		return;
+	}
 	float Mx = 0.f, My = 0.f;
 	PC->GetMousePosition(Mx, My);
 	const FVector2D Mouse(Mx, My);
@@ -728,55 +772,69 @@ bool USandWavesSubsystem::PickBed(const FVector& O, const FVector& Dir, FVector2
 
 void USandWavesSubsystem::ApplyStamp(const FSandToolStamp& T)
 {
+	// mp-01 t3: 손 재고로 부피를 정하기 (ResolveStamp, 만든 사람만) · 격자에 적용하기 (ApplyResolved, 어디서나) 로 나눔. 입자 쌓기는 그대로 여기
+	if (T.Kind == ESandTool::Pile && Sand && bPileParticles) { ApplyPileParticles(T); return; }
+	FSandResolvedStamp R;
+	if (ResolveStamp(T, R)) { ApplyResolved(R); }
+}
+
+bool USandWavesSubsystem::ResolveStamp(const FSandToolStamp& T, FSandResolvedStamp& Out)
+{
 	// M2 스탬프와 같은 구조체 · 같은 뜻 (m3-plan T6), 단위 m. 파기 Strength = 구 아래 반쪽을 퍼 담는 비율 · 쌓기 Strength = 입자 수 · 물 WetAdd = 포화도 증가 × 공극
 	const float Hemi = 2.f / 3.f * UE_PI * T.Radius * T.Radius * T.Radius;
+	Out.Kind = T.Kind; Out.X = T.Center.X; Out.Y = T.Center.Y; Out.Radius = T.Radius;
 	if (T.Kind == ESandTool::Dig)
 	{
 		const float V = FMath::Min(T.Strength * Hemi, HandCapM3 - HandM3);   // 손이 차면 더 못 판다 (M2 와 같음)
-		if (V <= 0.f) { return; }
-		Grid->QueueBedStamp(T.Center.X, T.Center.Y, T.Radius, -V);
-		HandM3 += V; DugM3 += V;
-	}
-	else if (T.Kind == ESandTool::Pile && Sand && bPileParticles)
-	{
-		// M4 T1 — 쌓기 = 입자 (M2 경로). 판 모래 부피를 입자 D³ 단위로 꺼내 무덤 풀에서 놓는다 (T5 환원과 같은 부피 정의)
-		const float Rcm = Sand->GetParams().Radius, PV = FMath::Cube(2.f * Rcm / 100.f);
-		const int32 N = FMath::Min(FMath::RoundToInt(T.Strength), FMath::FloorToInt(HandM3 / PV));
-		if (N <= 0) { return; }
-		// 놓을 높이 = 처음 바닥과 반지름 안 입자 꼭대기 중 높은 쪽 (지난 위치 리드백 + 이번 프레임에 이미 놓은 몫). 낮으면 겹쳐 튀고, 높으면 떨어질 뿐
-		const FVector2f Ccm(T.Center.X * 100.f, T.Center.Y * 100.f);
-		const float Rr = T.Radius * 100.f;
-		float Top = 100.f * BedAt(BCorner, T.Center.X, T.Center.Y);
-		const bool bPrev = PrevSandPos.Num() == SandPos.Num();
-		for (int32 i = 0; i < SandPos.Num(); ++i)
-		{
-			const FVector4f& X = SandPos[i];
-			if (SandPool::IsGrave(FVector3f(X))) { continue; }
-			if (bPrev && FMath::Abs(X.Z - PrevSandPos[i].Z) > 0.5f * Rcm) { continue; }   // 떨어지는 중인 입자는 바닥이 아니다 (방금 놓은 것 위에 또 놓아 공중 기둥이 선다)
-			if (FVector2f::DistSquared(FVector2f(X.X, X.Y), Ccm) <= Rr * Rr) { Top = FMath::Max(Top, X.Z + Rcm); }
-		}
-		float& Extra = PileStackCm.FindOrAdd(FIntPoint(FMath::RoundToInt(Ccm.X / Rr), FMath::RoundToInt(Ccm.Y / Rr)));
-		FSandToolStamp S = T;
-		S.Center = FVector3f(Ccm.X, Ccm.Y, Top + Extra);
-		S.Radius = Rr;
-		S.Strength = (float)N;
-		Sand->QueuePileOutside(S, PileW);
-		Extra += 2.f * Rcm * N / FMath::Max(1.f, UE_PI * Rr * Rr / FMath::Square(2.f * Rcm));   // 같은 프레임 다음 스탬프는 그 위에
-		HandM3 -= N * PV; PiledM3 += N * PV;
+		if (V <= 0.f) { return false; }
+		HandM3 += V; Out.Volume = -V;
 	}
 	else if (T.Kind == ESandTool::Pile)
 	{
 		const float V = FMath::Min(T.Strength * 4.19e-3f / 600.f, HandM3);   // 입자 하나 = 손 용량 600 입자 ≈ 반지름 10 cm 구 (m2-plan)
-		if (V <= 0.f) { return; }
-		Grid->QueueBedStamp(T.Center.X, T.Center.Y, T.Radius, V);
-		HandM3 -= V; PiledM3 += V;
+		if (V <= 0.f) { return false; }
+		HandM3 -= V; Out.Volume = V;
 	}
 	else
 	{
-		const float V = T.WetAdd * 0.4f * Hemi;
-		Grid->QueueWaterStamp(T.Center.X, T.Center.Y, T.Radius, V);
-		ToolWaterM3 += V;
+		Out.Volume = T.WetAdd * 0.4f * Hemi;
 	}
+	return true;
+}
+
+void USandWavesSubsystem::ApplyResolved(const FSandResolvedStamp& S)
+{
+	if (S.Kind == ESandTool::Pour) { Grid->QueueWaterStamp(S.X, S.Y, S.Radius, S.Volume); ToolWaterM3 += S.Volume; return; }
+	Grid->QueueBedStamp(S.X, S.Y, S.Radius, S.Volume);
+	if (S.Volume < 0.f) { DugM3 += -S.Volume; } else { PiledM3 += S.Volume; }
+}
+
+void USandWavesSubsystem::ApplyPileParticles(const FSandToolStamp& T)
+{
+	// M4 T1 — 쌓기 = 입자 (M2 경로). 판 모래 부피를 입자 D³ 단위로 꺼내 무덤 풀에서 놓는다 (T5 환원과 같은 부피 정의)
+	const float Rcm = Sand->GetParams().Radius, PV = FMath::Cube(2.f * Rcm / 100.f);
+	const int32 N = FMath::Min(FMath::RoundToInt(T.Strength), FMath::FloorToInt(HandM3 / PV));
+	if (N <= 0) { return; }
+	// 놓을 높이 = 처음 바닥과 반지름 안 입자 꼭대기 중 높은 쪽 (지난 위치 리드백 + 이번 프레임에 이미 놓은 몫). 낮으면 겹쳐 튀고, 높으면 떨어질 뿐
+	const FVector2f Ccm(T.Center.X * 100.f, T.Center.Y * 100.f);
+	const float Rr = T.Radius * 100.f;
+	float Top = 100.f * BedAt(BCorner, T.Center.X, T.Center.Y);
+	const bool bPrev = PrevSandPos.Num() == SandPos.Num();
+	for (int32 i = 0; i < SandPos.Num(); ++i)
+	{
+		const FVector4f& X = SandPos[i];
+		if (SandPool::IsGrave(FVector3f(X))) { continue; }
+		if (bPrev && FMath::Abs(X.Z - PrevSandPos[i].Z) > 0.5f * Rcm) { continue; }   // 떨어지는 중인 입자는 바닥이 아니다 (방금 놓은 것 위에 또 놓아 공중 기둥이 선다)
+		if (FVector2f::DistSquared(FVector2f(X.X, X.Y), Ccm) <= Rr * Rr) { Top = FMath::Max(Top, X.Z + Rcm); }
+	}
+	float& Extra = PileStackCm.FindOrAdd(FIntPoint(FMath::RoundToInt(Ccm.X / Rr), FMath::RoundToInt(Ccm.Y / Rr)));
+	FSandToolStamp S = T;
+	S.Center = FVector3f(Ccm.X, Ccm.Y, Top + Extra);
+	S.Radius = Rr;
+	S.Strength = (float)N;
+	Sand->QueuePileOutside(S, PileW);
+	Extra += 2.f * Rcm * N / FMath::Max(1.f, UE_PI * Rr * Rr / FMath::Square(2.f * Rcm));   // 같은 프레임 다음 스탬프는 그 위에
+	HandM3 -= N * PV; PiledM3 += N * PV;
 }
 
 void USandWavesSubsystem::Scoop(const FVector2f& XY, const FVector2f& Dir)
@@ -791,8 +849,14 @@ void USandWavesSubsystem::Scoop(const FVector2f& XY, const FVector2f& Dir)
 
 void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 {
-	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp)) { BrushR = FMath::Min(0.8f, BrushR * 1.15f); }
-	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { BrushR = FMath::Max(2.f * FMath::Max(Dx, Dy), BrushR / 1.15f); }   // 칸 두 개 아래는 격자가 못 그린다 (굵은 쪽 칸 기준)
+	const ABayPlayerController* BPC = Cast<ABayPlayerController>(PC);   // ui-01a: 입력 묶음. 아니면 예전 키 폴링
+	const int32 Steps = BPC ? BPC->GetFrame().BrushSteps : 0;
+	const bool bUp = BPC ? Steps > 0 : PC->WasInputKeyJustPressed(EKeys::MouseScrollUp), bDown = BPC ? Steps < 0 : PC->WasInputKeyJustPressed(EKeys::MouseScrollDown);
+	for (int32 k = 0; k < FMath::Max(1, FMath::Abs(Steps)); ++k)   // 휠 · 십자 누른 횟수만큼
+	{
+		if (bUp) { BrushR = FMath::Min(0.8f, BrushR * 1.15f); }
+		if (bDown) { BrushR = FMath::Max(2.f * FMath::Max(Dx, Dy), BrushR / 1.15f); }   // 칸 두 개 아래는 격자가 못 그린다 (굵은 쪽 칸 기준)
+	}
 	int32 Tool = -1;
 	FVector2f XY = FVector2f::ZeroVector;
 	float Z = 0.f;
@@ -804,6 +868,19 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 		Tool = SimTime >= 20.f && SimTime < 25.f ? 0 : SimTime >= 25.f && SimTime < 30.f ? 1 : SimTime >= 30.f && SimTime < 33.f ? 2 : -1;
 		Z = BCorner[FMath::RoundToInt(XY.Y / Dy) * (NX + 1) + FMath::RoundToInt(XY.X / Dx)];
 		bHit = true;
+	}
+	else if (BPC && ShotPath.IsEmpty())   // ui-01a: 입력 묶음 — 주 / 보조 깊이 > 0.15 면 그 동작 (둘 다면 주), 지금 도구의 시뮬 도구로
+	{
+		const FBayInputFrame& F = BPC->GetFrame();
+		FVector O, Dir;
+		if (F.bAimValid && BPC->DeprojectScreenPositionToWorld((float)F.AimScreen.X, (float)F.AimScreen.Y, O, Dir)) { bHit = PickBed(O, Dir, XY, Z); }
+		const bool bP = F.PrimaryDepth > BayActionDepthMin, bS = F.SecondaryDepth > BayActionDepthMin;
+		ESandTool Sim = ESandTool::Dig;
+		if ((bP || bS) && BayToolToSim(BPC->Tools.Current, bP ? EBayAction::Primary : EBayAction::Secondary, Sim))
+		{
+			Tool = Sim == ESandTool::Dig ? 0 : Sim == ESandTool::Pile ? 1 : 2;
+			Mul = BayStrengthMul(F.bAnalog, bP ? F.PrimaryDepth : F.SecondaryDepth, F.bBoost);
+		}
 	}
 	else if (ShotPath.IsEmpty())   // 자동 측정 (스크린샷 실행) 은 마우스를 안 봄 — 커서 원 (CompositeDebugPrimitives ~0.2 ms) · 클릭이 측정을 흔들었다 (perf-01 p9)
 	{
@@ -845,7 +922,8 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 			if (Tool == 0) { T.Kind = ESandTool::Dig; T.Strength = 0.02f * Mul / K; }
 			else if (Tool == 1) { T.Kind = ESandTool::Pile; T.Radius = FMath::Max(2.f * FMath::Max(Dx, Dy), 0.4f * BrushR); T.Strength = (bPileParticles ? 4.f : 40.f) * Mul / K; }   // 입자 쌓기 = M2 놀이와 같은 프레임당 4 개 (한 번에 기둥이 서지 않게)
 			else { T.Kind = ESandTool::Pour; T.WetAdd = 0.02f * Mul / K; }
-			ApplyStamp(T);
+			if (Net) { FSandResolvedStamp R; if (ResolveStamp(T, R)) { ApplyResolved(R); Net->SubmitStamp(R); } }   // mp-01 ① — 로컬 즉시 적용 + 중계
+			else { ApplyStamp(T); }
 		}
 	}
 	LastTool = bHit ? Tool : -1;
@@ -867,10 +945,12 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 			DrawDebugLine(GetWorld(), At(-B * FMath::Pow(1.f - T0 * T0, 1.f / 6.f), A * T0), At(-B * FMath::Pow(1.f - T1 * T1, 1.f / 6.f), A * T1), Cs, false, -1.f, SDPG_Foreground, 0.6f);
 		}
 	}
-	if (GEngine)
+	if (GEngine && DevHudOn())
 	{
 		const int32 Fill = FMath::Clamp(FMath::RoundToInt(20.f * HandM3 / HandCapM3), 0, 20);
-		GEngine->AddOnScreenDebugMessage(2, 0.f, FColor::Green, FString::Printf(TEXT("좌 삽질 · 우 쌓기 · F 물붓기 · 휠 크기 %.0f cm · Shift ×3 · 손 [%s%s] %.1f L"), BrushR * 100.f, *FString::ChrN(Fill, TEXT('#')), *FString::ChrN(20 - Fill, TEXT('.')), HandM3 * 1e3f));
+		const FBayToolSlot* Slot = BPC ? &BayToolSlot(BPC->Tools.Current) : nullptr;
+		const FString Keys = Slot ? FString::Printf(TEXT("도구 %s (1–6) · 좌 %s · 우 %s"), *Slot->Name.ToString(), *Slot->ActionName[0].ToString(), *Slot->ActionName[1].ToString()) : FString(TEXT("좌 파기 · 우 쌓기 · F 물붓기"));
+		GEngine->AddOnScreenDebugMessage(2, 0.f, FColor::Green, FString::Printf(TEXT("%s · 휠 반지름 %.0f cm · Shift ×3 · 손 [%s%s] %.1f L"), *Keys, BrushR * 100.f, *FString::ChrN(Fill, TEXT('#')), *FString::ChrN(20 - Fill, TEXT('.')), HandM3 * 1e3f));
 	}
 }
 
@@ -1294,23 +1374,38 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 		if (SandComp) { SandComp->SetCastShadow((Sm & 8) != 0); }
 	}
 	const bool bAuto = !ShotPath.IsEmpty();
-	const float Dt = bAuto ? 1.f / 60.f : FMath::Min(DeltaTime, 1.f / 30.f);   // 자동 시험은 고정 (프레임 속도와 무관하게 같은 장면)
-	if (!bAuto) { UpdateCamera(PC, Dt); }
-	Sky.Tick(*World, Dt);
-	UpdateTools(PC, PC->IsInputKeyDown(EKeys::LeftShift) ? 3.f : 1.f);
-	if (UEnvironmentClock* Env = World->GetSubsystem<UEnvironmentClock>())
+	float Dt = bAuto ? 1.f / 60.f : FMath::Min(DeltaTime, 1.f / 30.f);   // 자동 시험은 고정 (프레임 속도와 무관하게 같은 장면)
+	if (Net)   // mp-01 ③ — 클라이언트 시간 보정: 배율은 1/30 상한 뒤에 (5-4) · 접속 때 한 번 방장 시간으로
 	{
-		// M5 E1: 시계가 조석 수위를 정하고 두 격자의 정지 수위 · 경계 기준 수위를 옮긴다 (m5-plan E1). 조석 끔이면 0 — 예전과 같음
-		Env->Clock().Advance(Dt);
-		const float Tide = (float)Env->Clock().TideOffset();
-		if (GridOuter.IsValid()) { GridOuter->SetTide(Tide); }
-		Grid->SetTide(Tide);
+		Dt *= Net->TimeScale();
+		float J = 0.f;
+		if (Net->TakeTimeJump(J)) { Grid->SetSimTime(J); if (GridOuter.IsValid()) { GridOuter->SetSimTime(J); } }
 	}
-	if (GridOuter.IsValid()) { GridOuter->Advance(Dt, 64); }   // 바깥 먼저 (안쪽 경계가 이 프레임 끝 값을 쓴다)
-	Grid->Advance(Dt, 64);
-	UpdateSand();   // M4 T1: 격자 다음 (이번 프레임 바닥 위에서)
-	UpdateSwash();
-	if (GEngine)
+	if (!bAuto) { UpdateCamera(PC, Dt); }
+	// ui-01a t5: 메뉴 · 확인창이 떠 있으면 시뮬 멈춤 (하늘 · 도구 · 격자 · 모래 · 물가 건너뜀, 화면은 마지막 그대로). UI 없는 실행은 늘 false
+	const bool bRun = !bSimPaused;
+	if (bRun)
+	{
+		Sky.Tick(*World, Dt);
+		UpdateTools(PC, PC->IsInputKeyDown(EKeys::LeftShift) ? 3.f : 1.f);
+		if (UEnvironmentClock* Env = World->GetSubsystem<UEnvironmentClock>())
+		{
+			// M5 E1: 시계가 조석 수위를 정하고 두 격자의 정지 수위 · 경계 기준 수위를 옮긴다 (m5-plan E1). 조석 끔이면 0 — 예전과 같음
+			Env->Clock().Advance(Dt);
+			const float Tide = (float)Env->Clock().TideOffset();
+			if (GridOuter.IsValid()) { GridOuter->SetTide(Tide); }
+			Grid->SetTide(Tide);
+		}
+		if (GridOuter.IsValid()) { GridOuter->Advance(Dt, 64); }   // 바깥 먼저 (안쪽 경계가 이 프레임 끝 값을 쓴다)
+		Grid->Advance(Dt, 64);
+	}
+	if (Net) { Net->Tick(SimTime, Dt); }   // mp-01 ② (멈춘 동안에도 접속 · 메시지는 돈다)
+	if (bRun)
+	{
+		UpdateSand();   // M4 T1: 격자 다음 (이번 프레임 바닥 위에서)
+		UpdateSwash();
+	}
+	if (GEngine && DevHudOn())
 	{
 		GEngine->AddOnScreenDebugMessage(1, 0.f, FColor::White, FString::Printf(TEXT("파도 %.1fs · Hs %.2fm · 격자 GPU %.2f ms (서브스텝 %d) · 가운데 끌기 둘러보기 · WASDQE (Shift 빠르게)"), SimTime, Hs, Grid->LastGpuMs(), Grid->GetLastSubsteps()));
 	}

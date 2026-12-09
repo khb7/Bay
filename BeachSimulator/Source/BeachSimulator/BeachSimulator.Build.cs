@@ -10,11 +10,9 @@ public class BeachSimulator : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput" });
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "SandGpu", "RenderCore", "RHI", "ProceduralMeshComponent" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "SandGpu", "RenderCore", "RHI", "ProceduralMeshComponent",
+			"Slate", "SlateCore", "UMG", "CommonUI", "CommonInput" });
 
-		// Uncomment if you are using Slate UI
-		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
-		
 		// Uncomment if you are using online features
 		// PrivateDependencyModuleNames.Add("OnlineSubsystem");
 
