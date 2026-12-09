@@ -68,6 +68,9 @@ float GwK;               // 투수 계수 (m/s)
 float GwPsi;             // 습윤 전선 흡인 ψ (m)
 float GwNe;              // 유효 공극률
 float GwZaq;             // 대수층 바닥 (m)
+uint  GwFixMask;         // M5 E2 고정 수두: 1 = x 첫 칸 GwFixL, 2 = 끝 칸 GwFixR (마른 칸에만)
+float GwFixL;
+float GwFixR;
 StructuredBuffer<float2>   GwRO;   // (η_gw 지하수면, δ 습윤 전선 깊이)
 RWStructuredBuffer<float2> GwRW;
 StructuredBuffer<float>    GwQRO;  // 칸 Darcy 순유입 (m/s)
@@ -1315,6 +1318,8 @@ void GwApplyCS(uint3 Tid : SV_DispatchThreadID)
 		}
 		else { G.y = 0.f; }
 		if (G.x > B) { U.x += GwNe * (G.x - B); G.x = B; }
+		if ((GwFixMask & 1u) != 0u && i == 0u) { G = float2(min(GwFixL, B), 0.f); }            // M5 E2 Dirichlet (질량은 경계 밖과 주고받음)
+		if ((GwFixMask & 2u) != 0u && i == NX - 1u) { G = float2(min(GwFixR, B), 0.f); }
 	}
 	const float hn = U.x - B;
 	if (h > HDry && hn < h) { U.yz *= max(hn, 0.f) / h; }

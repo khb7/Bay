@@ -679,6 +679,67 @@ namespace
 		UE_LOG(LogSandGrid, Display, TEXT("T6 3 s 뒤: Σb 차 %.3e L · Σh 차 %.3e L · 유한 %d"), (B4 - B3) * 1e3, (H4 - H3) * 1e3, FMath::IsFinite(B4 + H4) ? 1 : 0);
 	}
 
+	// M5 E2 ⓪ 지하수 조석 해석 시험 (papers D-M5-7, Raubenheimer 1999 식 3 · Nielsen 1990): 마른 평평 모래 (지표와 연결 없음),
+	// x 첫 칸 지하수면 = A cos ωt (Dirichlet), D 일정 → 선형 Boussinesq 해 η = A e^{−kx} cos(ωt − kx), k = √(n_e ω / 2KD).
+	// Torrey Pines 값 K 7e-4 · n_e 0.215 · D 4.7 m · M2. A 5 cm (μ = A/D 0.01 — 비선형 overheight A²/4D 0.13 mm)
+	void GpuGwTide(double Dx)
+	{
+		const double K = 7e-4, Ne = 0.215, D = 4.7, A = 0.05, Tp = 12.42 * 3600.0, W = 2.0 * PI / Tp;
+		const double Kw = FMath::Sqrt(Ne * W / (2.0 * K * D)), Len = 150.0;   // 10 L — 끝 벽 반사 e^{−20}
+		const int32 NX = FMath::RoundToInt(Len / Dx), NY = 4;
+		FSandGridGpuInit In = GroundGrid(NX, NY, Dx, [](double) { return 10.0; });
+		In.GwK = (float)K; In.GwNe = (float)Ne; In.GwZaqSet = (float)-D;
+		In.GwInit.SetNum(NX * NY);
+		for (int32 j = 0; j < NY; ++j) for (int32 i = 0; i < NX; ++i) { const double x = i * Dx; In.GwInit[j * NX + i] = (float)(A * FMath::Exp(-Kw * x) * FMath::Cos(Kw * x)); }   // t = 0 해 — 시작 과도 없음
+		// 양해 안정 Δt ≤ n_e Δx² / (4 K h) 의 절반, 30 s 상한. 한 주기 = NC 토막 (토막 안 경계값 고정 = 토막 가운데 값)
+		const double DtLim = Ne * Dx * Dx / (4.0 * K * (D + A));
+		const int32 NC = 744; const double Chunk = Tp / NC;
+		const int32 Ns = FMath::Max(1, FMath::CeilToInt(Chunk / FMath::Min(0.5 * DtLim, 30.0)));
+		const double Dt = Chunk / Ns;
+		FSandGridGpu G; G.Init(In);
+		TArray<double> C, S, M; C.Init(0.0, NX); S.Init(0.0, NX); M.Init(0.0, NX);
+		TArray<FVector2f> Gw;
+		const int32 NPer = 3;
+		const double Wall0 = FPlatformTime::Seconds();
+		for (int32 n = 0; n < NPer * NC; ++n)
+		{
+			const double Tm = (n + 0.5) * Chunk, T1 = (n + 1) * Chunk;
+			G.SetGwFix((float)(A * FMath::Cos(W * Tm)), NAN);
+			G.StepFixed((float)Dt, Ns);
+			if (n < (NPer - 1) * NC) { continue; }
+			G.DownloadGround(Gw);
+			for (int32 i = 0; i < NX; ++i) { const double e = Gw[NX + i].X; C[i] += e * FMath::Cos(W * T1); S[i] += e * FMath::Sin(W * T1); M[i] += e / NC; }
+		}
+		// 칸별 진폭 · 위상 → 경계 칸 (i = 0) 기준 비 · 지연
+		auto Amp = [&](int32 i) { return 2.0 / NC * FMath::Sqrt(C[i] * C[i] + S[i] * S[i]); };
+		auto Ph = [&](int32 i) { return FMath::Atan2(S[i], C[i]); };
+		const double A0 = Amp(0), P0 = Ph(0);
+		double Sx = 0, Sxx = 0, Sa = 0, Sxa = 0, Sp = 0, Sxp = 0; int32 Nf = 0; double PrevLag = 0.0, Unwrap = 0.0;
+		FString Line;
+		for (int32 i = 0; i < NX; ++i)
+		{
+			const double x = i * Dx;
+			double Lag = Ph(i) - P0 + Unwrap;
+			while (Lag - PrevLag > PI) { Lag -= 2 * PI; Unwrap -= 2 * PI; }
+			while (Lag - PrevLag < -PI) { Lag += 2 * PI; Unwrap += 2 * PI; }
+			PrevLag = Lag;
+			if (x > 0.0 && x <= 4.0 / Kw) { const double La = -FMath::Loge(Amp(i) / A0); Sx += x; Sxx += x * x; Sa += La; Sxa += x * La; Sp += Lag; Sxp += x * Lag; ++Nf; }
+			for (int32 m = 1; m <= 4; ++m)
+			{
+				if (FMath::Abs(x - m / Kw) < 0.5 * Dx)
+				{
+					Line += FString::Printf(TEXT(" | %dL x %.1f m: 진폭비 %.4f (이론 %.4f, %+.2f%%) · 지연 %.1f° (이론 %.1f°)"), m, x, Amp(i) / A0, FMath::Exp(-Kw * x),
+						100.0 * (Amp(i) / A0 / FMath::Exp(-Kw * x) - 1.0), FMath::RadiansToDegrees(Lag), FMath::RadiansToDegrees(Kw * x));
+				}
+			}
+		}
+		// 원점 지나는 회귀 (x = 0 에서 ln 비 0 · 지연 0) — k_R · k_I
+		const double KR = Sxa / Sxx, KI = Sxp / Sxx;
+		const int32 I3 = FMath::Min(NX - 1, FMath::RoundToInt(3.0 / Kw / Dx));
+		UE_LOG(LogSandGrid, Display, TEXT("E2 ⓪ 지하수 조석 해석 Δx %.2f m · Δt %.2f s (한계 %.2f) · %d 칸 · 벽시계 %.0f s: k 이론 %.5f · k_R %.5f (%+.2f%%) · k_I %.5f (%+.2f%%) · 3L 평균 상승 %.2f mm (비선형 이론 ≈ %.2f)%s"),
+			Dx, Dt, DtLim, NX, FPlatformTime::Seconds() - Wall0, Kw, KR, 100.0 * (KR / Kw - 1.0), KI, 100.0 * (KI / Kw - 1.0), 1e3 * (M[I3] - M[0]), 1e3 * A * A / (4.0 * D), *Line);
+	}
+
 	void GpuShovel(bool bDiag)
 	{
 		// 삽 한 번 (QueueBedShovel): 판 부피 = 돌려준 값 · 모양 = 날 (45° 방향) · 사태 뒤 모양 (4 / 8 이웃). 마른 평지, 칸 5 cm
@@ -880,6 +941,7 @@ int32 RunSandGridGpuTest(const FString& Params)
 	FParse::Value(*Params, TEXT("gridmanning="), GOpt.N);
 	if (FParse::Param(*Params, TEXT("gridground"))) { GpuGround(); return 0; }
 	if (FParse::Param(*Params, TEXT("gridtool"))) { GpuTool(); return 0; }
+	if (FParse::Param(*Params, TEXT("gridgwtide"))) { GpuGwTide(2.5); GpuGwTide(1.0); GpuGwTide(0.25); return 0; }
 	if (FParse::Param(*Params, TEXT("gridshovel"))) { GpuShovel(false); GpuShovel(true); return 0; }
 	if (FParse::Param(*Params, TEXT("gridstruct"))) { GpuStruct(); return 0; }
 	if (FParse::Param(*Params, TEXT("gridload"))) { GpuLoad(); return 0; }

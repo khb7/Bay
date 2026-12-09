@@ -209,6 +209,9 @@ BEGIN_SHADER_PARAMETER_STRUCT(FSandGridParams, )
 	SHADER_PARAMETER(float, GwPsi)
 	SHADER_PARAMETER(float, GwNe)
 	SHADER_PARAMETER(float, GwZaq)
+	SHADER_PARAMETER(uint32, GwFixMask)
+	SHADER_PARAMETER(float, GwFixL)
+	SHADER_PARAMETER(float, GwFixR)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float2>, GwRO)
 	SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<float2>, GwRW)
 	SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float>, GwQRO)
@@ -697,7 +700,7 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 	{
 		float Bmin = BC.Num() ? BC[0] : 0.f;
 		for (float V : BC) { Bmin = FMath::Min(Bmin, V); }
-		S->GwZaq = Bmin - 1.f;
+		S->GwZaq = FMath::IsNaN(In.GwZaqSet) ? Bmin - 1.f : In.GwZaqSet;
 		for (int32 j = 0; j < NY; ++j)
 		for (int32 i = 0; i < NX; ++i)
 		{
@@ -1108,6 +1111,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 				B.SedThc = 0.30f / (1.f + 1.2f * Ds) + 0.055f * (1.f - FMath::Exp(-0.020f * Ds));
 			}
 			B.bGround = P.bGround ? 1u : 0u; B.GwK = P.GwK; B.GwPsi = P.GwPsi; B.GwNe = P.GwNe; B.GwZaq = S->GwZaq;
+			B.GwFixMask = (FMath::IsNaN(P.GwFixL) ? 0u : 1u) | (FMath::IsNaN(P.GwFixR) ? 0u : 2u); B.GwFixL = FMath::IsNaN(P.GwFixL) ? 0.f : P.GwFixL; B.GwFixR = FMath::IsNaN(P.GwFixR) ? 0.f : P.GwFixR;
 			FRDGBufferRef GwB = GraphBuilder.RegisterExternalBuffer(S->Gw), GwQB = GraphBuilder.RegisterExternalBuffer(S->GwQ);
 			B.bNest = OS ? 1u : 0u; B.NestNY = OS ? OP.NY : 1u; B.NestDy = OS ? OP.Dy : 1.f;
 			B.NestARO = GraphBuilder.CreateSRV(NA); B.NestBRO = GraphBuilder.CreateSRV(NB);

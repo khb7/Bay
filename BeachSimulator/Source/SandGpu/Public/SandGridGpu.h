@@ -50,6 +50,8 @@ struct FSandGridGpuInit
 	float GwK = 5e-4f;              // 투수 계수 m/s (중사, papers D-M3-12)
 	float GwPsi = 0.05f;            // 습윤 전선 흡인 m (Rawls 1983 모래)
 	float GwNe = 0.3f;              // 유효 공극률
+	float GwZaqSet = NAN;           // M5 E2 대수층 바닥 z (m) 지정 — NaN 이면 최저 바닥 − 1 m
+	float GwFixL = NAN, GwFixR = NAN;   // M5 E2 지하수면 고정 수두 (Dirichlet, m): x 첫 칸 · 끝 칸 — NaN 이면 무유량. 마른 (지표와 연결 안 된) 칸에만. 실행 중 SetGwFix
 	// T4a 모래 (m3-plan T4, papers D-M3-23): MPM 소류사 + Exner (꼭짓점 바닥) + 사태. 서브스텝 끝 약결합
 	bool  bMorph = false;
 	float SedD50 = 2.5e-4f;         // m
@@ -100,6 +102,8 @@ public:
 	 *  흡수 경계 (리만) 의 기준 수위가 조석을 따라가고 입사파는 그 위에 얹힌다 (FUNWAVE TIDAL_BC_GEN_ABS 꼴). 쇄파 · 분산 · TKE 의 정지 수심도 같이 */
 	void SetTide(float Offset) { Params.SeaLevel = TideBaseSea + Offset; Params.BoundaryDepth = TideBaseDepth + Offset; }
 	float GetSeaLevel() const { return Params.SeaLevel; }
+	/** M5 E2 지하수 고정 수두 (x 첫 칸 · 끝 칸, NaN = 무유량) — 다음 Advance / StepFixed 부터 */
+	void SetGwFix(float L, float R) { Params.GwFixL = L; Params.GwFixR = R; }
 	/** 고정 Δt 로 NumSteps 서브스텝 (CPU 대조용) */
 	void StepFixed(float Dt, int32 NumSteps);
 	/** 적응 Δt (CFL) 로 FrameTime 만큼, 최대 MaxSub 서브스텝. Δt 는 GPU 가 정한다 (기다리지 않음). 쓴 시간은 Download 의 SimTime */
