@@ -84,6 +84,8 @@ struct FSandGridGpuInit
 
 /** ui-02 t1 상태 묶음 크기 — 한 슬롯 (= 내려받는 버퍼 바이트 합) */
 struct FSandGridSnapshotInfo { int32 NumBuffers = 0; int64 Bytes = 0; };
+/** PollState 결과 — Failed: 그 요청은 끝 (Out 비움, 묶음 없음 — 다시 RequestState) */
+enum class ESandStatePoll : uint8 { Pending, Ready, Failed };
 
 class SANDGPU_API FSandGridGpu
 {
@@ -171,13 +173,14 @@ public:
 	/** GPU 슬롯 Count 칸 잡기 → 실제 잡은 칸 수 (VRAM 예산 r.SandGrid.SnapMB · 전용 VRAM 1/8 넘으면 적게). 다시 부르면 예전 슬롯은 버린다 */
 	int32 AllocSnapshotSlots(int32 Count);
 	void FreeSnapshotSlots();
-	/** 지금까지 넣은 Run 끝 상태 → 슬롯 (GPU→GPU 복사). 아직 안 돈 스탬프는 슬롯에 안 들어간다 (되돌리기 = 누르기 전) */
-	void CaptureSlot(int32 Slot);
+	/** 지금까지 넣은 Run 끝 상태 → 슬롯 (GPU→GPU 복사). 뜨기는 Run 직후에만 — 아직 안 돈 스탬프 · 바닥 패치 · 시간 맞춤이 있거나 슬롯이 없으면 거부 (false, 로그) */
+	bool CaptureSlot(int32 Slot);
 	/** 슬롯 → 상태 (다음 Run 부터). 쌓인 스탬프 · 바닥 패치 · 시간 맞춤은 버린다 */
 	void RestoreSlot(int32 Slot);
-	/** 상태 묶음 비동기 내려받기 — 요청 후 다음 Tick 들에서 Poll (게임 스레드 안 막음). 진행 중이면 무시 */
-	void RequestState();
-	bool PollState(TArray<uint8>& Out);
+	/** 상태 묶음 비동기 내려받기 — 요청 후 다음 Tick 들에서 Poll (게임 스레드 안 막음). 거부 (false, 로그): 진행 중 · 아직 안 돈 스탬프 · 패치 · 시간 맞춤 */
+	bool RequestState();
+	/** Ready 면 Out = 묶음. Failed (readback Lock 실패) 면 Out 비움 · 요청 끝 — 0 으로 채운 묶음은 절대 안 준다 */
+	ESandStatePoll PollState(TArray<uint8>& Out);
 	/** 상태 묶음 올리기 — 머리 (격자 크기 · 버퍼 이름 · 크기) 가 이 격자와 다르면 false + 이유, 상태 그대로. 다음 Run 부터 그 상태 */
 	bool UploadState(const TArray<uint8>& In, FString& OutErr);
 	/** 시험 · 진단용: 묶음 안 버퍼 하나의 바이트 (없으면 빈 view) */
@@ -186,6 +189,7 @@ public:
 private:
 	void Run(bool bFixed, float DtOrFrame, int32 NumSub);
 	void QueueStamp(float X, float Y, float Radius, float Volume, bool bWater);
+	bool HasPendingInput(const TCHAR* Who) const;   // ui-02 t1: 뜨기 거부 판정 (로그)
 	TArray<FVector4f> PendingStamps;
 	float PendingSetTime = -1.f;
 	TMap<int32, float> PendingBedPatch;   // mp-01: 꼭짓점 번호 → 덮어쓸 바닥 (m)

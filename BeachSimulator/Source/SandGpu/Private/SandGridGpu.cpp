@@ -475,7 +475,7 @@ struct FSandGridGpu::FState
 	TArray<FSnapCpu> SnapCpu;                                 // 게임 스레드 (슬롯마다 CPU 상태)
 	TArray<TUniquePtr<FRHIGPUBufferReadback>> DlSt; TArray<uint32> DlStBytes; TArray<uint8> DlStHead; bool bDlStBusy = false;   // 렌더 스레드
 	bool bDlStWanted = false;                                 // 게임 스레드 (요청 ~ 받기)
-	FCriticalSection StLock; TArray<uint8> StReady; bool bStReady = false;
+	FCriticalSection StLock; TArray<uint8> StReady; bool bStReady = false, bStFailed = false;
 };
 
 namespace
@@ -1856,6 +1856,7 @@ void FSandGridGpu::FState::SnapList(const FSandGridGpuInit& P, TArray<FSnapEntry
 namespace
 {
 	TAutoConsoleVariable<int32> CVarSandGridSnapMB(TEXT("r.SandGrid.SnapMB"), 2048, TEXT("ui-02: 격자 하나의 스냅숏 슬롯 VRAM 예산 (MB) — 전용 VRAM 1/8 과 작은 쪽"), ECVF_Default);
+	TAutoConsoleVariable<int32> CVarSandGridStateFailTest(TEXT("r.SandGrid.StateFailTest"), 0, TEXT("ui-02 시험용: 1 이면 PollState 가 readback Lock 실패처럼 끝낸다 (-savetest PollFailNoBundle)"), ECVF_RenderThreadSafe);
 	constexpr uint32 GStMagic = 0x54534753u;   // "SGST"
 	constexpr int32 GStVersion = 1, GStNumCpu = 8;
 
@@ -1904,6 +1905,14 @@ namespace
 	}
 }
 
+bool FSandGridGpu::HasPendingInput(const TCHAR* Who) const
+{
+	// Global Constraints: 뜨기는 Run 직후에만 — 아직 안 돈 스탬프 · 바닥 패치 · 시간 맞춤이 있으면 그 상태는 묶음 · 슬롯에 안 맞는다
+	if (PendingStamps.Num() == 0 && PendingBedPatch.Num() == 0 && PendingSetTime < 0.f) { return false; }
+	UE_LOG(LogTemp, Warning, TEXT("SandGrid %s 거부: 아직 안 돈 스탬프 %d · 바닥 패치 %d · 시간 맞춤 %d — Run 뒤에 다시"), Who, PendingStamps.Num() / 2, PendingBedPatch.Num(), PendingSetTime >= 0.f ? 1 : 0);
+	return true;
+}
+
 FSandGridSnapshotInfo FSandGridGpu::SnapshotInfo() const
 {
 	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
@@ -1941,10 +1950,11 @@ void FSandGridGpu::FreeSnapshotSlots()
 	ENQUEUE_RENDER_COMMAND(SandGridSnapFree)([S](FRHICommandListImmediate&) { S->Snap.Empty(); });
 }
 
-void FSandGridGpu::CaptureSlot(int32 Slot)
+bool FSandGridGpu::CaptureSlot(int32 Slot)
 {
 	FState* S = State;
-	if (!S->SnapCpu.IsValidIndex(Slot)) { UE_LOG(LogTemp, Warning, TEXT("SandGrid CaptureSlot %d: 슬롯 없음 (%d 칸)"), Slot, S->SnapCpu.Num()); return; }
+	if (!S->SnapCpu.IsValidIndex(Slot)) { UE_LOG(LogTemp, Warning, TEXT("SandGrid CaptureSlot %d 거부: 슬롯 없음 (%d 칸)"), Slot, S->SnapCpu.Num()); return false; }
+	if (HasPendingInput(TEXT("CaptureSlot"))) { return false; }
 	SnapCpuIO(Params, TideBaseSea, TideBaseDepth, LastAMax, S->SnapCpu[Slot].V, false);
 	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
 	const uint64 Frame = GFrameCounter;
@@ -1959,6 +1969,7 @@ void FSandGridGpu::CaptureSlot(int32 Slot)
 			Sl.Sc.bNestPrimed = S->bNestPrimed; Sl.Sc.bSedIntPrev = S->bSedIntPrev; Sl.Sc.GwZaq = S->GwZaq;
 		});
 	});
+	return true;
 }
 
 void FSandGridGpu::RestoreSlot(int32 Slot)
@@ -1981,11 +1992,11 @@ void FSandGridGpu::RestoreSlot(int32 Slot)
 	});
 }
 
-void FSandGridGpu::RequestState()
+bool FSandGridGpu::RequestState()
 {
 	FState* S = State;
-	if (S->bDlStWanted) { return; }
-	if (PendingStamps.Num() > 0 || PendingBedPatch.Num() > 0 || PendingSetTime >= 0.f) { UE_LOG(LogTemp, Warning, TEXT("SandGrid RequestState: 아직 안 돈 스탬프 · 패치는 묶음에 안 들어감 (뜨기는 Run 직후에)")); }
+	if (S->bDlStWanted) { UE_LOG(LogTemp, Warning, TEXT("SandGrid RequestState 거부: 이전 요청 진행 중")); return false; }
+	if (HasPendingInput(TEXT("RequestState"))) { return false; }
 	S->bDlStWanted = true;
 	float Cpu[GStNumCpu]; SnapCpuIO(Params, TideBaseSea, TideBaseDepth, LastAMax, Cpu, false);
 	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
@@ -2014,33 +2025,49 @@ void FSandGridGpu::RequestState()
 			S->bDlStBusy = true;
 		});
 	});
+	return true;
 }
 
-bool FSandGridGpu::PollState(TArray<uint8>& Out)
+ESandStatePoll FSandGridGpu::PollState(TArray<uint8>& Out)
 {
 	FState* S = State;
 	{
 		FScopeLock Lk(&S->StLock);
-		if (S->bStReady) { Out = MoveTemp(S->StReady); S->StReady.Reset(); S->bStReady = false; S->bDlStWanted = false; return true; }
+		if (S->bStReady)
+		{
+			const bool bFail = S->bStFailed;
+			if (bFail) { Out.Reset(); } else { Out = MoveTemp(S->StReady); }
+			S->StReady.Reset(); S->bStReady = false; S->bStFailed = false; S->bDlStWanted = false;
+			return bFail ? ESandStatePoll::Failed : ESandStatePoll::Ready;
+		}
 	}
-	if (!S->bDlStWanted) { return false; }
+	if (!S->bDlStWanted) { return ESandStatePoll::Pending; }
 	ENQUEUE_RENDER_COMMAND(SandGridPollState)([S](FRHICommandListImmediate& RHICmdList)
 	{
 		if (!S->bDlStBusy) { return; }
 		for (const TUniquePtr<FRHIGPUBufferReadback>& R : S->DlSt) { if (!R->IsReady()) { return; } }   // 기다리지 않음 — 다음 Poll 에서
 		TArray<uint8> Buf = MoveTemp(S->DlStHead);
+		bool bFail = false;
+		const bool bForceFail = CVarSandGridStateFailTest.GetValueOnRenderThread() != 0;   // 시험용: Lock 실패 경로
 		for (int32 e = 0; e < S->DlSt.Num(); ++e)
 		{
 			const uint32 B = S->DlStBytes[e];
-			const int32 Off = Buf.AddUninitialized(B);
-			if (const void* Src = S->DlSt[e]->Lock(B)) { FMemory::Memcpy(Buf.GetData() + Off, Src, B); } else { FMemory::Memzero(Buf.GetData() + Off, B); UE_LOG(LogTemp, Error, TEXT("SandGrid PollState: 버퍼 %d Lock 실패 — 0 으로 채움"), e); }
+			const void* Src = S->DlSt[e]->Lock(B);
+			if (Src && !bForceFail && !bFail) { const int32 Off = Buf.AddUninitialized(B); FMemory::Memcpy(Buf.GetData() + Off, Src, B); }
+			else if (!bFail)
+			{
+				bFail = true;
+				if (bForceFail) { UE_LOG(LogTemp, Warning, TEXT("SandGrid PollState: r.SandGrid.StateFailTest — 이 요청은 실패 (묶음 안 줌)")); }   // 시험은 Error 로 커맨드릿 종료 코드를 바꾸지 않게
+				else { UE_LOG(LogTemp, Error, TEXT("SandGrid PollState: 버퍼 %d Lock 실패 — 이 요청은 실패 (묶음 안 줌)"), e); }
+			}
 			S->DlSt[e]->Unlock();
 		}
 		S->DlSt.Reset(); S->DlStBytes.Reset(); S->DlStHead.Reset(); S->bDlStBusy = false;
 		FScopeLock Lk(&S->StLock);
-		S->StReady = MoveTemp(Buf); S->bStReady = true;
+		if (bFail) { Buf.Reset(); }
+		S->StReady = MoveTemp(Buf); S->bStReady = true; S->bStFailed = bFail;
 	});
-	return false;
+	return ESandStatePoll::Pending;
 }
 
 bool FSandGridGpu::UploadState(const TArray<uint8>& In, FString& OutErr)

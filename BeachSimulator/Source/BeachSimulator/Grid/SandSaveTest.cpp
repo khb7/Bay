@@ -3,6 +3,7 @@
 
 #include "SandGridGpu.h"
 #include "RenderingThread.h"
+#include "HAL/IConsoleManager.h"
 #include "../Play/SandWaves.h"
 #include <algorithm>
 
@@ -80,13 +81,13 @@ namespace SandSaveTest
 		TUniquePtr<FPair> P = MakeUnique<FPair>();
 		const int32 nO = P->Outer.AllocSnapshotSlots(1), nI = P->Inner.AllocSnapshotSlots(1);
 		P->Step(600);
-		P->Outer.CaptureSlot(0); P->Inner.CaptureSlot(0);
+		const bool bCap = P->Outer.CaptureSlot(0) && P->Inner.CaptureSlot(0);
 		P->Step(300);
 		const FGrab AO = Grab(P->Outer), AI = Grab(P->Inner);
 		P->Outer.RestoreSlot(0); P->Inner.RestoreSlot(0);
 		P->Step(300);
-		FString Why = FString::Printf(TEXT("슬롯 %d/%d · "), nO, nI);
-		const bool bOk = nO == 1 && nI == 1 && SamePair(*P, AO, AI, Why);
+		FString Why = FString::Printf(TEXT("슬롯 %d/%d · 뜨기 %d · "), nO, nI, bCap);
+		const bool bOk = nO == 1 && nI == 1 && bCap && SamePair(*P, AO, AI, Why);
 		Report(TEXT("SlotRoundTrip"), bOk, Why);
 	}
 
@@ -131,8 +132,8 @@ namespace SandSaveTest
 		for (int32 n = 0; n < 2000 && !(bO && bI); ++n)
 		{
 			FlushRenderingCommands();
-			if (!bO) { bO = P.Outer.PollState(OutO); }
-			if (!bI) { bI = P.Inner.PollState(OutI); }
+			if (!bO) { bO = P.Outer.PollState(OutO) == ESandStatePoll::Ready; }
+			if (!bI) { bI = P.Inner.PollState(OutI) == ESandStatePoll::Ready; }
 			if (!(bO && bI)) { FPlatformProcess::Sleep(0.001f); }
 		}
 		return bO && bI;
@@ -209,7 +210,7 @@ namespace SandSaveTest
 		A.StepFixed(1e-3f, 20); B.StepFixed(1e-3f, 20); FlushRenderingCommands();
 		B.RequestState();
 		TArray<uint8> SB; bool bGot = false;
-		for (int32 n = 0; n < 2000 && !bGot; ++n) { FlushRenderingCommands(); bGot = B.PollState(SB); if (!bGot) { FPlatformProcess::Sleep(0.001f); } }
+		for (int32 n = 0; n < 2000 && !bGot; ++n) { FlushRenderingCommands(); bGot = B.PollState(SB) == ESandStatePoll::Ready; if (!bGot) { FPlatformProcess::Sleep(0.001f); } }
 		const FGrab G0 = Grab(A);
 		FString E1, E2;
 		const bool b1 = A.UploadState(SB, E1);
@@ -220,6 +221,60 @@ namespace SandSaveTest
 		FString Why = FString::Printf(TEXT("받음 %d · NX 다름 → %d (%s) · 잘린 묶음 → %d (%s) · "), bGot, b1, *E1, b2, *E2);
 		const bool bOk = bGot && !b1 && !b2 && !E1.IsEmpty() && !E2.IsEmpty() && Same(G0, G1, TEXT("A 그대로"), Why);
 		Report(TEXT("UploadRejectsWrongSize"), bOk, Why);
+	}
+
+	// 수정 1: readback Lock 실패 → Failed · 빈 Out (0 으로 채운 묶음 안 줌) · 요청 끝 (다시 요청하면 정상)
+	void PollFailNoBundle()
+	{
+		FSandGridGpu A; A.Init(DryGrid(64, 32)); A.StepFixed(1e-3f, 5); FlushRenderingCommands();
+		IConsoleVariable* Cv = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SandGrid.StateFailTest"));
+		auto Poll = [&A](TArray<uint8>& Out)
+		{
+			ESandStatePoll R = ESandStatePoll::Pending;
+			for (int32 n = 0; n < 2000 && R == ESandStatePoll::Pending; ++n) { FlushRenderingCommands(); R = A.PollState(Out); if (R == ESandStatePoll::Pending) { FPlatformProcess::Sleep(0.001f); } }
+			return R;
+		};
+		if (Cv) { Cv->Set(1, ECVF_SetByCode); }
+		const bool bReq1 = A.RequestState();
+		TArray<uint8> Out1 = { 1, 2, 3 };
+		const ESandStatePoll R1 = Poll(Out1);
+		if (Cv) { Cv->Set(0, ECVF_SetByCode); }
+		FlushRenderingCommands();
+		const bool bReq2 = A.RequestState();   // 실패로 끝났으니 새 요청 받음
+		TArray<uint8> Out2;
+		const ESandStatePoll R2 = Poll(Out2);
+		FString E;
+		const bool bUp = R2 == ESandStatePoll::Ready && A.UploadState(Out2, E);
+		const FString Why = FString::Printf(TEXT("cvar %d · 요청 %d → %d (0 Pending 1 Ready 2 Failed) · Out %d B · 다시 요청 %d → %d · %d B · 올림 %d %s"), Cv != nullptr, bReq1, (int32)R1, Out1.Num(), bReq2, (int32)R2, Out2.Num(), bUp, *E);
+		Report(TEXT("PollFailNoBundle"), Cv && bReq1 && R1 == ESandStatePoll::Failed && Out1.Num() == 0 && bReq2 && R2 == ESandStatePoll::Ready && Out2.Num() > 0 && bUp, Why);
+	}
+
+	// 수정 2: 아직 안 돈 스탬프가 있으면 CaptureSlot · RequestState 거부 (false), 상태 · 슬롯 그대로. Run 뒤엔 받음
+	void PendingRefused()
+	{
+		FSandGridGpu A; A.Init(DryGrid(64, 32));
+		const int32 nS = A.AllocSnapshotSlots(1);
+		A.StepFixed(1e-3f, 5); FlushRenderingCommands();
+		const bool bCap0 = A.CaptureSlot(0);   // 깨끗한 상태 (스탬프 전) 를 슬롯에
+		A.StepFixed(1e-3f, 5); FlushRenderingCommands();
+		const FGrab G0 = Grab(A);
+		A.QueueBedStamp(1.6f, 0.8f, 0.2f, 1e-3f);
+		const bool bCap = A.CaptureSlot(0), bReq = A.RequestState();
+		FlushRenderingCommands();
+		const FGrab G1 = Grab(A);
+		TArray<uint8> Junk; const ESandStatePoll R = A.PollState(Junk);   // 거부된 요청은 진행 중이 아님
+		A.StepFixed(1e-3f, 1); FlushRenderingCommands();   // 스탬프 반영
+		const FGrab GS = Grab(A);
+		A.RestoreSlot(0); FlushRenderingCommands();
+		const FGrab GR = Grab(A);   // 슬롯이 거부된 뜨기로 덮였으면 스탬프 바닥이 나온다
+		const bool bCapAfter = A.CaptureSlot(0), bReqAfter = A.RequestState();
+		TArray<uint8> Out; ESandStatePoll R2 = ESandStatePoll::Pending;
+		for (int32 n = 0; n < 2000 && R2 == ESandStatePoll::Pending; ++n) { FlushRenderingCommands(); R2 = A.PollState(Out); if (R2 == ESandStatePoll::Pending) { FPlatformProcess::Sleep(0.001f); } }
+		FString Why = FString::Printf(TEXT("슬롯 %d · 처음 뜨기 %d · 스탬프 대기 중 CaptureSlot %d · RequestState %d · Poll %d · 스탬프 반영 바닥 바뀜 %d · 복원 바닥 = 스탬프 전 %d · Run 뒤 CaptureSlot %d · RequestState %d → %d · "),
+			nS, bCap0, bCap, bReq, (int32)R, NumDiff(G0.B, GS.B), NumDiff(GR.B, G0.B) == 0, bCapAfter, bReqAfter, (int32)R2);
+		const bool bOk = nS == 1 && bCap0 && !bCap && !bReq && R == ESandStatePoll::Pending && NumDiff(G0.B, GS.B) > 0 && NumDiff(GR.B, G0.B) == 0
+			&& bCapAfter && bReqAfter && R2 == ESandStatePoll::Ready && Same(G0, G1, TEXT("거부 뒤 그대로"), Why);
+		Report(TEXT("PendingRefused"), bOk, Why);
 	}
 
 	void SnapshotBytes()
@@ -244,6 +299,8 @@ int32 RunSandSaveTest(const FString& Params)
 	NFail = 0;
 	SnapshotBytes();
 	UploadRejectsWrongSize();
+	PollFailNoBundle();
+	PendingRefused();
 	SlotRoundTrip();
 	SlotRoundTripWithStamp();
 	FileRoundTrip();
