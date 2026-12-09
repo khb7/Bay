@@ -21,6 +21,7 @@ struct FSandGridGpuInit
 	bool  bOpenEast = false;
 	float SeaLevel = 0.f;
 	float BoundaryDepth = 0.f;      // 경계 정지 수심
+	float Tide = 0.f;               // M5 E1 처음 조석 수위 (m) — SeaLevel · BoundaryDepth 에 더함 (SetTide 와 같은 뜻). W 는 만든 쪽이 이 수위로 채운다
 	TArray<FVector4f> Waves;        // (a, ω, φ, k_y) 성분 — 입사 η(y, t) = Σ a·cos(φ + k_y·y − ωt)
 	bool  bPeriodicY = false;       // 해안선 방향 주기 경계 (끄면 벽)
 	float IgGain = 0.f;             // T3b 장주기파: η_IG = IgGain·(A² − Σa²), A = 성분 포락선. 0 이면 끔
@@ -91,6 +92,10 @@ public:
 	void QueueBedStamp(float X, float Y, float Radius, float Volume);
 	void QueueWaterStamp(float X, float Y, float Radius, float Volume);
 	void SetFricX(float X) { Params.FricX = X; }   // swash 구역 경계 갱신 (FSwashZone)
+	/** M5 E1 조석 (m5-plan E1, papers D-M5-2): 정지 수위 · 바다 경계 정지 수심을 Init 값 + Offset 으로 — 다음 Advance 부터.
+	 *  흡수 경계 (리만) 의 기준 수위가 조석을 따라가고 입사파는 그 위에 얹힌다 (FUNWAVE TIDAL_BC_GEN_ABS 꼴). 쇄파 · 분산 · TKE 의 정지 수심도 같이 */
+	void SetTide(float Offset) { Params.SeaLevel = TideBaseSea + Offset; Params.BoundaryDepth = TideBaseDepth + Offset; }
+	float GetSeaLevel() const { return Params.SeaLevel; }
 	/** 고정 Δt 로 NumSteps 서브스텝 (CPU 대조용) */
 	void StepFixed(float Dt, int32 NumSteps);
 	/** 적응 Δt (CFL) 로 FrameTime 만큼, 최대 MaxSub 서브스텝. Δt 는 GPU 가 정한다 (기다리지 않음). 쓴 시간은 Download 의 SimTime */
@@ -155,6 +160,7 @@ private:
 	struct FState;
 	FState* State = nullptr;
 	FSandGridGpuInit Params;   // 배열은 Init 뒤 비운다
+	float TideBaseSea = 0.f, TideBaseDepth = 0.f;   // 조석 0 일 때 SeaLevel · BoundaryDepth (M5 E1)
 	float GpuMs = 0.f;
 	float LastAMax = 0.f;      // 지난 Advance 의 최대 a/Δ (Download 때 받는다)
 	int32 LastSubsteps = 0;

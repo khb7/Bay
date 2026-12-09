@@ -527,6 +527,8 @@ FSandGridGpu::~FSandGridGpu()
 void FSandGridGpu::Init(const FSandGridGpuInit& In)
 {
 	Params = In;
+	TideBaseSea = In.SeaLevel; TideBaseDepth = In.BoundaryDepth;
+	Params.SeaLevel += In.Tide; Params.BoundaryDepth += In.Tide;   // M5 E1
 	if (Params.EpsDesing <= 0.f) { Params.EpsDesing = FMath::Pow(FMath::Min(In.Dx, In.Dy), 4.f); }   // KP 2007 은 max(Δx, Δy)⁴ — 비등방 (dy ≫ dx) 이면 h < dy 전부를 감쇠시키므로 작은 쪽 (papers D-M7-54)
 	if (Params.bDispersive && (In.NX > 2048 || In.NY > 1024)) { UE_LOG(LogTemp, Error, TEXT("SandGrid: 분산은 x 줄 2048 · y 줄 1024 까지 (SolveCS · SolveLongCS) — 끔 (NX %d NY %d)"), In.NX, In.NY); Params.bDispersive = false; }
 	const int32 N = In.NX * In.NY;
@@ -693,7 +695,7 @@ void FSandGridGpu::Init(const FSandGridGpuInit& In)
 		for (int32 i = 0; i < NX; ++i)
 		{
 			const float Bm = 0.25f * (BC[j * (NX + 1) + i] + BC[j * (NX + 1) + i + 1] + BC[(j + 1) * (NX + 1) + i] + BC[(j + 1) * (NX + 1) + i + 1]);
-			Gw[j * NX + i] = FVector2f(In.GwInit.Num() == N ? In.GwInit[j * NX + i] : FMath::Min(Bm, In.SeaLevel), 0.f);
+			Gw[j * NX + i] = FVector2f(In.GwInit.Num() == N ? In.GwInit[j * NX + i] : FMath::Min(Bm, Params.SeaLevel), 0.f);
 		}
 	}
 	ENQUEUE_RENDER_COMMAND(SandGridInit)([S, U = MoveTemp(U), BC = MoveTemp(BC), BS = MoveTemp(BS), Wv = MoveTemp(Wv), Tab = MoveTemp(Tab), Gw = MoveTemp(Gw), N, NX, NY, NestNY](FRHICommandListImmediate& RHICmdList)

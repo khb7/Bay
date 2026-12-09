@@ -28,6 +28,7 @@
 #include "../Mesh/SandMaterialBuilder.h"
 #include "../Spike/SandSpike.h"
 #include "../Mesh/SandSurfaceComponent.h"
+#include "EnvironmentClock.h"
 #include "DrawDebugHelpers.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
@@ -234,6 +235,10 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 	if (FParse::Param(Cmd, TEXT("breakroller"))) { G.bBreakRoller = true; }   // papers D-M3-22   // T_brk (s). FUNWAVE-TVD init.F 기본 20 s
 	FParse::Value(Cmd, TEXT("breakstop="), G.BreakStop);   // 쇄파 지속 종료 ε (0.3, D-M3-17 · m3-plan c8). 0 이면 이전 순간 판정
 	G.bOpenEast = true; G.SeaLevel = 0.f; G.BoundaryDepth = H0;
+	// M5 E1 조석 (-tide, EnvironmentClock.h): 처음 수위 = 시계 t = 0 의 조석. 두 격자 모두 SeaLevel · 경계 정지 수심에 더함 — 프레임마다 SetTide
+	FEnvClock TideClock; TideClock.ParseCmd(Cmd);
+	const double Tide0 = TideClock.TideOffsetAt(0.0);
+	G.Tide = (float)Tide0;
 	// T3c c6 지하수 · 침투 (m3-plan c6): -groundoff 로 끔 · -gwk= (5e-4 m/s)
 	G.bGround = !FParse::Param(Cmd, TEXT("groundoff"));   // 기본 켬 (m3-log #14)
 	FParse::Value(Cmd, TEXT("gwk="), G.GwK);
@@ -306,7 +311,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 		O.DispOffDepth = (float)(DeepH0 / 0.45); FParse::Value(Cmd, TEXT("dispoff="), O.DispOffDepth); O.EddyDelta = G.EddyDelta; O.BreakTbrk = G.BreakTbrk; O.bBreakRoller = G.bBreakRoller; O.bTke = G.bTke; O.TkeKappa = G.TkeKappa; O.TkeSigma = G.TkeSigma;
 		FParse::Value(Cmd, TEXT("otheta="), O.Theta);
 		O.bForceLongSolve = FParse::Param(Cmd, TEXT("forcelong"));   // 검증: 긴 줄 솔버를 짧은 줄에도   // T3: 바깥 격자 KP07 minmod θ (기본 1.3, 1–2 허용 — 클수록 덜 소산, papers D-M7-31)
-		O.bOpenEast = true; O.bPeriodicY = true; O.bDispersive = true; O.bBoundIg = !FParse::Param(Cmd, TEXT("igoff"));
+		O.bOpenEast = true; O.bPeriodicY = true; O.bDispersive = true; O.Tide = (float)Tide0; O.bBoundIg = !FParse::Param(Cmd, TEXT("igoff"));
 		O.BCorner.SetNum((NXo + 1) * (NYo + 1));
 		for (int32 j = 0; j <= NYo; ++j)
 		for (int32 i = 0; i <= NXo; ++i)
@@ -330,7 +335,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 		for (int32 i = 0; i < NXo; ++i)
 		{
 			const double Bc[4] = { O.BCorner[j * (NXo + 1) + i], O.BCorner[j * (NXo + 1) + i + 1], O.BCorner[(j + 1) * (NXo + 1) + i], O.BCorner[(j + 1) * (NXo + 1) + i + 1] };
-			O.W[j * NXo + i] = (float)(0.25 * (Bc[0] + Bc[1] + Bc[2] + Bc[3]) + FSandGridCpu::CellVolume(Bc, 0.0));
+			O.W[j * NXo + i] = (float)(0.25 * (Bc[0] + Bc[1] + Bc[2] + Bc[3]) + FSandGridCpu::CellVolume(Bc, Tide0));
 		}
 		G.Waves.Empty(); G.IgGain = 0.f; G.NestX = NX * Dx;   // NestOuter 는 만든 쪽이 넣는다
 	}
@@ -342,7 +347,7 @@ void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out)
 		const double Bc[4] = { BCorner[j * (NX + 1) + i], BCorner[j * (NX + 1) + i + 1], BCorner[(j + 1) * (NX + 1) + i], BCorner[(j + 1) * (NX + 1) + i + 1] };
 		const double Bm = 0.25 * (Bc[0] + Bc[1] + Bc[2] + Bc[3]);
 		Out.BCellV[j * NX + i] = (float)Bm;
-		G.W[j * NX + i] = (float)(Bm + FSandGridCpu::CellVolume(Bc, 0.0));   // 정지 수면 0 (이산 평형)
+		G.W[j * NX + i] = (float)(Bm + FSandGridCpu::CellVolume(Bc, Tide0));   // 정지 수면 0 + 처음 조석 (이산 평형)
 	}
 	G.BCorner = BCorner;
 	Out.NX = NX; Out.NY = NY; Out.Dx = Dx; Out.Dy = Dy; Out.H0 = H0; Out.Hs = Hs; Out.Xs = Xs; Out.Slope = Slope; Out.DeepH0 = DeepH0;
@@ -1254,6 +1259,14 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	if (!bAuto) { UpdateCamera(PC, Dt); }
 	Sky.Tick(*World, Dt);
 	UpdateTools(PC, PC->IsInputKeyDown(EKeys::LeftShift) ? 3.f : 1.f);
+	if (UEnvironmentClock* Env = World->GetSubsystem<UEnvironmentClock>())
+	{
+		// M5 E1: 시계가 조석 수위를 정하고 두 격자의 정지 수위 · 경계 기준 수위를 옮긴다 (m5-plan E1). 조석 끔이면 0 — 예전과 같음
+		Env->Clock().Advance(Dt);
+		const float Tide = (float)Env->Clock().TideOffset();
+		if (GridOuter.IsValid()) { GridOuter->SetTide(Tide); }
+		Grid->SetTide(Tide);
+	}
 	if (GridOuter.IsValid()) { GridOuter->Advance(Dt, 64); }   // 바깥 먼저 (안쪽 경계가 이 프레임 끝 값을 쓴다)
 	Grid->Advance(Dt, 64);
 	UpdateSand();   // M4 T1: 격자 다음 (이번 프레임 바닥 위에서)
@@ -1357,8 +1370,92 @@ static int32 RunDamBreak(const FString& Params)
 	return 0;
 }
 
+// M5 E1 조석 시험 (m5-plan E1, papers D-M5-2) — `-run=SpikeSweep -gridwaves -tidetest [-tidedx=0.5] [-tideslope=0.05] [-tidehours=12.42] [-tidea=0.65] [-tideground] [-wavetag=]`
+// 파도 없는 평면 경사 단면 (해안 방향 4 칸 주기) 에 바다 경계 기준 수위만 조석으로. 60 s 마다: 조석 · 물가 근처 수위 · 젖은 끝 x · 물 부피 · 최대 |u|.
+// 이론 (평면 경사): 물가 x_s = (Z_top − η)/tanβ, 수평 속도 최대 aω/tanβ, 밀물 반주기 평균 2a/(T/2)/tanβ. 판정: 수위 오차 · 물가 속도 · 부피 = 기하 부피 (V(η))
+static int32 RunTideTest(const FString& Params)
+{
+	FEnvClock Clk; Clk.ParseCmd(*Params); Clk.bTide = true;
+	float Dx = 0.5f; FParse::Value(*Params, TEXT("tidedx="), Dx);
+	float Frame = 1.f; FParse::Value(*Params, TEXT("tideframe="), Frame);   // 프레임 (s) — 서브스텝 64 안에 들게 (칸 5 cm 면 0.1)
+	double TanB = 0.05; FParse::Value(*Params, TEXT("tideslope="), TanB);
+	const double ZTop = 2.0, H0 = 3.0;   // 땅 끝 높이 · 바다 경계 수심 (조석 0 기준)
+	const int32 NX = FMath::CeilToInt((ZTop + H0) / TanB / Dx), NY = 4;
+	auto BedAt = [&](double x) { return ZTop - x * TanB; };
+	FSandGridGpuInit G;
+	G.NX = NX; G.NY = NY; G.Dx = Dx; G.Dy = Dx; G.bPeriodicY = true; G.bOpenEast = true;
+	G.SeaLevel = 0.f; G.BoundaryDepth = (float)-BedAt(NX * Dx); G.Ks = (float)(3.0 * 1.5 * 3e-4);
+	G.bGround = FParse::Param(*Params, TEXT("tideground"));
+	const double Tide0 = Clk.TideOffsetAt(0.0);
+	G.Tide = (float)Tide0;
+	G.BCorner.SetNum((NX + 1) * (NY + 1));
+	for (int32 j = 0; j <= NY; ++j) for (int32 i = 0; i <= NX; ++i) { G.BCorner[j * (NX + 1) + i] = (float)BedAt(i * Dx); }
+	G.W.SetNum(NX * NY); G.HU.Init(0.f, NX * NY); G.HV.Init(0.f, NX * NY);
+	TArray<double> Bm; Bm.SetNum(NX);
+	for (int32 i = 0; i < NX; ++i)
+	{
+		const double Bc[4] = { BedAt(i * Dx), BedAt((i + 1) * Dx), BedAt(i * Dx), BedAt((i + 1) * Dx) };
+		Bm[i] = 0.5 * (Bc[0] + Bc[1]);
+		for (int32 j = 0; j < NY; ++j) { G.W[j * NX + i] = (float)(Bm[i] + FSandGridCpu::CellVolume(Bc, Tide0)); }
+	}
+	FSandGridGpu Grid; Grid.Init(G);
+	double Hours = Clk.TidePeriod / 3600.0; FParse::Value(*Params, TEXT("tidehours="), Hours);
+	FString Tag = TEXT("tide"); FParse::Value(*Params, TEXT("wavetag="), Tag);
+	// 기하 부피 (단위 폭, 칸 이선형 표본 = CellVolume) — 수위 η 일 때 있어야 할 물
+	auto VGeo = [&](double Eta) { double V = 0.0; for (int32 i = 0; i < NX; ++i) { const double Bc[4] = { BedAt(i * Dx), BedAt((i + 1) * Dx), BedAt(i * Dx), BedAt((i + 1) * Dx) }; V += FSandGridCpu::CellVolume(Bc, Eta) * Dx; } return V; };
+	FString Csv = FString::Printf(TEXT("# M5 E1 tide test dx %.2f tanB %.3f a %.3f T %.0f s ground %d NX %d\nt,tide,eta_near,eta_bnd,x_wet,x_theory,vol,vol_geo,umax,i_umax,i_wet,h_umax\n"), Dx, TanB, Clk.TideAmp, Clk.TidePeriod, G.bGround ? 1 : 0, NX);
+	TArray<float> W, HU, HV;
+	float T = 0.f; double TEst = 0.0;
+	double MaxEtaErr = 0.0, MaxVolErr = 0.0, MaxU = 0.0;
+	TArray<double> Ts, Xw, Tides;
+	const double T0w = FPlatformTime::Seconds();
+	int32 Frames = 0;
+	while (T < Hours * 3600.0)
+	{
+		// 프레임 1 s (서브스텝 ≤ 64) — 조석은 프레임 앞 시각으로 (게임 Tick 과 같은 방식). 60 프레임마다 동기 내려받기로 실제 시각 맞춤
+		Clk.SimTime = TEst;
+		Grid.SetTide((float)Clk.TideOffset());
+		Grid.Advance(Frame, 64);
+		TEst += Frame;
+		if (++Frames % 60 != 0) { continue; }
+		Grid.Download(W, HU, HV, &T);
+		TEst = T;
+		const double Tide = Clk.TideOffsetAt(T);
+		// 젖은 끝: 땅 쪽에서 처음 h > 1 mm 칸 (j = 0). 물가 근처 수위 = 그 칸에서 4 칸 바다 쪽 (온전히 잠긴 칸의 w = 수위)
+		int32 Iw = NX - 1; for (int32 i = 0; i < NX; ++i) { if (W[i] - Bm[i] > 1e-3) { Iw = i; break; } }
+		const double EtaNear = W[FMath::Min(Iw + 4, NX - 1)], EtaBnd = W[NX - 1];
+		const double XWet = Iw * Dx, XTh = (ZTop - Tide) / TanB;
+		double Vol = 0.0, Um = 0.0; int32 IUm = -1;
+		for (int32 i = 0; i < NX; ++i) { const double h = FMath::Max(0.0, (double)W[i] - Bm[i]); Vol += h * Dx; if (h > 0.01 && FMath::Abs((double)HU[i]) / h > Um) { Um = FMath::Abs((double)HU[i]) / h; IUm = i; } }
+		const double Vg = VGeo(Tide);
+		Csv += FString::Printf(TEXT("%.1f,%.5f,%.5f,%.5f,%.3f,%.3f,%.4f,%.4f,%.5f,%d,%d,%.4f\n"), T, Tide, EtaNear, EtaBnd, XWet, XTh, Vol, Vg, Um, IUm, Iw, IUm >= 0 ? W[IUm] - Bm[IUm] : 0.0);
+		MaxEtaErr = FMath::Max(MaxEtaErr, FMath::Abs(EtaNear - Tide)); MaxVolErr = FMath::Max(MaxVolErr, FMath::Abs(Vol - Vg)); MaxU = FMath::Max(MaxU, Um);
+		Ts.Add(T); Xw.Add(XWet); Tides.Add(Tide);
+	}
+	// 물가 수평 속도: 1 h 창 선형 회귀 (dx 양자화 평균) — 최대 · 밀물 반주기 평균 (조석 최저 → 최고 사이 이동 / 시간)
+	double VMax = 0.0;
+	for (int32 a = 0; a + 60 < Ts.Num(); ++a)
+	{
+		double Sx = 0, Sy = 0, Sxx = 0, Sxy = 0; const int32 M = 61;
+		for (int32 k = a; k < a + M; ++k) { Sx += Ts[k]; Sy += Xw[k]; Sxx += Ts[k] * Ts[k]; Sxy += Ts[k] * Xw[k]; }
+		const double Sl = (M * Sxy - Sx * Sy) / (M * Sxx - Sx * Sx);
+		VMax = FMath::Max(VMax, FMath::Abs(Sl) * 3600.0);
+	}
+	int32 KLo = 0, KHi = 0; for (int32 k = 0; k < Tides.Num(); ++k) { if (Tides[k] < Tides[KLo]) { KLo = k; } if (Tides[k] > Tides[KHi]) { KHi = k; } }
+	const double Om = UE_TWO_PI / Clk.TidePeriod, VthMax = Clk.TideAmp * Om / TanB * 3600.0;
+	const double VMean = Ts.Num() ? FMath::Abs(Xw[KHi] - Xw[KLo]) / FMath::Max(1.0, FMath::Abs(Ts[KHi] - Ts[KLo])) * 3600.0 : 0.0;
+	const double VthMean = 2.0 * Clk.TideAmp / (Clk.TidePeriod / 2.0) / TanB * 3600.0;
+	const FString Path = FPaths::ProjectSavedDir() / TEXT("MeshRuns") / FString::Printf(TEXT("tide_%s.csv"), *Tag);
+	FFileHelper::SaveStringToFile(Csv, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	UE_LOG(LogSandWaves, Display, TEXT("조석 시험 (%.2f h · dx %.2f · tanβ %.3f · a %.2f · 지하수 %s · 벽시계 %.0f s): 물가 수위 오차 최대 %.4f m · 부피 오차 최대 %.4f m²/m (조차 부피 %.2f) · 최대 |u| %.4f m/s"),
+		Hours, Dx, TanB, Clk.TideAmp, G.bGround ? TEXT("켬") : TEXT("끔"), FPlatformTime::Seconds() - T0w, MaxEtaErr, MaxVolErr, VGeo(Clk.TideAmp) - VGeo(-Clk.TideAmp), MaxU);
+	UE_LOG(LogSandWaves, Display, TEXT("  물가 속도: 최대 %.2f m/h (이론 %.2f, 1 h 창 회귀) · 최저→최고 평균 %.2f m/h (이론 %.2f, 반주기 전부 볼 때만) → %s"), VMax, VthMax, VMean, VthMean, *Path);
+	return 0;
+}
+
 int32 RunWaveMeasure(const FString& Params)
 {
+	if (FParse::Param(*Params, TEXT("tidetest"))) { return RunTideTest(Params); }
 	if (FParse::Param(*Params, TEXT("dambreak"))) { return RunDamBreak(Params); }
 	FWaveScene Sc;
 	BuildWaveScene(*Params, Sc);
@@ -1429,6 +1526,7 @@ int32 RunWaveMeasure(const FString& Params)
 	const bool bDlAll = FParse::Param(*Params, TEXT("dlall"));
 	const bool bNoOvl = FParse::Param(*Params, TEXT("noovl"));   // 기록 CPU 를 다음 프레임 GPU 와 겹치지 않음 (예전 순서)
 	bool bPreAdv = false;
+	FEnvClock MClk; MClk.ParseCmd(*Params);   // M5 E1 조석 (-tide)
 	auto TmEndRec = [&]() { if (bTmRec) { TmRec[TmPh] += FPlatformTime::Seconds() - TmRec0; ++TmRecN[TmPh]; bTmRec = false; } };
 	while (T < Secs)
 	{
@@ -1436,6 +1534,8 @@ int32 RunWaveMeasure(const FString& Params)
 		const double Tm0 = FPlatformTime::Seconds();
 		auto AdvanceFrame = [&]()
 		{
+			if (MClk.bTide) { const float Td = (float)MClk.TideOffset(); if (Sc.bNest) { Outer.SetTide(Td); } Grid.SetTide(Td); }   // M5 E1 — 게임 Tick 과 같은 순서 (프레임 앞 시각)
+			MClk.Advance(1.f / 60.f);
 			if (Sc.bNest) { Outer.Advance(1.f / 60.f, 64); }
 			Grid.Advance(1.f / 60.f, 64); SubSumI += Grid.GetLastSubsteps();   // 서브스텝 합 (readback 1–3 프레임 늦음 — 평균엔 충분, perf-01)
 		};
