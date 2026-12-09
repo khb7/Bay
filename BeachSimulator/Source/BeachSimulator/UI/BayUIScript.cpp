@@ -16,6 +16,8 @@
 #include "Components/ScrollBox.h"
 #include "RHI.h"
 #include "../Play/SandWaves.h"
+#include "../Play/EnvironmentClock.h"
+#include "BayBeachState.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
@@ -1117,6 +1119,100 @@ namespace
 		AddBackToTitle(S, TEXT("FlagBackToTitle"), Old);
 	}
 
+	// ---- 시나리오: state — ui-02 t2 해변 상태 뜨기 · 적용 (게임 실제 길: 벽시계 Δt · async 격자). `-sandwaves -nest` 와 같이 ----
+	void BuildState(TArray<FBayUIStep>& S)
+	{
+		struct FState { TSharedPtr<FBayBeachState> A, B; bool bA = false, bB = false; float TA = -1.f, TBefore = -1.f; };
+		TSharedRef<FState> St = MakeShared<FState>();
+		auto GridT = [](const TSharedPtr<FBayBeachState>& X) { const TConstArrayView<uint8> T = X.IsValid() ? FSandGridGpu::StateBuffer(X->Inner, TEXT("Time")) : TConstArrayView<uint8>(); return T.Num() >= 12 ? ((const float*)T.GetData())[2] : -1.f; };
+		auto Env = [](FBayUIScriptRun& R) { const UEnvironmentClock* E = R.World->GetSubsystem<UEnvironmentClock>(); return E ? E->Clock().SimTime : -1.0; };
+		S.Add(WaitReady(4.0));
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			FText Why;
+			if (!SW || !SW->CanSave(Why)) { R.Check(TEXT("StateCanSave"), false, SW ? Why.ToString() : FString(TEXT("-sandwaves 없음"))); R.bStop = true; return true; }
+			R.Check(TEXT("StateCanSave"), true, TEXT(""));
+			SW->BeginCaptureState([St](TSharedPtr<FBayBeachState> X) { St->A = X; St->bA = true; });
+			return true;
+		});
+		S.Add(Until(TEXT("StateCaptureDone"), [St](FBayUIScriptRun&) { return St->bA; }, 600));
+		S.Add([St, GridT](FBayUIScriptRun& R)
+		{
+			const FBayBeachState* A = St->A.Get();
+			St->TA = GridT(St->A);
+			R.Check(TEXT("StateCapture"), A && A->Inner.Num() > 0 && A->Outer.Num() > 0 && A->NX > 0 && A->OuterNX > 0 && (A->SwashLastDry.Num() == A->NX || A->SwashLastDry.IsEmpty()) && St->TA > 0.f,
+				A ? FString::Printf(TEXT("안쪽 %.1f MB · 바깥 %.1f MB · %d×%d / %d×%d · 시계 %.3f · 격자 %.3f s · 인자 '%s'"), A->Inner.Num() / 1048576.0, A->Outer.Num() / 1048576.0, A->NX, A->NY, A->OuterNX, A->OuterNY, A->EnvSimTime, St->TA, *A->Args) : FString(TEXT("nullptr")));
+			return true;
+		});
+		S.Add(Wait(120));
+		// 적용 — 바로 · 첫 프레임 · 30 프레임 뒤 시각
+		S.Add([St, Env](FBayUIScriptRun& R)
+		{
+			USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBayHudData H0; SW->GetHudData(H0); St->TBefore = H0.SimTime;
+			FText Err;
+			const bool bOk = St->A.IsValid() && SW->ApplyState(*St->A, Err);
+			FBayHudData H; SW->GetHudData(H);
+			R.Check(TEXT("StateApply"), bOk && H.SimTime == St->TA && Env(R) == St->A->EnvSimTime && St->TBefore > St->TA + 0.2f,
+				FString::Printf(TEXT("적용 %d %s · 시뮬 %.3f → %.3f s (뜬 %.3f) · 시계 %.3f (뜬 %.3f)"), bOk, *Err.ToString(), St->TBefore, H.SimTime, St->TA, Env(R), St->A.IsValid() ? St->A->EnvSimTime : -1.0));
+			return true;
+		});
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 1) { return false; }
+			FBayHudData H; R.World->GetSubsystem<USandWavesSubsystem>()->GetHudData(H);
+			R.Check(TEXT("StateApplyFirstFrame"), H.SimTime >= St->TA && H.SimTime < St->TA + 0.5f, FString::Printf(TEXT("적용 뒤 첫 프레임 시뮬 %.3f s (뜬 %.3f · 적용 전 %.3f)"), H.SimTime, St->TA, St->TBefore));
+			return true;
+		});
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 30) { return false; }
+			FBayHudData H; R.World->GetSubsystem<USandWavesSubsystem>()->GetHudData(H);
+			R.Check(TEXT("StateResumes"), H.SimTime > St->TA && H.SimTime < St->TA + 2.f, FString::Printf(TEXT("30 프레임 뒤 시뮬 %.3f s (뜬 %.3f)"), H.SimTime, St->TA));
+			return true;
+		});
+		// 멈춤 (Esc 메뉴) 중 뜨기 · 적용 — 시각이 흐르지 않음
+		S.Add([](FBayUIScriptRun& R) { BayUIInject::MouseMove(ViewSize(R) * 0.5); return true; });
+		S.Add(Wait(3));
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("StatePauseOpens"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Menu && R.World->GetSubsystem<USandWavesSubsystem>()->IsSimPaused(); }, 30));
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			R.World->GetSubsystem<USandWavesSubsystem>()->BeginCaptureState([St](TSharedPtr<FBayBeachState> X) { St->B = X; St->bB = true; });
+			return true;
+		});
+		S.Add(Until(TEXT("StatePausedCaptureDone"), [St](FBayUIScriptRun&) { return St->bB; }, 600));
+		S.Add([St, GridT, Env](FBayUIScriptRun& R)
+		{
+			USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBayHudData H0; SW->GetHudData(H0);
+			const float TB = GridT(St->B);
+			FText Err;
+			const bool bOk = St->B.IsValid() && SW->ApplyState(*St->A, Err);
+			FBayHudData H; SW->GetHudData(H);
+			R.Check(TEXT("StatePaused"), St->B.IsValid() && TB > St->TA && bOk && H.SimTime == St->TA && Env(R) == St->A->EnvSimTime && SW->IsSimPaused(),
+				FString::Printf(TEXT("멈춤 뜨기 %d (격자 %.3f s · HUD %.3f) · 멈춘 채 적용 %d %s → 시뮬 %.3f s · 시계 %.3f"), St->B.IsValid(), TB, H0.SimTime, bOk, *Err.ToString(), H.SimTime, Env(R)));
+			return true;
+		});
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 30) { return false; }
+			USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBayHudData H; SW->GetHudData(H);
+			R.Check(TEXT("StatePausedHolds"), H.SimTime == St->TA, FString::Printf(TEXT("멈춘 30 프레임 뒤 시뮬 %.3f s (뜬 %.3f)"), H.SimTime, St->TA));
+			// 다른 인자 묶음은 거부 · 해변 그대로
+			FBayBeachState Bad = *St->A; Bad.Args += TEXT(" -other");
+			FText Err;
+			const bool bBad = SW->ApplyState(Bad, Err);
+			R.Check(TEXT("StateRejectsArgs"), !bBad && !Err.IsEmpty(), Err.ToString());
+			return true;
+		});
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("StatePauseCloses"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Game; }, 30));
+		S.Add(Wait(3));
+	}
+
 	struct FBayUIScenario { const TCHAR* Name; void (*Build)(TArray<FBayUIStep>&); };
 	/** 시나리오 표 — 뒤 Task 가 hud · wheel · pause · title 을 더한다 */
 	const FBayUIScenario GScenarios[] = {
@@ -1130,6 +1226,7 @@ namespace
 		{ TEXT("persist"), &BuildPersist },
 		{ TEXT("title"), &BuildTitle },
 		{ TEXT("flagtitle"), &BuildFlagTitle },
+		{ TEXT("state"), &BuildState },
 	};
 }
 

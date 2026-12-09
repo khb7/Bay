@@ -3,6 +3,8 @@
 
 #include "CoreMinimal.h"
 
+struct FBayBeachState;
+
 struct FBayHudData
 {
 	float SimTime = 0.f;       // s
@@ -18,4 +20,11 @@ public:
 	virtual void GetHudData(FBayHudData& Out) const = 0;
 	virtual void SetSimPaused(bool b) = 0;
 	virtual bool IsSimPaused() const = 0;
+	// ui-02 t2 저장 쪽 (되돌리기는 Task 3). UI 가 뜨는 실행에서만 켜진다 (측정 경로는 그대로)
+	/** 지금 뜰 수 있나 — 아니면 이유 (UI 없는 실행 · 입자 모드 · 손님) */
+	virtual bool CanSave(FText& WhyNot) const = 0;
+	/** 해변 상태 뜨기 (비동기): 두 격자 묶음이 다 오면 게임 스레드에서 Done (뜰 수 없거나 실패면 nullptr). 멈춤 중에도 */
+	virtual void BeginCaptureState(TFunction<void(TSharedPtr<FBayBeachState>)> Done) = 0;
+	/** 적용 — 판 · 실행 인자 · 격자 크기가 다르면 false + 이유 (해변 그대로). 멈춤 중에도 */
+	virtual bool ApplyState(const FBayBeachState& S, FText& Err) = 0;
 };

@@ -36,6 +36,9 @@ struct FEnvClock
 	double TidePhase() const { const double P = FMath::Fmod((SimTime - TideHwTime) / TidePeriod, 1.0); return P < 0.0 ? P + 1.0 : P; }
 	/** 태양 쪽 단위 벡터 (위 좌표). 고도 < 0 이면 z < 0 */
 	FVector SunDir() const;
+	/** ui-02 t2 저장 · 되돌리기: 시계 상태 = 두 시각 (나머지 — 배율 · 조석 · 태양 — 는 실행 인자에서 오고 인자가 같아야 적용된다) */
+	void GetTimes(double& OutSim, double& OutReal) const { OutSim = SimTime; OutReal = RealTime; }
+	void SetTimes(double Sim, double Real) { SimTime = Sim; RealTime = Real; }
 };
 
 UCLASS()

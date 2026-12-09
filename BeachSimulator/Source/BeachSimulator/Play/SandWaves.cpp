@@ -686,6 +686,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	}
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USandWavesSubsystem::Tick));
 	bUIShown = BayShouldShowUI(IsRunningCommandlet(), Cmd);
+	BeachArgs = FString(Cmd).TrimStartAndEnd();   // ui-02 t2
 	if (UBayUISubsystem* UI = UBayUISubsystem::Get(&World)) { UI->SetSimSource(this); }   // ui-01a t3: HUD 값
 }
 
@@ -1399,6 +1400,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 		if (GridOuter.IsValid()) { GridOuter->Advance(Dt, 64); }   // 바깥 먼저 (안쪽 경계가 이 프레임 끝 값을 쓴다)
 		Grid->Advance(Dt, 64);
 	}
+	TickStateJobs();   // ui-02 t2: 대기 중인 상태 뜨기 · 받기 — 두 격자 Advance 직후 (SetTide 와 Advance 사이 금지: CPU 상태는 요청 때 · 버퍼는 이 프레임 Run 뒤라 같은 순간). 멈춤 중에도
 	if (Net) { Net->Tick(SimTime, Dt); }   // mp-01 ② (멈춘 동안에도 접속 · 메시지는 돈다)
 	if (bRun)
 	{
@@ -1963,3 +1965,76 @@ int32 RunWaveMeasure(const FString& Params)
 	UE_LOG(LogSandWaves, Display, TEXT("T3b 측정 끝 → %s (벽시계 %.0fs) · swash 마찰 경계 x %.2f m"), *Path, FPlatformTime::Seconds() - T0, FricX);
 	return 0;
 }
+
+// ------------------------------------------------------------------------------------------------
+// ui-02 t2 — 해변 상태 저장 · 적용 (IBaySimSource). 격자 · 시계 부분은 BayBeachState.cpp 자유 함수 (커맨드릿 -savetest 와 같은 길)
+#define LOCTEXT_NAMESPACE "Bay"
+
+bool USandWavesSubsystem::CanSave(FText& WhyNot) const
+{
+	if (!bUIShown) { WhyNot = LOCTEXT("SaveNoUI", "UI 없는 실행은 저장 안 됨"); return false; }   // 측정 · 스크린샷 실행은 그대로
+	if (!Grid.IsValid()) { WhyNot = LOCTEXT("SaveNoBeach", "해변이 아직 없음"); return false; }
+	if (Sand.IsValid()) { WhyNot = LOCTEXT("SaveParticles", "입자 모드는 저장 안 됨"); return false; }
+	if (Net && Net->Mode() == ESandNetMode::Client) { WhyNot = LOCTEXT("SaveClient", "손님은 저장 · 불러오기 안 됨"); return false; }
+	return true;
+}
+
+void USandWavesSubsystem::BeginCaptureState(TFunction<void(TSharedPtr<FBayBeachState>)> Done)
+{
+	FText Why;
+	if (!CanSave(Why)) { if (Done) { Done(nullptr); } return; }
+	StateWaiting.Add(MoveTemp(Done));   // 다음 Tick 의 Advance 직후에 요청 (진행 중인 뜨기가 있으면 그게 끝난 뒤 — 늘 부른 뒤의 상태)
+}
+
+void USandWavesSubsystem::TickStateJobs()
+{
+	if (!StateReq.IsActive() && StateWaiting.Num() > 0)
+	{
+		UEnvironmentClock* Env = GetWorld() ? GetWorld()->GetSubsystem<UEnvironmentClock>() : nullptr;
+		if (!Env)
+		{
+			TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> Cbs = MoveTemp(StateWaiting);
+			for (TFunction<void(TSharedPtr<FBayBeachState>)>& F : Cbs) { if (F) { F(nullptr); } }
+		}
+		else if (BayRequestBeachState(StateReq, BeachArgs, *Grid, GridOuter.Get(), Env->Clock()))
+		{
+			// CPU 필드도 요청 순간 (격자 CPU 상태 · 시계와 같은 순간)
+			FBayBeachState& S = *StateReq.State;
+			S.HandM3 = HandM3; S.BrushR = BrushR; S.ToolWaterM3 = ToolWaterM3; S.DugM3 = (float)DugM3; S.PiledM3 = (float)PiledM3;
+			S.CamPos = Cam ? Cam->GetActorLocation() : FVector::ZeroVector; S.Yaw = Yaw; S.Pitch = Pitch;
+			S.SwashLastDry = Swash.LastDry;
+			StateInFlight = MoveTemp(StateWaiting);
+		}
+		// 아니면 (아직 안 돈 스탬프 · 시간 맞춤 — 멈춤 중 멀티 메시지 등) 다음 Tick 에 다시
+	}
+	if (!StateReq.IsActive()) { return; }
+	const ESandStatePoll P = BayPollBeachState(StateReq, *Grid, GridOuter.Get());
+	if (P == ESandStatePoll::Pending) { return; }
+	if (P == ESandStatePoll::Failed) { UE_LOG(LogSandWaves, Warning, TEXT("ui-02: 해변 상태 뜨기 실패 (격자 readback)")); }
+	const TSharedPtr<FBayBeachState> Out = P == ESandStatePoll::Ready ? StateReq.State : nullptr;
+	StateReq = FBayStateRequest();
+	TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> Cbs = MoveTemp(StateInFlight);
+	for (TFunction<void(TSharedPtr<FBayBeachState>)>& F : Cbs) { if (F) { F(Out); } }
+}
+
+bool USandWavesSubsystem::ApplyState(const FBayBeachState& S, FText& Err)
+{
+	FText Why;
+	if (!CanSave(Why)) { Err = Why; return false; }
+	UEnvironmentClock* Env = GetWorld() ? GetWorld()->GetSubsystem<UEnvironmentClock>() : nullptr;
+	if (!Env) { Err = LOCTEXT("ApplyNoClock", "환경 시계 없음"); return false; }
+	if (S.SwashLastDry.Num() != 0 && S.SwashLastDry.Num() != NX) { Err = LOCTEXT("ApplySwash", "물가 기록 크기 다름"); return false; }
+	FString E;
+	if (!BayApplyBeachState(S, BeachArgs, *Grid, GridOuter.Get(), Env->Clock(), E)) { Err = FText::Format(LOCTEXT("ApplyFail", "이 해변 상태를 적용할 수 없음: {0}"), FText::FromString(E)); return false; }
+	HandM3 = S.HandM3; BrushR = S.BrushR; ToolWaterM3 = S.ToolWaterM3; DugM3 = S.DugM3; PiledM3 = S.PiledM3;
+	Yaw = S.Yaw; Pitch = S.Pitch;
+	if (Cam) { Cam->SetActorLocationAndRotation(S.CamPos, FRotator(Pitch, Yaw, 0.f)); }
+	Swash.LastDry = S.SwashLastDry;
+	// 격자 시각에 묶인 것: 시각 (UploadState 가 바로 맞춤) · 다음 수면 요청 · 진단 · 누르던 도구
+	SimTime = Grid->LastSimTime();
+	NextWReq = SimTime; LastDiag = -1;
+	LastTool = -1; ScoopWait = 0.f;
+	return true;
+}
+
+#undef LOCTEXT_NAMESPACE

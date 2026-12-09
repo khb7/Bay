@@ -17,6 +17,7 @@
 #include "BeachSky.h"
 #include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
 #include "../UI/BaySimSource.h"
+#include "../UI/BayBeachState.h"
 #include "SandWaves.generated.h"
 
 /** 파도 장면 (화면 · 측정 커맨드릿이 같이 쓴다) — 명령줄 옵션은 위 주석 */
@@ -57,6 +58,10 @@ public:
 	virtual void GetHudData(FBayHudData& Out) const override;
 	virtual void SetSimPaused(bool b) override { bSimPaused = b; }
 	virtual bool IsSimPaused() const override { return bSimPaused; }
+	// ui-02 t2 IBaySimSource 저장 · 적용 (격자 · 시계 부분은 BayBeachState.cpp 자유 함수, 여기선 손 · 통계 · 카메라 · 물가)
+	virtual bool CanSave(FText& WhyNot) const override;
+	virtual void BeginCaptureState(TFunction<void(TSharedPtr<FBayBeachState>)> Done) override;
+	virtual bool ApplyState(const FBayBeachState& S, FText& Err) override;
 
 private:
 	bool Tick(float DeltaTime);
@@ -147,6 +152,11 @@ private:
 	bool bSimPaused = false;
 	bool bUIShown = false;   // BayShouldShowUI — Bay.DevHud 자동 (−1) 이면 UI 가 뜰 때 디버그 글자를 끔
 	bool DevHudOn() const;
+	// ui-02 t2 뜨기: BeginCaptureState 가 StateWaiting 에 넣고, Tick 이 Advance 직후 TickStateJobs 에서 요청 (StateInFlight) · 받기
+	void TickStateJobs();
+	FString BeachArgs;   // 이 해변의 실행 인자 (BayBeachCmd) — 상태 묶음 · 적용 검사
+	FBayStateRequest StateReq;
+	TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> StateWaiting, StateInFlight;
 	// mp-01 멀티 (-mploop · -mphost · -mpjoin 일 때만). 격자보다 뒤에 선언 → 먼저 사라진다
 	TUniquePtr<FSandNetSession> Net;
 };

@@ -5,6 +5,10 @@
 #include "RenderingThread.h"
 #include "HAL/IConsoleManager.h"
 #include "../Play/SandWaves.h"
+#include "../Play/EnvironmentClock.h"
+#include "../UI/BayBeachState.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/MemoryReader.h"
 #include <algorithm>
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandSaveTest, Log, All);
@@ -27,9 +31,9 @@ namespace SandSaveTest
 	{
 		FWaveScene Sc;
 		FSandGridGpu Outer, Inner;
-		FPair()
+		explicit FPair(const TCHAR* Cmd = SceneCmd)
 		{
-			BuildWaveScene(SceneCmd, Sc);
+			BuildWaveScene(Cmd, Sc);
 			Outer.Init(Sc.GO);
 			Sc.G.NestOuter = &Outer;
 			Inner.Init(Sc.G);
@@ -111,7 +115,7 @@ namespace SandSaveTest
 		TUniquePtr<FPair> P = MakeUnique<FPair>();
 		P->Outer.AllocSnapshotSlots(1); P->Inner.AllocSnapshotSlots(1);
 		P->Step(600);
-		P->Outer.CaptureSlot(0); P->Inner.CaptureSlot(0);
+		const bool bCap = P->Outer.CaptureSlot(0) && P->Inner.CaptureSlot(0);
 		StampFrames(*P, 300);
 		TArray<float> BedStamped; P->Inner.DownloadBed(BedStamped);
 		P->Outer.RestoreSlot(0); P->Inner.RestoreSlot(0);
@@ -121,8 +125,8 @@ namespace SandSaveTest
 		TUniquePtr<FPair> C = MakeUnique<FPair>();   // 스탬프 · 뜨기 없이 15 s
 		C->Step(900);
 		const int32 dStamp = NumDiff(BedStamped, BI.B);
-		FString Why = FString::Printf(TEXT("스탬프로 바뀐 꼭짓점 %d · "), dStamp);
-		const bool bOk = SamePair(*C, BO, BI, Why) && dStamp > 0;
+		FString Why = FString::Printf(TEXT("뜨기 %d · 스탬프로 바뀐 꼭짓점 %d · "), bCap, dStamp);
+		const bool bOk = SamePair(*C, BO, BI, Why) && dStamp > 0 && bCap;
 		Report(TEXT("SlotRoundTripWithStamp"), bOk, Why);
 	}
 
@@ -178,9 +182,9 @@ namespace SandSaveTest
 	{
 		TUniquePtr<FPair> P = MakeUnique<FPair>();
 		P->Step(600);
-		P->Outer.RequestState(); P->Inner.RequestState();
+		const bool bReq = P->Outer.RequestState() && P->Inner.RequestState();
 		TArray<uint8> SO, SI;
-		const bool bGot = PollBoth(*P, SO, SI);
+		const bool bGot = bReq && PollBoth(*P, SO, SI);
 		TUniquePtr<FPair> Q = MakeUnique<FPair>();
 		FString EO, EI;
 		const bool bUpO = bGot && Q->Outer.UploadState(SO, EO), bUpI = bGot && Q->Inner.UploadState(SI, EI);
@@ -208,9 +212,9 @@ namespace SandSaveTest
 		FSandGridGpu A, B;
 		A.Init(DryGrid(64, 32)); B.Init(DryGrid(65, 32));
 		A.StepFixed(1e-3f, 20); B.StepFixed(1e-3f, 20); FlushRenderingCommands();
-		B.RequestState();
+		const bool bReq = B.RequestState();
 		TArray<uint8> SB; bool bGot = false;
-		for (int32 n = 0; n < 2000 && !bGot; ++n) { FlushRenderingCommands(); bGot = B.PollState(SB) == ESandStatePoll::Ready; if (!bGot) { FPlatformProcess::Sleep(0.001f); } }
+		for (int32 n = 0; n < 2000 && bReq && !bGot; ++n) { FlushRenderingCommands(); bGot = B.PollState(SB) == ESandStatePoll::Ready; if (!bGot) { FPlatformProcess::Sleep(0.001f); } }
 		const FGrab G0 = Grab(A);
 		FString E1, E2;
 		const bool b1 = A.UploadState(SB, E1);
@@ -283,13 +287,125 @@ namespace SandSaveTest
 		const FSandGridSnapshotInfo I = P->Inner.SnapshotInfo(), O = P->Outer.SnapshotInfo();
 		const int32 nI = P->Inner.AllocSnapshotSlots(10), nO = P->Outer.AllocSnapshotSlots(10);
 		P->Step(1);
-		P->Outer.RequestState(); P->Inner.RequestState();
+		const bool bReq = P->Outer.RequestState() && P->Inner.RequestState();
 		TArray<uint8> SO, SI;
-		const bool bGot = PollBoth(*P, SO, SI);
+		const bool bGot = bReq && PollBoth(*P, SO, SI);
 		P->Inner.FreeSnapshotSlots(); P->Outer.FreeSnapshotSlots(); FlushRenderingCommands();
 		const FString Why = FString::Printf(TEXT("한 칸 안쪽 %.2f MB (버퍼 %d, %d×%d) · 바깥 %.2f MB (버퍼 %d, %d×%d) · 10 칸 요청 → 안쪽 %d · 바깥 %d · 묶음 파일 안쪽 %d B · 바깥 %d B"),
 			I.Bytes / 1048576.0, I.NumBuffers, P->Sc.NX, P->Sc.NY, O.Bytes / 1048576.0, O.NumBuffers, P->Sc.GO.NX, P->Sc.GO.NY, nI, nO, SI.Num(), SO.Num());
 		Report(TEXT("SnapshotBytes"), bGot && I.Bytes > 0 && O.Bytes > 0 && SI.Num() > I.Bytes && SO.Num() > O.Bytes && nI == 10 && nO == 10, Why);
+	}
+}
+
+// ui-02 t2 — FBayBeachState (두 격자 + CPU 상태) · 적용 뒤 시계 일치 · 복원 뒤 낡은 readback 버림
+namespace SandSaveTest
+{
+	float StateTime(const TArray<uint8>& Bundle)
+	{
+		const TConstArrayView<uint8> T = FSandGridGpu::StateBuffer(Bundle, TEXT("Time"));
+		return T.Num() >= 3 * (int32)sizeof(float) ? ((const float*)T.GetData())[2] : -1.f;
+	}
+	bool SameBits(float A, float B) { return FMemory::Memcmp(&A, &B, sizeof(float)) == 0; }
+
+	void BeachStateArchive()
+	{
+		FBayBeachState A;
+		A.Version = 1; A.Args = TEXT("-sandwaves -nest 해변"); A.NX = 672; A.NY = 256; A.OuterNX = 835; A.OuterNY = 51;
+		A.EnvSimTime = 600.0123456789; A.EnvRealTime = 1234.5; A.HandM3 = 0.0142f; A.BrushR = 0.35f; A.ToolWaterM3 = 0.0241f; A.DugM3 = 0.0226f; A.PiledM3 = 0.0084f;
+		A.CamPos = FVector(1.5, -2.25, 300.125); A.Yaw = 33.f; A.Pitch = -21.5f;
+		for (int32 i = 0; i < 672; ++i) { A.SwashLastDry.Add(i * 0.5f - 1e9f * (i % 7 == 0)); }
+		for (int32 i = 0; i < 5000; ++i) { A.Inner.Add((uint8)(i * 31)); }
+		for (int32 i = 0; i < 1234; ++i) { A.Outer.Add((uint8)(i * 17 + 3)); }
+		TArray<uint8> Bytes;
+		{ FMemoryWriter W(Bytes); W << A; }
+		FBayBeachState B;
+		bool bErr = true;
+		{ FMemoryReader R(Bytes); R << B; bErr = R.IsError() || R.Tell() != Bytes.Num(); }
+		TArray<FString> Bad;
+		auto Chk = [&Bad](bool bEq, const TCHAR* F) { if (!bEq) { Bad.Add(F); } };
+		Chk(A.Version == B.Version, TEXT("Version")); Chk(A.Args == B.Args, TEXT("Args"));
+		Chk(A.NX == B.NX && A.NY == B.NY && A.OuterNX == B.OuterNX && A.OuterNY == B.OuterNY, TEXT("크기"));
+		Chk(A.EnvSimTime == B.EnvSimTime && A.EnvRealTime == B.EnvRealTime, TEXT("시계"));
+		Chk(A.HandM3 == B.HandM3 && A.BrushR == B.BrushR && A.ToolWaterM3 == B.ToolWaterM3 && A.DugM3 == B.DugM3 && A.PiledM3 == B.PiledM3, TEXT("손 · 통계"));
+		Chk(A.CamPos == B.CamPos && A.Yaw == B.Yaw && A.Pitch == B.Pitch, TEXT("카메라"));
+		Chk(A.SwashLastDry == B.SwashLastDry, TEXT("물가")); Chk(A.Inner == B.Inner, TEXT("Inner")); Chk(A.Outer == B.Outer, TEXT("Outer"));
+		// 잘린 바이트 → 읽기 오류 (Task 4 가 깨진 파일을 거르는 근거)
+		TArray<uint8> Cut = Bytes; Cut.SetNum(Bytes.Num() / 2);
+		FBayBeachState C; bool bCutErr = false;
+		{ FMemoryReader R(Cut); R << C; bCutErr = R.IsError(); }
+		const FString Why = FString::Printf(TEXT("%d B · 다른 필드 [%s] · 읽기 오류 %d · 잘린 묶음 오류 %d"), Bytes.Num(), *FString::Join(Bad, TEXT(", ")), bErr, bCutErr);
+		Report(TEXT("BeachStateArchive"), Bad.Num() == 0 && !bErr && bCutErr, Why);
+	}
+
+	// Review Focus 4: 조석 켬 장면 600 s 에 떠서 → 1200 s 까지 → 적용 → 환경 시계 · 안쪽 / 바깥 Time[2] · SeaLevel 이 모두 600 s 값.
+	// 적용 직후 (렌더 스레드 기다리지 않고) 와 첫 프레임 뒤 — readback 링에 남은 1200 s 값이 덮으면 안 된다.
+	// 시간 절약: 590 s · 1190 s 로 시계와 두 격자 시각을 뛰고 (SetSimTime, 늦은 접속과 같은 길) 각각 10 s 를 실제로 돈다
+	void RestoreClockConsistent()
+	{
+		const TCHAR* Cmd = TEXT("-nest -morph -sus -tide");
+		const FString Args = Cmd;
+		TUniquePtr<FPair> P = MakeUnique<FPair>(Cmd);
+		FEnvClock Clk; Clk.ParseCmd(Cmd);
+		auto Frame = [&]()   // SandWaves::Tick 순서: 시계 → SetTide (두 격자) → 바깥 · 안쪽 진행
+		{
+			Clk.Advance(FrameT);
+			const float Tide = (float)Clk.TideOffset();
+			P->Outer.SetTide(Tide); P->Inner.SetTide(Tide);
+			P->Frame();
+		};
+		auto Run = [&](int32 N) { for (int32 f = 0; f < N; ++f) { Frame(); if (f % 30 == 29) { FlushRenderingCommands(); } } FlushRenderingCommands(); };
+		auto JumpTo = [&](double T) { Clk.SimTime = T; Clk.RealTime = T; P->Outer.SetSimTime((float)T); P->Inner.SetSimTime((float)T); };
+		JumpTo(590.0); Run(600);
+		FBayStateRequest R;
+		const bool bReq = BayRequestBeachState(R, Args, P->Inner, &P->Outer, Clk);   // Advance 직후 (게임도 같은 자리)
+		const double Env600 = Clk.SimTime;
+		const float SeaI600 = P->Inner.GetSeaLevel(), SeaO600 = P->Outer.GetSeaLevel();
+		ESandStatePoll Pr = ESandStatePoll::Pending;
+		for (int32 n = 0; n < 4000 && bReq && Pr == ESandStatePoll::Pending; ++n) { FlushRenderingCommands(); Pr = BayPollBeachState(R, P->Inner, &P->Outer); if (Pr == ESandStatePoll::Pending) { FPlatformProcess::Sleep(0.001f); } }
+		const bool bGot = Pr == ESandStatePoll::Ready && R.State.IsValid();
+		const float TI600 = bGot ? StateTime(R.State->Inner) : -1.f, TO600 = bGot ? StateTime(R.State->Outer) : -1.f;
+		JumpTo(1190.0); Run(600);
+		const float SeaI1200 = P->Inner.GetSeaLevel(), TI1200 = P->Inner.LastSimTime();
+		FPlatformProcess::Sleep(0.2f);   // GPU 가 링 readback (1200 s 값) 을 다 끝내게 — 다음 Run 이 읽을 준비된 낡은 값
+		FString Err;
+		const bool bApply = bGot && BayApplyBeachState(*R.State, Args, P->Inner, &P->Outer, Clk, Err);
+		const double EnvNow = Clk.SimTime;
+		const float TINow = P->Inner.LastSimTime(), TONow = P->Outer.LastSimTime(), SeaINow = P->Inner.GetSeaLevel(), SeaONow = P->Outer.GetSeaLevel();
+		FlushRenderingCommands();
+		float TdI = -1.f, TdO = -1.f; P->Inner.DownloadTime(&TdI); P->Outer.DownloadTime(&TdO);
+		Frame(); FlushRenderingCommands();   // 적용 뒤 첫 프레임
+		const float TIF1 = P->Inner.LastSimTime(), TOF1 = P->Outer.LastSimTime();
+		const bool bNow = EnvNow == Env600 && SameBits(TINow, TI600) && SameBits(TONow, TO600) && SameBits(SeaINow, SeaI600) && SameBits(SeaONow, SeaO600);
+		const bool bGpu = SameBits(TdI, TI600) && SameBits(TdO, TO600);
+		const bool bF1 = TIF1 >= TI600 && TIF1 < TI600 + 1.f && TOF1 >= TO600 && TOF1 < TO600 + 1.f && FMath::Abs(Clk.SimTime - (Env600 + FrameT)) < 1e-6;
+		const bool bMeaningful = TI1200 > 1100.f && SeaI1200 != SeaI600 && TI600 > 590.f && TI600 < 650.f;
+		const FString Why = FString::Printf(TEXT("요청 %d · 받음 %d · 적용 %d %s · 600 s: 시계 %.4f · 안쪽 %.4f · 바깥 %.4f · 수위 %.5f / 바깥 %.5f (1200 s: 안쪽 %.2f · 수위 %.5f) · ")
+			TEXT("적용 직후: 시계 %.4f · 안쪽 %.4f · 바깥 %.4f · 수위 %.5f / %.5f → %d · GPU Time[2] %.4f / %.4f → %d · 첫 프레임 뒤: 안쪽 %.4f · 바깥 %.4f · 시계 %.4f → %d"),
+			bReq, bGot, bApply, *Err, Env600, TI600, TO600, SeaI600, SeaO600, TI1200, SeaI1200, EnvNow, TINow, TONow, SeaINow, SeaONow, bNow, TdI, TdO, bGpu, TIF1, TOF1, Clk.SimTime, bF1);
+		Report(TEXT("RestoreClockConsistent"), bReq && bGot && bApply && bMeaningful && bNow && bGpu && bF1, Why);
+	}
+
+	// t1 리뷰 넘김: RestoreSlot 뒤 readback 링 (1–3 프레임 전 Run) 의 복원 전 시각 · 최대 파속이 LastSimTime · AMax 를 덮으면 안 된다
+	void SlotRestoreDropsStale()
+	{
+		TUniquePtr<FPair> P = MakeUnique<FPair>();
+		const int32 nO = P->Outer.AllocSnapshotSlots(1), nI = P->Inner.AllocSnapshotSlots(1);
+		P->Step(300);
+		const bool bCap = P->Outer.CaptureSlot(0) && P->Inner.CaptureSlot(0);
+		float T5I = -1.f, T5O = -1.f; P->Inner.DownloadTime(&T5I); P->Outer.DownloadTime(&T5O);
+		P->Step(300);
+		FPlatformProcess::Sleep(0.2f);
+		const float TIBefore = P->Inner.LastSimTime();
+		P->Outer.RestoreSlot(0); P->Inner.RestoreSlot(0);
+		FlushRenderingCommands();
+		const float TIR = P->Inner.LastSimTime(), TOR = P->Outer.LastSimTime();
+		P->Frame(); FlushRenderingCommands();
+		const float TIF1 = P->Inner.LastSimTime(), TOF1 = P->Outer.LastSimTime();
+		const bool bR = SameBits(TIR, T5I) && SameBits(TOR, T5O);
+		const bool bF1 = TIF1 >= T5I && TIF1 < T5I + 1.f && TOF1 >= T5O && TOF1 < T5O + 1.f;
+		const FString Why = FString::Printf(TEXT("슬롯 %d/%d · 뜨기 %d · 뜬 시각 안쪽 %.4f · 바깥 %.4f · 복원 전 안쪽 %.4f · 복원 뒤 안쪽 %.4f · 바깥 %.4f → %d · 첫 프레임 뒤 안쪽 %.4f · 바깥 %.4f → %d"),
+			nO, nI, bCap, T5I, T5O, TIBefore, TIR, TOR, bR, TIF1, TOF1, bF1);
+		Report(TEXT("SlotRestoreDropsStale"), nO == 1 && nI == 1 && bCap && TIBefore > T5I + 4.f && bR && bF1, Why);
 	}
 }
 
@@ -304,6 +420,9 @@ int32 RunSandSaveTest(const FString& Params)
 	SlotRoundTrip();
 	SlotRoundTripWithStamp();
 	FileRoundTrip();
+	BeachStateArchive();
+	SlotRestoreDropsStale();
+	RestoreClockConsistent();
 	UE_LOG(LogSandSaveTest, Display, TEXT("SAVETEST 끝: 실패 %d"), NFail);
 	return NFail > 0 ? 1 : 0;
 }

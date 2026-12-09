@@ -174,15 +174,19 @@ public:
 	int32 AllocSnapshotSlots(int32 Count);
 	void FreeSnapshotSlots();
 	/** 지금까지 넣은 Run 끝 상태 → 슬롯 (GPU→GPU 복사). 뜨기는 Run 직후에만 — 아직 안 돈 스탬프 · 바닥 패치 · 시간 맞춤이 있거나 슬롯이 없으면 거부 (false, 로그) */
-	bool CaptureSlot(int32 Slot);
+	[[nodiscard]] bool CaptureSlot(int32 Slot);
 	/** 슬롯 → 상태 (다음 Run 부터). 쌓인 스탬프 · 바닥 패치 · 시간 맞춤은 버린다 */
 	void RestoreSlot(int32 Slot);
 	/** 상태 묶음 비동기 내려받기 — 요청 후 다음 Tick 들에서 Poll (게임 스레드 안 막음). 거부 (false, 로그): 진행 중 · 아직 안 돈 스탬프 · 패치 · 시간 맞춤 */
-	bool RequestState();
+	[[nodiscard]] bool RequestState();
+	/** ui-02 t2: RequestState 가 지금 받을까 (진행 중 아님 · 쌓인 스탬프 · 패치 · 시간 맞춤 없음) — 로그 없음. 두 격자를 같이 뜰 때 먼저 둘 다 본다 */
+	bool CanRequestState() const;
 	/** Ready 면 Out = 묶음. Failed (readback Lock 실패) 면 Out 비움 · 요청 끝 — 0 으로 채운 묶음은 절대 안 준다 */
 	ESandStatePoll PollState(TArray<uint8>& Out);
 	/** 상태 묶음 올리기 — 머리 (격자 크기 · 버퍼 이름 · 크기) 가 이 격자와 다르면 false + 이유, 상태 그대로. 다음 Run 부터 그 상태 */
 	bool UploadState(const TArray<uint8>& In, FString& OutErr);
+	/** ui-02 t2: UploadState 와 같은 검사만 (올리지 않음) — 두 격자를 다 검사한 뒤에 올리려고 */
+	bool CheckState(const TArray<uint8>& In, FString& OutErr) const;
 	/** 시험 · 진단용: 묶음 안 버퍼 하나의 바이트 (없으면 빈 view) */
 	static TConstArrayView<uint8> StateBuffer(const TArray<uint8>& In, const TCHAR* Name);
 
@@ -190,6 +194,7 @@ private:
 	void Run(bool bFixed, float DtOrFrame, int32 NumSub);
 	void QueueStamp(float X, float Y, float Radius, float Volume, bool bWater);
 	bool HasPendingInput(const TCHAR* Who) const;   // ui-02 t1: 뜨기 거부 판정 (로그)
+	void StateReplaced(const float* SimT);          // ui-02 t2: 복원 · 올리기 — readback 세대 올림 · 시각 (알면) · 최대 파속
 	TArray<FVector4f> PendingStamps;
 	float PendingSetTime = -1.f;
 	TMap<int32, float> PendingBedPatch;   // mp-01: 꼭짓점 번호 → 덮어쓸 바닥 (m)

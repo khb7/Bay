@@ -468,7 +468,7 @@ struct FSandGridGpu::FState
 	struct FSnapDesc { const TCHAR* Name; TRefCountPtr<FRDGPooledBuffer> FState::* Ptr; uint32 Stride; ESnapN Count; ESnapIf Cond; };
 	struct FSnapEntry { const FSnapDesc* D; uint32 Bytes; };
 	struct FSnapScalars { bool bNestPrimed = false, bSedIntPrev = false; float GwZaq = 0.f; };
-	struct FSnapSlot { TArray<TRefCountPtr<FRDGPooledBuffer>> Bufs; FSnapScalars Sc; };
+	struct FSnapSlot { TArray<TRefCountPtr<FRDGPooledBuffer>> Bufs; FSnapScalars Sc; TUniquePtr<FRHIGPUBufferReadback> TimeRb; bool bTimeRb = false; };   // TimeRb: 뜬 순간 Time (복원 때 SimTimeSeen)
 	struct FSnapCpu { float V[8] = {}; };
 	static void SnapList(const FSandGridGpuInit& P, TArray<FSnapEntry>& Out);
 	TArray<FSnapSlot> Snap;                                   // 렌더 스레드
@@ -476,6 +476,9 @@ struct FSandGridGpu::FState
 	TArray<TUniquePtr<FRHIGPUBufferReadback>> DlSt; TArray<uint32> DlStBytes; TArray<uint8> DlStHead; bool bDlStBusy = false;   // 렌더 스레드
 	bool bDlStWanted = false;                                 // 게임 스레드 (요청 ~ 받기)
 	FCriticalSection StLock; TArray<uint8> StReady; bool bStReady = false, bStFailed = false;
+	// ui-02 t2 상태 세대: 복원 · 올리기 때 게임 스레드가 올린다. Run 은 넣을 때 (게임 스레드) 값을 readback 에 붙이고, 지금 세대와 다른 결과 (복원 전 상태) 는 버린다
+	std::atomic<uint32> StGen{ 0 };
+	uint32 RbGen[NumRb] = {}; uint32 RbWGen = 0, RbBedGen = 0;   // 렌더 스레드
 };
 
 namespace
@@ -990,7 +993,8 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 	for (const TPair<int32, float>& E : PendingBedPatch) { PatchArr.Add(FVector2f((float)E.Key, E.Value)); }
 	PendingBedPatch.Reset();
 	const float SetT = PendingSetTime; PendingSetTime = -1.f;   // mp-01 t6: 늦은 접속 시간 맞춤 (한 번)
-	ENQUEUE_RENDER_COMMAND(SandGridRun)([S, P, OS, OP, bFixed, DtOrFrame, NumSub, SetT, Stamps = MoveTemp(PendingStamps), Patch = MoveTemp(PatchArr), bDoStruct, RetScale, Sim, Sm, StructN, SUp = MoveTemp(SUp), bSUp, Frame](FRHICommandListImmediate& RHICmdList)
+	const uint32 Gen = S->StGen.load(std::memory_order_relaxed);   // ui-02 t2: 이 Run 의 readback 세대
+	ENQUEUE_RENDER_COMMAND(SandGridRun)([S, P, OS, OP, bFixed, DtOrFrame, NumSub, SetT, Gen, Stamps = MoveTemp(PendingStamps), Patch = MoveTemp(PatchArr), bDoStruct, RetScale, Sim, Sm, StructN, SUp = MoveTemp(SUp), bSUp, Frame](FRHICommandListImmediate& RHICmdList)
 	{
 		const FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIFeatureLevel);
 		// 지난 Run 들의 readback 중 준비된 것 (오래된 순) 만 읽는다 — GPU 를 기다리지 않음 (m3-plan p1).
@@ -1003,7 +1007,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			float Tv[4] = {};
 			if (const void* Src = S->Rb[h]->Lock(4 * sizeof(float))) { FMemory::Memcpy(Tv, Src, 4 * sizeof(float)); }
 			S->Rb[h]->Unlock();
-			S->AMaxSeen.store(Tv[3], std::memory_order_relaxed); S->SimTimeSeen.store(Tv[2], std::memory_order_relaxed);
+			if (S->RbGen[h] == S->StGen.load(std::memory_order_relaxed)) { S->AMaxSeen.store(Tv[3], std::memory_order_relaxed); S->SimTimeSeen.store(Tv[2], std::memory_order_relaxed); }   // ui-02 t2: 복원 전 세대는 버림
 			uint64 A = 0, Bt = 0;
 			if (RHIGetRenderQueryResult(S->RbTs[h][0].GetReference(), A, false) && RHIGetRenderQueryResult(S->RbTs[h][1].GetReference(), Bt, false)) { S->GpuMsSeen.store((float)(Bt - A) * 0.001f, std::memory_order_relaxed); }
 			S->RbHead = (h + 1) % FState::NumRb; --S->RbCount;
@@ -1011,7 +1015,9 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 		if (S->bRbBedBusy && S->RbBed->IsReady())
 		{
 			const int32 Nc = (P.NX + 1) * (P.NY + 1);
-			if (const float* Src = (const float*)S->RbBed->Lock(Nc * sizeof(float)))
+			const bool bBedGen = S->RbBedGen == S->StGen.load(std::memory_order_relaxed);   // ui-02 t2: 복원 전 바닥이면 버리고 다시 요청
+			if (!bBedGen) { S->bWantBed.store(true, std::memory_order_relaxed); }
+			if (const float* Src = (const float*)S->RbBed->Lock(Nc * sizeof(float)); Src && bBedGen)
 			{
 				FScopeLock L(&S->BedLock);
 				S->BedReady.SetNumUninitialized(Nc);
@@ -1024,7 +1030,9 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 		if (S->bRbWBusy && S->RbW->IsReady())
 		{
 			const int32 Nw = P.NX * P.NY;
-			if (const FVector4f* Src = (const FVector4f*)S->RbW->Lock(Nw * sizeof(FVector4f)))
+			const bool bWGen = S->RbWGen == S->StGen.load(std::memory_order_relaxed);   // ui-02 t2: 복원 전 수면이면 버리고 다시 요청
+			if (!bWGen) { S->bWantW.store(true, std::memory_order_relaxed); }
+			if (const FVector4f* Src = (const FVector4f*)S->RbW->Lock(Nw * sizeof(FVector4f)); Src && bWGen)
 			{
 				FScopeLock L(&S->WLock);
 				S->WReady.SetNumUninitialized(Nw);
@@ -1546,19 +1554,19 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			}
 			GSandPass = ERDGPassFlags::Compute;
 			if (!bAsync) { AddExport(); }
-			auto AddReadbacks = [S, P, U0, BC, Tm, Wr, bAsync](FRDGBuilder& GraphBuilder)
+			auto AddReadbacks = [S, P, U0, BC, Tm, Wr, bAsync, Gen](FRDGBuilder& GraphBuilder)
 			{
 				if (!S->bRbBedBusy && S->bWantBed.exchange(false, std::memory_order_relaxed))
 				{
 					if (!S->RbBed.IsValid()) { S->RbBed = MakeUnique<FRHIGPUBufferReadback>(TEXT("SandGrid.RbBed")); }
 					AddEnqueueCopyPass(GraphBuilder, S->RbBed.Get(), BC, (P.NX + 1) * (P.NY + 1) * sizeof(float));
-					S->bRbBedBusy = true;
+					S->bRbBedBusy = true; S->RbBedGen = Gen;
 				}
 				if (!S->bRbWBusy && S->bWantW.exchange(false, std::memory_order_relaxed))
 				{
 					if (!S->RbW.IsValid()) { S->RbW = MakeUnique<FRHIGPUBufferReadback>(TEXT("SandGrid.RbW")); }
 					AddEnqueueCopyPass(GraphBuilder, S->RbW.Get(), U0, P.NX * P.NY * sizeof(FVector4f));
-					S->bRbWBusy = true;
+					S->bRbWBusy = true; S->RbWGen = Gen;
 				}
 				if (!bAsync) GraphBuilder.AddPass(RDG_EVENT_NAME("SandGridTs1"), ERDGPassFlags::NeverCull, [Q = (Wr >= 0 ? S->RbTs[Wr][1] : S->Ts[1]).GetReference()](FRHICommandListImmediate& Cmd) { Cmd.EndRenderQuery(Q); });
 				if (Wr >= 0) { AddEnqueueCopyPass(GraphBuilder, S->Rb[Wr].Get(), Tm, 4 * sizeof(float)); }
@@ -1572,7 +1580,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			Build(GraphBuilder);
 			GraphBuilder.Execute();
 		}
-		if (Wr >= 0) { ++S->RbCount; }
+		if (Wr >= 0) { S->RbGen[Wr] = Gen; ++S->RbCount; }
 		if (!bAsync) { FRDGBuilder::TickPoolElements(); RHICmdList.EndFrame(); }
 	});
 }
@@ -1960,6 +1968,7 @@ bool FSandGridGpu::CaptureSlot(int32 Slot)
 	const uint64 Frame = GFrameCounter;
 	ENQUEUE_RENDER_COMMAND(SandGridCapture)([S, L, Slot, Frame](FRHICommandListImmediate& RHICmdList)
 	{
+		if (S->Snap.IsValidIndex(Slot)) { S->Snap[Slot].bTimeRb = false; }   // 아래 작업이 돌기 전 (async 같은 프레임) 복원은 시각을 모른다
 		RunAfterGrid(RHICmdList, Frame, false, [S, L, Slot](FRDGBuilder& G)
 		{
 			// 그래프를 만드는 이 순간 (= 이 프레임 Run 의 Build 뒤) 의 핑퐁 포인터 · 스칼라
@@ -1967,6 +1976,9 @@ bool FSandGridGpu::CaptureSlot(int32 Slot)
 			FState::FSnapSlot& Sl = S->Snap[Slot];
 			for (int32 e = 0; e < L.Num(); ++e) { AddCopyBufferPass(G, G.RegisterExternalBuffer(Sl.Bufs[e]), G.RegisterExternalBuffer(S->*(L[e].D->Ptr))); }
 			Sl.Sc.bNestPrimed = S->bNestPrimed; Sl.Sc.bSedIntPrev = S->bSedIntPrev; Sl.Sc.GwZaq = S->GwZaq;
+			if (!Sl.TimeRb.IsValid()) { Sl.TimeRb = MakeUnique<FRHIGPUBufferReadback>(TEXT("SandGrid.SnapTime")); }   // ui-02 t2: 복원 때 SimTimeSeen
+			AddEnqueueCopyPass(G, Sl.TimeRb.Get(), G.RegisterExternalBuffer(S->Time), 4 * sizeof(float));
+			Sl.bTimeRb = true;
 		});
 	});
 	return true;
@@ -1978,10 +1990,21 @@ void FSandGridGpu::RestoreSlot(int32 Slot)
 	if (!S->SnapCpu.IsValidIndex(Slot)) { UE_LOG(LogTemp, Warning, TEXT("SandGrid RestoreSlot %d: 슬롯 없음 (%d 칸)"), Slot, S->SnapCpu.Num()); return; }
 	SnapCpuIO(Params, TideBaseSea, TideBaseDepth, LastAMax, S->SnapCpu[Slot].V, true);
 	PendingStamps.Reset(); PendingBedPatch.Reset(); PendingSetTime = -1.f;   // 복원 전 상태에 쌓인 것
+	StateReplaced(nullptr);   // 시각은 렌더 스레드가 슬롯의 TimeRb 로 (아래)
 	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
 	const uint64 Frame = GFrameCounter;
 	ENQUEUE_RENDER_COMMAND(SandGridRestore)([S, L, Slot, Frame](FRHICommandListImmediate& RHICmdList)
 	{
+		// ui-02 t2: 뜬 순간의 Time — 보통 이미 준비됨 (뜨기는 앞 프레임들). 뜨기 작업이 아직 안 돈 같은 프레임 복원이면 건너뜀 (다음 세대 readback 까지 이전 값)
+		if (S->Snap.IsValidIndex(Slot) && S->Snap[Slot].bTimeRb)
+		{
+			FRHIGPUBufferReadback* R = S->Snap[Slot].TimeRb.Get();
+			while (!R->IsReady()) { RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread); FPlatformProcess::SleepNoStats(0.f); }
+			float Tv[4] = {};
+			if (const void* Src = R->Lock(4 * sizeof(float))) { FMemory::Memcpy(Tv, Src, 4 * sizeof(float)); }
+			R->Unlock();
+			S->SimTimeSeen.store(Tv[2], std::memory_order_relaxed);
+		}
 		RunAfterGrid(RHICmdList, Frame, false, [S, L, Slot](FRDGBuilder& G)
 		{
 			if (!S->Snap.IsValidIndex(Slot)) { return; }
@@ -2070,17 +2093,45 @@ ESandStatePoll FSandGridGpu::PollState(TArray<uint8>& Out)
 	return ESandStatePoll::Pending;
 }
 
-bool FSandGridGpu::UploadState(const TArray<uint8>& In, FString& OutErr)
+void FSandGridGpu::StateReplaced(const float* SimT)
+{
+	// ui-02 t2: 복원 · 올리기 — 진행 중인 readback (시각 · 최대 파속 링 · 수면 · 바닥) 은 바뀌기 전 상태라 세대를 올려 버린다.
+	// 시각 · 최대 파속은 새 상태 값으로 바로 (게임 스레드가 다음 프레임에 읽는 값이 복원 전 것이 아니게). 이미 받아 둔 수면 · 바닥도 버리고 다시 요청
+	FState* S = State;
+	S->StGen.fetch_add(1, std::memory_order_relaxed);
+	S->AMaxSeen.store(LastAMax, std::memory_order_relaxed);
+	if (SimT) { S->SimTimeSeen.store(*SimT, std::memory_order_relaxed); }
+	{ FScopeLock Lk(&S->WLock); if (S->bWReady) { S->WReady.Reset(); S->bWReady = false; S->bWantW.store(true, std::memory_order_relaxed); } }
+	{ FScopeLock Lk(&S->BedLock); if (S->bBedReady) { S->BedReady.Reset(); S->bBedReady = false; S->bWantBed.store(true, std::memory_order_relaxed); } }
+}
+
+bool FSandGridGpu::CanRequestState() const
+{
+	return !State->bDlStWanted && PendingStamps.Num() == 0 && PendingBedPatch.Num() == 0 && PendingSetTime < 0.f;
+}
+
+bool FSandGridGpu::CheckState(const TArray<uint8>& In, FString& OutErr) const
 {
 	FStHead H;
 	if (!ReadStHead(In, H, OutErr)) { return false; }
 	if (H.NX != Params.NX || H.NY != Params.NY) { OutErr = FString::Printf(TEXT("격자 크기 다름 (묶음 %d×%d · 이 격자 %d×%d)"), H.NX, H.NY, Params.NX, Params.NY); return false; }
 	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
 	if (H.Names.Num() != L.Num()) { OutErr = FString::Printf(TEXT("버퍼 수 다름 (묶음 %d · 이 격자 %d)"), H.Names.Num(), L.Num()); return false; }
-	int64 TimeOff = -1, Off = H.DataOff;
 	for (int32 e = 0; e < L.Num(); ++e)
 	{
 		if (H.Names[e] != L[e].D->Name || H.Bytes[e] != L[e].Bytes) { OutErr = FString::Printf(TEXT("버퍼 %d 다름 (묶음 %s %u B · 이 격자 %s %u B)"), e, *H.Names[e], H.Bytes[e], L[e].D->Name, L[e].Bytes); return false; }
+	}
+	return true;
+}
+
+bool FSandGridGpu::UploadState(const TArray<uint8>& In, FString& OutErr)
+{
+	if (!CheckState(In, OutErr)) { return false; }
+	FStHead H; ReadStHead(In, H, OutErr);
+	TArray<FState::FSnapEntry> L; FState::SnapList(Params, L);
+	int64 TimeOff = -1, Off = H.DataOff;
+	for (int32 e = 0; e < L.Num(); ++e)
+	{
 		if (L[e].D->Ptr == &FState::Time) { TimeOff = Off; }
 		Off += L[e].Bytes;
 	}
@@ -2092,9 +2143,12 @@ bool FSandGridGpu::UploadState(const TArray<uint8>& In, FString& OutErr)
 	FState::FSnapScalars Sc; Sc.bNestPrimed = H.bNestPrimed != 0; Sc.bSedIntPrev = H.bSedIntPrev != 0; Sc.GwZaq = H.GwZaq;
 	const int64 Off0 = H.DataOff; const float AMax = LastAMax;
 	const uint64 Frame = GFrameCounter;
+	StateReplaced(&SimT);
 	ENQUEUE_RENDER_COMMAND(SandGridUploadState)([S, L, D, Off0, Sc, SimT, AMax, Frame](FRHICommandListImmediate& RHICmdList)
 	{
-		RunAfterGrid(RHICmdList, Frame, false, [S, L, D, Off0, Sc, SimT, AMax](FRDGBuilder& G)
+		// ui-02 t2: 렌더 순서에서도 한 번 더 — 게임 스레드가 세대를 올리기 직전에 세대 검사를 통과한 앞 Run 의 readback 이 덮었을 수 있다
+		S->SimTimeSeen.store(SimT, std::memory_order_relaxed); S->AMaxSeen.store(AMax, std::memory_order_relaxed);
+		RunAfterGrid(RHICmdList, Frame, false, [S, L, D, Off0, Sc](FRDGBuilder& G)
 		{
 			// 임시 버퍼에 올리고 복사 패스 — QueueBufferUpload 는 그래프 맨 앞에서 돌아 같은 그래프의 Run 패스보다 먼저 쓰일 수 있다 (async)
 			int64 Off = Off0;
@@ -2106,7 +2160,6 @@ bool FSandGridGpu::UploadState(const TArray<uint8>& In, FString& OutErr)
 				Off += E.Bytes;
 			}
 			S->bNestPrimed = Sc.bNestPrimed; S->bSedIntPrev = Sc.bSedIntPrev; S->GwZaq = Sc.GwZaq;
-			S->SimTimeSeen.store(SimT, std::memory_order_relaxed); S->AMaxSeen.store(AMax, std::memory_order_relaxed);
 		});
 	});
 	return true;
