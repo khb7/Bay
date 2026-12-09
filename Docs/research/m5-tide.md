@@ -90,6 +90,7 @@
 - 비대칭은 유한진폭이 아니라 **큰 물가 수평 이동**이 원인. 모델 오차 < 3–4 cm.
 - seepage face 평균 10 m (위 4 절).
 - 도출: 선형 감쇠 길이 L = √(2KD/(n_e ω)) = **14.8 m** (M2). 98 m 는 ≈ 6.6 L → e^-6.6 ≈ 0.001, "거의 0" 과 정합.
+- **원문 정독 (2026-12-09)**: 모델 경계 · 단면 · 파수 (Fig. 8) · 해석해 식 (1)(2) · 평면 경사 seepage face < 1 m 등은 [papers.md D-M5-7](papers.md).
 
 **B. Barrenjoey, Sydney — Nielsen 1990, "Tidal dynamics of the water table in beaches", *WRR* 26(9):2127–2134** △ (원문 접근 실패, Chen et al. 2010 HESSD 7:9155–9171 인용)
 - 1989-04 에 30 분 간격 25–26 h 측정. 우물 7–11 이 MSL 교점에서 6.6 · 9.1 · 11.6 · 14.1 · 16.6 m.
