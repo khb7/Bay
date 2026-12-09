@@ -80,3 +80,16 @@
 | **엔진 그리기 경로** △ (Epic API 문서) | `FSlateVectorImageBrush` (SlateCore, SVG) · `FSlateSVGRasterizer` 존재. 에디터 Starship 스타일이 SVG 아이콘을 씀 | .uasset 없이 C++ 만으로 SVG 를 그릴 수 있는 길. **패키징 (Shipping) 빌드에서 SVG 가 그려지는지는 미확인** — 플러그인 쪽 보고: 5.5 에서 색이 바뀜 · 패키지에서 빈 그림. 작은 시험 필요. 안 되면 PNG 로 미리 래스터 |
 
 링크: game-icons.net/about.html · lucide.dev/icons/shovel · github.com/lucide-icons/lucide · pcgamer.com/software/ai/steam-updates-ai-disclosure-form-… · dev.epicgames.com/documentation/unreal-engine/API/Runtime/SlateCore/FSlateVectorImageBrush · …/FSlateSVGRasterizer
+
+### 7-1. 시뮬 · 서바이벌 게임 아이콘 방식 (2026-12-09 추가 조사)
+
+| 사례 | 방식 | 우리에게 |
+|---|---|---|
+| **Satisfactory** △ (공식 모딩 문서 docs.ficsit.app) | 아이템 · 건물 아이콘을 **게임 안 메시를 렌더해서** 만듦 (render target 캡처), 바탕 투명. 전체 룩 "Industrial Sci-Fi" | "물건 사진" 계열 — 음영 · 재질이 있음 |
+| **Cities: Skylines** △ (모딩 문서 스프라이트 목록) | 툴바 아이콘이 이름 붙은 스프라이트 세트, 상태별 변형 (Disabled · Focused · Hovered · Pressed) | 칸 상태 (선택 · 못 씀 · 누름) 를 아이콘 변형으로 두는 방식 |
+| **Subnautica** △ (공식 해부 자료 못 찾음. 개발사 crew 페이지: 아이콘 담당 1 인, 아트 디렉터 Strader 일러스트 전공) | 아이템 그림은 음영 있는 반사실 물건 그림, 어두운 반투명 칸 위 (커뮤니티 · 모드 자료 기준). 포럼에 "새 아이콘들이 서로 구분이 안 된다" 불만 1 건 | 반투명 어두운 칸 + 밝은 물건 그림. 비슷한 실루엣끼리 구분 안 되는 위험 → 실루엣 시험 필수 |
+| ss3d 아트 가이드 △ | 렌더한 물건을 어두운 반투명 칸에 놓을 때 밝은 외곽선 | 모래 (밝음) · 바다 (어두움) 둘 다 위에 뜨므로 외곽선 필요 |
+
+결론: 시뮬 · 서바이벌 계열은 **평면 그림이 아니라 음영 · 재질이 있는 물건 그림** (렌더 또는 그 느낌으로 그린 그림) 을 **어두운 반투명 칸** 에 놓는다. 우리는 도구 3D 메시가 없으므로 SVG 그라디언트로 음영을 그린다 (Slate SVG 래스터라이저가 그라디언트를 지원하는지는 시험 때 함께 확인).
+
+링크: docs.ficsit.app/satisfactory-modding/latest/Development/BeginnersGuide/generating_icons.html · …/Modeling/style.html · skylines-modding-docs.readthedocs.io/en/master/resources/UI-Sprites-8.html · unknownworlds.com/news/the-crew-of-subnautica · forums.unknownworlds.com/discussion/comment/2348859 · ss3d.gitbook.io/art-guide/2d/ui-elements/icons
