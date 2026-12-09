@@ -68,3 +68,15 @@
 - pcgamer.com/games/city-builder/tiny-glade-review · spin.atomicobject.com/user-interface-games/
 - partner.steamgames.com/doc/steamdeck/compat
 - learn.microsoft.com/en-us/gaming/accessibility/guidelines · devdocs.xbox.com/build/game-principles/accessibility/xbox-accessibility-guidelines
+
+## 7. 도구 아이콘 그림 — 어디서 가져오나 (2026-12-09 조사)
+
+| 출처 | 라이선스 · 조건 | 우리에게 |
+|---|---|---|
+| **game-icons.net** △ (공식 about 페이지 + Iconify 표기) | CC BY 3.0 — 상업 사용 가능, 크레딧에 아이콘별 작가 표기 필요 (Lorc · Delapouite 등) | 4000 여 개, 단색 실루엣 RPG 풍. 삽 · 물뿌리개 등 있음. 단색이라 "물건 그림" 느낌은 약함 |
+| **Lucide** △ (lucide.dev · 저장소 LICENSE) | ISC (+ Feather 부분 MIT) — 상업 사용 자유, 라이선스 문구 동봉 | shovel · mound-shovel · hand · droplet · wind 등. 선 아이콘 = 앱 UI 느낌, 게임 아이템 그림과는 거리 |
+| **AI 생성** △ (PC Gamer · GamesRadar 등 2 차 보도) | Steam: 플레이어가 보는 사전 생성 AI 콘텐츠는 상점 페이지에 공개 의무, 저작권 책임은 개발자 | 6 개 정도는 직접 그리는 비용이 작아 얻는 것이 적음 |
+| **직접 그림 (SVG)** | 우리 것 | 색 · 모양을 Tiny Glade 계열 룩에 맞출 수 있음. 시안을 보고 고르는 흐름 (§8) 과 맞음 |
+| **엔진 그리기 경로** △ (Epic API 문서) | `FSlateVectorImageBrush` (SlateCore, SVG) · `FSlateSVGRasterizer` 존재. 에디터 Starship 스타일이 SVG 아이콘을 씀 | .uasset 없이 C++ 만으로 SVG 를 그릴 수 있는 길. **패키징 (Shipping) 빌드에서 SVG 가 그려지는지는 미확인** — 플러그인 쪽 보고: 5.5 에서 색이 바뀜 · 패키지에서 빈 그림. 작은 시험 필요. 안 되면 PNG 로 미리 래스터 |
+
+링크: game-icons.net/about.html · lucide.dev/icons/shovel · github.com/lucide-icons/lucide · pcgamer.com/software/ai/steam-updates-ai-disclosure-form-… · dev.epicgames.com/documentation/unreal-engine/API/Runtime/SlateCore/FSlateVectorImageBrush · …/FSlateSVGRasterizer
