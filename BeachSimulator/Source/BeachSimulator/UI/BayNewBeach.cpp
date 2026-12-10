@@ -10,6 +10,8 @@
 #include "Components/SizeBox.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
+#include "Styling/SlateBrush.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
 
 #define LOCTEXT_NAMESPACE "Bay"
 
@@ -53,9 +55,23 @@ void UBayNewBeach::BuildTree()
 	};
 	NameBox = WidgetTree->ConstructWidget<UEditableTextBox>();
 	NameBox->SetHintText(LOCTEXT("NewBeachNameHint", "해변 이름"));
+	{
+		// 기본 상자 (흰 바탕 · 회색 글) 는 어두운 판 위에서 이름이 흐리게 보임 — 메뉴 단추와 같은 어두운 바탕 · 밝은 글 · Bay 글꼴
+		FEditableTextBoxStyle St = NameBox->GetWidgetStyle();
+		const FLinearColor Edge(1.f, 1.f, 1.f, 0.25f);
+		St.SetBackgroundImageNormal(FSlateRoundedBoxBrush(FLinearColor(0.06f, 0.07f, 0.08f, 0.95f), 6.f, Edge, 2.f));
+		St.SetBackgroundImageHovered(FSlateRoundedBoxBrush(FLinearColor(0.08f, 0.09f, 0.10f, 0.95f), 6.f, FBayStyle::Accent, 2.f));
+		St.SetBackgroundImageFocused(FSlateRoundedBoxBrush(FLinearColor(0.08f, 0.09f, 0.10f, 0.95f), 6.f, FBayStyle::Accent, 2.f));
+		St.SetForegroundColor(FSlateColor(FBayStyle::Ink));
+		St.SetFocusedForegroundColor(FSlateColor(FBayStyle::Ink));
+		St.SetFont(FBayStyle::FontInfo(FBayStyle::FontBody));
+		St.TextStyle.SetColorAndOpacity(FSlateColor(FBayStyle::Ink));
+		St.SetPadding(FMargin(10.f, 6.f));
+		NameBox->SetWidgetStyle(St);
+	}
 	Row(LOCTEXT("NewBeachName", "이름"), NameBox);
 	// 없는 기능은 보이되 꺼짐 (설계 §2)
-	Region = MakeButton(LOCTEXT("NewBeachRegionNone", "나라빈 (준비 중)"), FBayStyle::FontBody, nullptr, false);
+	Region = MakeButton(LOCTEXT("NewBeachRegionNone", "기본 해변 (준비 중)"), FBayStyle::FontBody, nullptr, false);
 	Row(LOCTEXT("NewBeachRegion", "지역 프리셋"), Region);
 	Condition = MakeButton(LOCTEXT("NewBeachCondNone", "기본 (준비 중)"), FBayStyle::FontBody, nullptr, false);
 	Row(LOCTEXT("NewBeachCond", "시작 조건"), Condition);
