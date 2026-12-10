@@ -38,4 +38,6 @@ public:
 	virtual int32 UndoDepth() const = 0;
 	virtual int32 RedoDepth() const = 0;
 	virtual int32 UndoMaxDepth() const = 0;   // 고리 칸 − 1 (VRAM 이 모자라면 10 보다 적음)
+	/** ui-02 t5: 도구를 누르는 중 (멈춤 중은 아님) — 자동 저장은 뗀 뒤로 미룸 */
+	virtual bool IsToolHeld() const = 0;
 };

@@ -35,6 +35,7 @@
 #include "../UI/BayUISubsystem.h"
 #include "../UI/BaySession.h"
 #include "../UI/BaySaveFiles.h"
+#include "../UI/BayAutosave.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
 // perf-01 v1: 그림자 드리우는 메시 고르기 (v2: 바깥 바닥이 VSM 래스터의 대부분 −0.91 ms) (비트 1 안쪽 조각·옆 장 · 2 바깥 · 4 후빈 · 8 모래 블록). WPO 메시는 VSM 캐시가 매 프레임 무효
@@ -2211,6 +2212,8 @@ void USandWavesSubsystem::BeginPendingLoad()
 void USandWavesSubsystem::InitSaveHooks()
 {
 	BaySaveFiles::PrimeExpectedFingerprint(BeachArgs, NX, NY, GridOuter.IsValid() ? OutNX : 0, GridOuter.IsValid() ? OutNY : 0);
+	// 손님이 나가면 자동 저장 한 번 (설계 §3.1, 방장만 — BayAutosaveOnGuestLeave 가 방장 세션에만 연결). Net 은 이 서브시스템 멤버라 먼저 사라진다 — 월드는 약하게
+	if (Net) { BayAutosaveOnGuestLeave(*Net, [W = TWeakObjectPtr<UWorld>(GetWorld())]() { if (UBaySession* Ses = UBaySession::Get(W.Get())) { Ses->RequestGuestLeaveSave(); } }); }
 }
 
 void USandWavesSubsystem::ApplyPendingLoad()

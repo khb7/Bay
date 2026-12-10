@@ -79,7 +79,7 @@ void UBaySettingsScreen::BuildTree()
 	// 탭
 	UHorizontalBox* TabRow = WidgetTree->ConstructWidget<UHorizontalBox>();
 	const FText TabNames[(int32)EBaySettingsTab::Count] = {
-		LOCTEXT("TabGraphics", "그래픽"), LOCTEXT("TabSound", "소리"), LOCTEXT("TabControls", "조작"), LOCTEXT("TabText", "글자 크기"), LOCTEXT("TabObserve", "관찰 모드 색") };
+		LOCTEXT("TabGraphics", "그래픽"), LOCTEXT("TabSound", "소리"), LOCTEXT("TabControls", "조작"), LOCTEXT("TabText", "글자 크기"), LOCTEXT("TabSave", "저장"), LOCTEXT("TabObserve", "관찰 모드 색") };
 	for (int32 k = 0; k < (int32)EBaySettingsTab::Count; ++k)
 	{
 		const bool bOn = k != (int32)EBaySettingsTab::Sound && k != (int32)EBaySettingsTab::ObserveColor;   // 소리 없음 · 관찰 모드는 ui-03
@@ -96,6 +96,7 @@ void UBaySettingsScreen::BuildTree()
 	Pages->AddChild(MakeText(FBayStyle::FontBody, FBayStyle::InkMuted, LOCTEXT("SoundNone", "소리가 아직 없습니다 (준비 중)")));
 	Pages->AddChild(BuildControlsPage());
 	Pages->AddChild(BuildTextPage());
+	Pages->AddChild(BuildSavePage());   // ui-02 t5
 	Pages->AddChild(MakeText(FBayStyle::FontBody, FBayStyle::InkMuted, LOCTEXT("ObserveNone", "관찰 모드 색 (준비 중)")));
 	USizeBox* PageBox = WidgetTree->ConstructWidget<USizeBox>();
 	PageBox->SetHeightOverride(PageHeight);
@@ -248,6 +249,61 @@ UWidget* UBaySettingsScreen::BuildTextPage()
 	return V;
 }
 
+UWidget* UBaySettingsScreen::BuildSavePage()
+{
+	// ui-02 t5 (설계 §3.1): 자동 저장 켬 · 간격. 손님이 나갈 때 저장도 이 켬을 따른다
+	UVerticalBox* V = WidgetTree->ConstructWidget<UVerticalBox>();
+	auto Label = [this](UHorizontalBox* H, const FText& T)
+	{
+		UHorizontalBoxSlot* LS = H->AddChildToHorizontalBox(MakeText(FBayStyle::FontBody, FBayStyle::Ink, T));
+		LS->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+		LS->SetVerticalAlignment(VAlign_Center);
+	};
+	{
+		UHorizontalBox* H = WidgetTree->ConstructWidget<UHorizontalBox>();
+		Label(H, LOCTEXT("AutosaveLabel", "자동 저장"));
+		AutosaveButton = MakeButton(FText::GetEmpty(), FBayStyle::FontBody, [this]() { bPendingAutosave = !bPendingAutosave; RefreshSave(); });
+		USizeBox* Size = WidgetTree->ConstructWidget<USizeBox>();
+		Size->SetMinDesiredWidth(300.f);
+		Size->SetContent(AutosaveButton);
+		H->AddChildToHorizontalBox(Size);
+		V->AddChildToVerticalBox(H)->SetPadding(FMargin(0.f, FBayStyle::Gap * 0.5f));
+	}
+	{
+		UHorizontalBox* H = WidgetTree->ConstructWidget<UHorizontalBox>();
+		Label(H, LOCTEXT("AutosaveInterval", "간격"));
+		AutosaveMinus = MakeButton(LOCTEXT("AutosaveMinus", "−"), FBayStyle::FontBody, [this]() { PendingAutosaveMinutes = UBayGameUserSettings::StepAutosaveMinutes(PendingAutosaveMinutes, -1); RefreshSave(); });
+		AutosavePlus = MakeButton(LOCTEXT("AutosavePlus", "+"), FBayStyle::FontBody, [this]() { PendingAutosaveMinutes = UBayGameUserSettings::StepAutosaveMinutes(PendingAutosaveMinutes, 1); RefreshSave(); });
+		AutosaveMinutesText = MakeText(FBayStyle::FontBody, FBayStyle::Ink);
+		AutosaveMinutesText->SetJustification(ETextJustify::Center);
+		USizeBox* Mid = WidgetTree->ConstructWidget<USizeBox>();
+		Mid->SetWidthOverride(140.f);
+		Mid->SetContent(AutosaveMinutesText);
+		H->AddChildToHorizontalBox(AutosaveMinus);
+		UHorizontalBoxSlot* MS = H->AddChildToHorizontalBox(Mid);
+		MS->SetVerticalAlignment(VAlign_Center);
+		MS->SetPadding(FMargin(FBayStyle::Gap, 0.f));
+		H->AddChildToHorizontalBox(AutosavePlus);
+		V->AddChildToVerticalBox(H)->SetPadding(FMargin(0.f, FBayStyle::Gap * 0.5f));
+	}
+	V->AddChildToVerticalBox(MakeText(FBayStyle::FontSmall, FBayStyle::InkMuted, LOCTEXT("AutosaveNote", "멈춤 메뉴가 떠 있는 동안은 세지 않음 · 도구를 누르는 중이면 뗀 뒤에 · 방장은 손님이 나갈 때도 저장")))->SetPadding(FMargin(0.f, 14.f, 0.f, 0.f));
+	return V;
+}
+
+FText UBaySettingsScreen::GetAutosaveMinutesText() const
+{
+	return AutosaveMinutesText ? AutosaveMinutesText->GetText() : FText::GetEmpty();
+}
+
+void UBaySettingsScreen::RefreshSave()
+{
+	if (AutosaveButton) { AutosaveButton->Label->SetText(bPendingAutosave ? LOCTEXT("On", "켬") : LOCTEXT("Off", "끔")); }
+	if (AutosaveMinutesText) { AutosaveMinutesText->SetText(FText::Format(LOCTEXT("AutosaveMinutes", "{0} 분"), FText::AsNumber(PendingAutosaveMinutes))); }
+	// 끄면 간격은 보이되 꺼짐 · 끝 단계면 그쪽 단추 꺼짐
+	if (AutosaveMinus) { AutosaveMinus->SetIsEnabled(bPendingAutosave && PendingAutosaveMinutes > UBayGameUserSettings::AutosaveMinutesMin); }
+	if (AutosavePlus) { AutosavePlus->SetIsEnabled(bPendingAutosave && PendingAutosaveMinutes < UBayGameUserSettings::AutosaveMinutesMax); }
+}
+
 // ---- 상태 ----
 
 void UBaySettingsScreen::NativeOnActivated()
@@ -273,12 +329,15 @@ void UBaySettingsScreen::LoadPending()
 	PendingWindowMode = S ? S->GetFullscreenMode() : EWindowMode::Windowed;
 	bPendingVSync = S && S->IsVSyncEnabled();
 	PendingTextScale = S ? S->GetTextScale() : FBayStyle::GetTextScale();
+	bPendingAutosave = S ? S->GetAutosave() : true;
+	PendingAutosaveMinutes = S ? S->GetAutosaveMinutes() : UBayGameUserSettings::AutosaveMinutesDefault;
 	Resolutions.Reset();
 	UKismetSystemLibrary::GetConvenientWindowedResolutions(Resolutions);
 	Resolutions.AddUnique(PendingResolution);
 	Resolutions.Sort([](const FIntPoint& A, const FIntPoint& B) { return A.X != B.X ? A.X < B.X : A.Y < B.Y; });
 	RefreshGraphics();
 	RefreshTextScale();
+	RefreshSave();
 }
 
 void UBaySettingsScreen::SelectTab(EBaySettingsTab T)
@@ -335,6 +394,8 @@ void UBaySettingsScreen::Apply()
 	S->SetFullscreenMode(PendingWindowMode);
 	S->SetVSyncEnabled(bPendingVSync);
 	S->SetTextScale(PendingTextScale);
+	S->SetAutosave(bPendingAutosave);   // ui-02 t5
+	S->SetAutosaveMinutes(PendingAutosaveMinutes);
 	S->ApplySettings(true);   // 명령줄 (-windowed -resx) 이 있으면 그것이 이김. 저장 (SaveSettings) 포함
 	LoadPending();
 }

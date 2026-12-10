@@ -333,14 +333,14 @@ void UBayHud::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 		UndoToastUntil = 0.0;
 		UndoToastBox->SetVisibility(ESlateVisibility::Collapsed);
 	}
-	// ui-02 t4: 저장 표시 — 저장 중엔 계속, 끝나면 결과 2 s (실패는 4 s)
+	// ui-02 t4: 저장 표시 — 저장 중엔 계속, 끝나면 결과 2 s (실패는 4 s). t5: 자동 저장도 같은 자리 ("자동 저장 중…" → "자동 저장함" / "자동 저장 실패 — …")
 	if (const UBaySession* Ses = UBaySession::Get(this); Ses && SaveMark)
 	{
 		if (ShownSaveSerial < 0) { ShownSaveSerial = Ses->GetSaveSerial(); }   // 맵 전의 결과는 안 보임
 		const bool bSaving = Ses->IsSaving();
 		if (bSaving && !bShownSaving)
 		{
-			SaveMark->SetText(LOCTEXT("HudSaving", "저장 중…"));
+			SaveMark->SetText(Ses->IsAutoSaving() ? LOCTEXT("HudAutosaving", "자동 저장 중…") : LOCTEXT("HudSaving", "저장 중…"));   // ui-02 t5
 			SaveMarkBox->SetVisibility(ESlateVisibility::HitTestInvisible);
 			SaveMarkUntil = 0.0;
 		}

@@ -83,23 +83,25 @@ FString BayClampBeachName(const FString& Name);
  *  키를 소문자로 · 정렬 · 중복 제거. 플래그로 띄운 실행의 저장도 장면 플래그가 같으면 보통 실행에서 열린다 */
 FString BayNormalizeBeachArgs(const TCHAR* Cmd);
 
-/** 썸네일 한 장: Begin 이 카메라 자리에 장면 캡처를 걸고, Poll 이 GPU readback 을 기다린다 (게임 스레드 안 막음) */
+/** 썸네일 한 장: Begin 이 다음 게임 뷰 렌더 끝 (UI 를 그리기 전) 의 화면을 GPU 에서 256×160 으로 줄여 readback 하게 걸고, Poll 이 기다린다 (게임 스레드 안 막음).
+ *  ui-02 t5: 예전엔 카메라 자리 장면 캡처 — 새 뷰 하나를 통째로 그려 저장 프레임이 ~7 ms 끊김 (AutosaveNoHitch). 이미 그린 화면을 쓰면 추가 렌더가 없다 */
 class FBayThumbShot : public TSharedFromThis<FBayThumbShot, ESPMode::ThreadSafe>
 {
 public:
 	~FBayThumbShot();
-	/** 카메라 (PC 의 뷰) 자리에서 캡처 · 복사 걸기. 못 하면 false */
+	/** 다음 게임 뷰 렌더에서 찍기 걸기. 월드 · 컨트롤러 (= 화면을 그리는 실행) 가 없으면 false */
 	bool Begin(UWorld* World, APlayerController* PC);
-	/** 0 기다림 · 1 됨 (Png 채움) · 2 실패 */
+	/** 0 기다림 · 1 됨 (Pixels 채움) · 2 실패 */
 	int32 Poll();
-	TArray<uint8> Png;
+	/** ui-02 t5: 픽셀 → PNG (ThumbW × ThumbH, 알파 255). 어느 스레드에서나 — 저장은 일꾼 스레드에서 (게임 스레드 끊김 줄임) */
+	static TArray<uint8> EncodePng(TArray<FColor>&& Pixels);
+	TArray<FColor> Pixels;
 	double StartSec = 0.0;
 
-private:
 	struct FRender;
+
+private:
 	TSharedPtr<FRender, ESPMode::ThreadSafe> R;
-	TWeakObjectPtr<class AActor> Actor;
-	TStrongObjectPtr<UObject> Rt;   // UTextureRenderTarget2D (헤더에 완전한 형이 필요 없게)
 	int32 Result = 0;
 	void Finish();
 };

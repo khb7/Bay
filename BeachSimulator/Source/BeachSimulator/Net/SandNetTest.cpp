@@ -7,6 +7,7 @@
 #include "RenderingThread.h"
 #include "SandNetSession.h"
 #include "../UI/BayUndo.h"
+#include "../UI/BayAutosave.h"
 #include "Engine/World.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandNetTest, Log, All);
@@ -409,6 +410,56 @@ namespace SandNetTest
 		W->DestroyWorld(false);
 		Report(TEXT("UndoDisabledWithClient"), bOk, Why);
 	}
+
+	void ClientLeaveSaves()
+	{
+		// ui-02 t5 (설계 §3.1): 가짜 방장 세션 — 손님 나감 → 저장 요청 1 회 → 자동 저장 시계가 다음 Tick 에 저장 (손님 있는 방장도 — bAllowWithGuests).
+		//   누르는 중이면 뗀 뒤 · 멈춤 중이어도 · 두 번째 Tick 은 없음. 손님 모드 세션은 연결 안 됨 (손님은 저장 안 함)
+		FSandGridGpu G; G.Init(DryGrid(64, 32, 0.05f, false));
+		UWorld* W = UWorld::CreateWorld(EWorldType::None, false);
+		FString Why; bool bOk = true;
+		auto Fail = [&](const FString& M) { bOk = false; Why += M; };
+		{
+			FSandNetSession S(ESandNetMode::Host, *W, G, 0.05f, 0.05f, false, 0u, [](const FSandResolvedStamp&) {});
+			FBayAutosaveClock C;
+			int32 NReq = 0;
+			const FDelegateHandle H = BayAutosaveOnGuestLeave(S, [&NReq, &C]() { ++NReq; C.RequestGuestLeft(); });
+			FBayAutosaveInput In; In.IntervalSec = 600.0;
+			S.TestAddFakeClient();
+			S.TestAddFakeClient();
+			const EBayAutosaveReason R0 = C.Tick(0.016, In);   // 들어오기만 — 저장 없음
+			S.TestRemoveFakeClients();                         // 둘 나감 → 요청 2 · 저장은 한 번
+			const int32 NReq1 = NReq;
+			In.bToolHeld = true;
+			const EBayAutosaveReason R1 = C.Tick(0.016, In);   // 누르는 중 — 미룸
+			In.bToolHeld = false;
+			const EBayAutosaveReason R2 = C.Tick(0.016, In);   // 뗌 — 저장
+			const EBayAutosaveReason R3 = C.Tick(0.016, In);   // 한 번만
+			S.TestAddFakeClient();
+			S.TestRemoveFakeClients();
+			In.bSimRunning = false;                            // 멈춤 중 (메뉴) — 손님 퇴장 저장은 함
+			const EBayAutosaveReason R4 = C.Tick(0.016, In);
+			S.OnClientLeft.Remove(H);
+			if (!H.IsValid()) { Fail(TEXT("방장인데 연결 안 됨 ")); }
+			if (NReq1 != 2 || NReq != 3) { Fail(FString::Printf(TEXT("요청 %d · %d (기대 2 · 3) "), NReq1, NReq)); }
+			if (R0 != EBayAutosaveReason::None) { Fail(TEXT("들어올 때 저장 ")); }
+			if (R1 != EBayAutosaveReason::None) { Fail(TEXT("누르는 중 저장 ")); }
+			if (R2 != EBayAutosaveReason::GuestLeft) { Fail(FString::Printf(TEXT("뗀 뒤 %d "), (int32)R2)); }
+			if (R3 != EBayAutosaveReason::None) { Fail(TEXT("두 번 저장 ")); }
+			if (R4 != EBayAutosaveReason::GuestLeft) { Fail(FString::Printf(TEXT("멈춤 중 퇴장 %d "), (int32)R4)); }
+			Why += FString::Printf(TEXT("[요청 %d · 저장 %d 번 (손님 둘 나감 → 1 · 하나 나감 → 1)] "), NReq, C.GetNumFired());
+			if (C.GetNumFired() != 2) { Fail(TEXT("저장 횟수 ")); }
+		}
+		{
+			FSandNetSession Cl(ESandNetMode::Client, *W, G, 0.05f, 0.05f, false, 0u, [](const FSandResolvedStamp&) {});
+			int32 NReq = 0;
+			const FDelegateHandle H = BayAutosaveOnGuestLeave(Cl, [&NReq]() { ++NReq; });
+			Cl.OnClientLeft.Broadcast();
+			if (H.IsValid() || NReq != 0) { Fail(FString::Printf(TEXT("손님 모드 연결 %d · 요청 %d "), H.IsValid(), NReq)); }
+		}
+		W->DestroyWorld(false);
+		Report(TEXT("ClientLeaveSaves"), bOk, Why);
+	}
 }
 
 int32 RunSandNetTest(const FString& Params)
@@ -437,6 +488,7 @@ int32 RunSandNetTest(const FString& Params)
 	GridSetSimTime();
 	UndoRingLogic();
 	UndoDisabledWithClient();
+	ClientLeaveSaves();   // ui-02 t5
 	UE_LOG(LogSandNetTest, Display, TEXT("NETTEST 끝: 실패 %d"), NFail);
 	return NFail > 0 ? 1 : 0;
 }

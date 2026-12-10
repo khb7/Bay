@@ -33,7 +33,9 @@ public:
 	int32 NumClients() const { return Clients.Num(); }
 	/** ui-02 t3: 손님이 들어온 순간 (방장) — SandWaves 가 되돌리기 고리를 비운다 */
 	FSimpleMulticastDelegate OnClientJoined;
-	/** -nettest 전용: relay 없는 가짜 손님 하나 더하기 (OnClientJoined 알림) · 다 빼기 */
+	/** ui-02 t5: 손님이 나간 순간 (방장, 나간 손님마다 한 번) — 세션이 자동 저장 한 번 (설계 §3.1) */
+	FSimpleMulticastDelegate OnClientLeft;
+	/** -nettest 전용: relay 없는 가짜 손님 하나 더하기 (OnClientJoined 알림) · 다 빼기 (ui-02 t5: 뺀 손님마다 OnClientLeft) */
 	void TestAddFakeClient();
 	void TestRemoveFakeClients();
 	/** Grid->Advance 뒤 매 프레임 — 5 Hz 리드백 → 인코드 → (Loop: 크기만 셈 · Host: 조각 송신) · 명령 묶음 송신 */

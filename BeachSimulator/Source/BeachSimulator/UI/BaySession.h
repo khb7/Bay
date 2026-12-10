@@ -2,11 +2,13 @@
 //   (`-sandwaves -nest`) 을 명령줄 대신 데이터로 넘기고 같은 맵을 다시 연다. USandWavesSubsystem 이 ShouldCreateSubsystem · OnWorldBeginPlay 에서 읽는다
 //   (LoadMap 은 SetGameInstance 를 InitWorld 앞에서 함 → 월드 서브시스템을 만들 때 Outer 월드의 GameInstance 로 세션을 찾을 수 있다)
 //   ui-02 t4: 지금 해변 (id · 이름) · 불러오기 (PendingLoadId → 맵 다시 엶 → SandWaves 가 파일을 읽어 첫 Tick 전에 적용) · 저장 (SaveNow — 자동 저장도 이걸 부른다)
+//   ui-02 t5: 자동 저장 (UI/BayAutosave 판단 — 간격 · 손님 퇴장 · 누르는 중 미룸). 방장은 손님이 있어도 (bAllowWithGuests), 손님 · 입자 · UI 없는 실행은 안 함 (CanSave)
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Containers/Ticker.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "BayAutosave.h"
 #include "BaySession.generated.h"
 
 struct FBayBeachState;
@@ -18,6 +20,7 @@ class UBaySession : public UGameInstanceSubsystem
 	GENERATED_BODY()
 
 public:
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
 	/** StartNewBeach(자동 이름) */
@@ -57,10 +60,25 @@ public:
 	int32 GetLastThumbBytes() const { return LastThumbBytes; }
 	double GetLastSaveSec() const { return LastSaveSec; }
 
+	// ui-02 t5 자동 저장
+	/** 손님 하나 나감 (SandWaves 가 방장 세션 OnClientLeft 에 연결) — 다음 틱에 저장 한 번 (누르는 중이면 뗀 뒤) */
+	void RequestGuestLeaveSave();
+	/** 지금 저장이 자동 저장인가 (HUD "자동 저장 중…") */
+	bool IsAutoSaving() const { return bSaving && bAutoInFlight; }
+	// 시험용
+	const FBayAutosaveClock& GetAutosave() const { return Autosave; }
+	/** 이 해변에서 자동 저장 시계가 센 플레이 시간 (s, 멈춤 뺌) · 마지막 자동 저장 시작 때의 그 값 · 이유 · 시작 횟수 */
+	double GetPlaySec() const { return PlaySec; }
+	double GetLastAutosavePlaySec() const { return LastAutosavePlaySec; }
+	EBayAutosaveReason GetLastAutosaveReason() const { return LastAutosaveReason; }
+	int32 GetAutosaveStarts() const { return AutosaveStarts; }
+
 	static constexpr const TCHAR* DefaultBeachArgs = TEXT("-sandwaves -nest");   // 설계 §6: README 게임 실행 기본값을 데이터로
 	static UBaySession* Get(const UObject* WorldContext);
 
 private:
+	bool TickAutosave(float Dt);
+	void OnMapLoaded(UWorld* World);
 	void ReopenMap();
 	bool TickSave(float Dt);
 	void TryWrite();
@@ -83,6 +101,14 @@ private:
 	FText LastSaveNote;
 	int32 LastThumbBytes = 0;
 	double LastSaveSec = 0.0;
+	// 자동 저장
+	FBayAutosaveClock Autosave;
+	FTSTicker::FDelegateHandle AutosaveTick;
+	FDelegateHandle MapLoadedHandle;
+	double AutosaveWall = 0.0, PlaySec = 0.0, LastAutosavePlaySec = -1.0;
+	bool bAutoInFlight = false;
+	EBayAutosaveReason LastAutosaveReason = EBayAutosaveReason::None;
+	int32 AutosaveStarts = 0;
 };
 
 /** 해변 인자: 세션이 정했으면 세션 인자 (빈 = 타이틀), 아니면 명령줄 */

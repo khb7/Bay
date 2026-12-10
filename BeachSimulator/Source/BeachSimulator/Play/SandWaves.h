@@ -86,6 +86,7 @@ public:
 	virtual int32 UndoDepth() const override { return UndoRing.UndoDepth(); }
 	virtual int32 RedoDepth() const override { return UndoRing.RedoDepth(); }
 	virtual int32 UndoMaxDepth() const override { return UndoRing.MaxDepth(); }
+	virtual bool IsToolHeld() const override { return bToolHeld && !bSimPaused; }   // ui-02 t5 (멈추면 도구가 안 먹으니 누른 게 아님 — 마지막 UpdateTools 값이 남아 있을 뿐)
 	/** ui-02 t4 시험용: 불러오기 기록 */
 	const FBayLoadInfo& GetLoadInfo() const { return LoadInfo; }
 

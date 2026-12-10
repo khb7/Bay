@@ -2,10 +2,6 @@
 #include "BayBeachState.h"
 #include "../Play/SandWaves.h"   // BuildWaveScene (지문의 격자 크기)
 #include "SandGridGpu.h"
-#include "Camera/PlayerCameraManager.h"
-#include "Components/SceneCaptureComponent2D.h"
-#include "Engine/SceneCapture2D.h"
-#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
@@ -19,8 +15,13 @@
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeExit.h"
 #include "RHIGPUReadback.h"
+#include "RenderGraphBuilder.h"
+#include "RenderGraphUtils.h"
+#include "ScreenPass.h"
+#include "SceneView.h"
+#include "SceneViewExtension.h"
+#include "UnrealClient.h"
 #include "RenderingThread.h"
-#include "TextureResource.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 
@@ -420,45 +421,67 @@ struct FBayThumbShot::FRender
 {
 	TUniquePtr<FRHIGPUTextureReadback> Rb;
 	std::atomic<int32> State{ 0 };   // 0 기다림 · 1 됨 · 2 실패
+	std::atomic<bool> bCopied{ false };   // 렌더 스레드: 화면 복사를 걸었음
 	TArray<FColor> Px;               // 렌더 스레드가 채우고 State = 1
-	bool bCopyQueued = false;
 };
+
+namespace
+{
+	// 다음 게임 뷰 렌더 끝 (뷰 패밀리 후처리 끝 · UI 전) 에 화면을 줄여 readback 에 건다. 요청은 렌더 스레드에서만 만짐
+	TArray<TSharedPtr<FBayThumbShot::FRender, ESPMode::ThreadSafe>> GThumbReq;
+
+	class FBayThumbSVE final : public FSceneViewExtensionBase
+	{
+	public:
+		FBayThumbSVE(const FAutoRegister& Ar) : FSceneViewExtensionBase(Ar) {}
+		virtual void PostRenderViewFamily_RenderThread(FRDGBuilder& G, FSceneViewFamily& F) override
+		{
+			if (GThumbReq.IsEmpty() || F.Views.Num() == 0 || !F.RenderTarget) { return; }
+			const FSceneView& V = *F.Views[0];
+			if (V.bIsSceneCapture || V.bIsReflectionCapture || V.bIsPlanarReflection || !V.bIsGameView) { return; }
+			FRHITexture* Rhi = F.RenderTarget->GetRenderTargetTexture();
+			if (!Rhi) { return; }
+			RDG_EVENT_SCOPE(G, "BayThumb");
+			FRDGTextureRef In = RegisterExternalTexture(G, Rhi, TEXT("BayThumbSrc"));
+			// 뷰 사각 가운데를 썸네일 비 (16:10) 로 자름
+			const FIntRect VR = V.UnscaledViewRect;
+			FIntPoint Sz = VR.Size();
+			const double Want = (double)BaySaveFiles::ThumbW / BaySaveFiles::ThumbH;
+			if ((double)Sz.X / FMath::Max(1, Sz.Y) > Want) { Sz.X = FMath::Max(1, (int32)(Sz.Y * Want)); } else { Sz.Y = FMath::Max(1, (int32)(Sz.X / Want)); }
+			FIntPoint Pos = VR.Min + (VR.Size() - Sz) / 2;
+			// 두 배씩 줄여 (쌍선형 한 번에 크게 줄이면 계단이 생김) 256×160 까지
+			const FScreenPassViewInfo Vi(V.GetFeatureLevel());
+			FRDGTextureRef Cur = In;
+			FIntPoint Out(BaySaveFiles::ThumbW, BaySaveFiles::ThumbH);
+			while (Sz.X > Out.X * 2)
+			{
+				const FIntPoint Half((Sz.X + 1) / 2, (Sz.Y + 1) / 2);
+				FRDGTextureRef T = G.CreateTexture(FRDGTextureDesc::Create2D(Half, PF_B8G8R8A8, FClearValueBinding::Black, TexCreate_RenderTargetable | TexCreate_ShaderResource), TEXT("BayThumbHalf"));
+				AddDrawTexturePass(G, Vi, Cur, T, Pos, Sz, FIntPoint::ZeroValue, Half, TStaticSamplerState<SF_Bilinear>::GetRHI());
+				Cur = T; Pos = FIntPoint::ZeroValue; Sz = Half;
+			}
+			FRDGTextureRef Dst = G.CreateTexture(FRDGTextureDesc::Create2D(Out, PF_B8G8R8A8, FClearValueBinding::Black, TexCreate_RenderTargetable | TexCreate_ShaderResource), TEXT("BayThumb"));
+			AddDrawTexturePass(G, Vi, Cur, Dst, Pos, Sz, FIntPoint::ZeroValue, Out, TStaticSamplerState<SF_Bilinear>::GetRHI());
+			for (const TSharedPtr<FBayThumbShot::FRender, ESPMode::ThreadSafe>& Rq : GThumbReq)
+			{
+				if (Rq->State.load() == 0 && Rq->Rb) { AddEnqueueCopyPass(G, Rq->Rb.Get(), Dst); Rq->bCopied = true; }
+			}
+			GThumbReq.Reset();
+		}
+	};
+	TSharedPtr<FBayThumbSVE, ESPMode::ThreadSafe> GThumbSVE;
+}
 
 FBayThumbShot::~FBayThumbShot() { Finish(); }
 
 bool FBayThumbShot::Begin(UWorld* World, APlayerController* PC)
 {
-	if (!World || !PC || !PC->PlayerCameraManager) { Result = 2; return false; }
+	if (!World || !PC || !FApp::CanEverRender()) { Result = 2; return false; }
 	StartSec = FPlatformTime::Seconds();
-	const FMinimalViewInfo& Pov = PC->PlayerCameraManager->GetCameraCacheView();
-	UTextureRenderTarget2D* T = NewObject<UTextureRenderTarget2D>(GetTransientPackage());
-	T->ClearColor = FLinearColor::Black;
-	T->InitCustomFormat(BaySaveFiles::ThumbW, BaySaveFiles::ThumbH, PF_B8G8R8A8, true);   // 선형 저장 — 톤매핑 끝 (sRGB 값) 이 그대로 바이트
-	T->UpdateResourceImmediate(true);
-	Rt.Reset(T);
-	FActorSpawnParameters Sp;
-	Sp.ObjectFlags |= RF_Transient;
-	ASceneCapture2D* A = World->SpawnActor<ASceneCapture2D>(Pov.Location, Pov.Rotation, Sp);
-	if (!A) { Result = 2; Finish(); return false; }
-	Actor = A;
-	USceneCaptureComponent2D* C = A->GetCaptureComponent2D();
-	C->bCaptureEveryFrame = false;
-	C->bCaptureOnMovement = false;
-	C->FOVAngle = Pov.FOV;
-	C->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
-	C->TextureTarget = T;
-	C->CaptureScene();   // 렌더 명령으로 (게임 스레드 안 기다림)
+	if (!GThumbSVE.IsValid()) { GThumbSVE = FSceneViewExtensions::NewExtension<FBayThumbSVE>(); }
 	R = MakeShared<FRender, ESPMode::ThreadSafe>();
 	R->Rb = MakeUnique<FRHIGPUTextureReadback>(TEXT("BayThumb"));
-	FTextureRenderTargetResource* Res = T->GameThread_GetRenderTargetResource();
-	ENQUEUE_RENDER_COMMAND(BayThumbCopy)([Rr = R, Res](FRHICommandListImmediate& Cmd)
-	{
-		FRHITexture* Tex = Res ? Res->GetRenderTargetTexture() : nullptr;
-		if (!Tex) { Rr->State = 2; return; }
-		Cmd.Transition(FRHITransitionInfo(Tex, ERHIAccess::Unknown, ERHIAccess::CopySrc));
-		Rr->Rb->EnqueueCopy(Cmd, Tex);
-		Cmd.Transition(FRHITransitionInfo(Tex, ERHIAccess::CopySrc, ERHIAccess::SRVMask));
-	});
+	ENQUEUE_RENDER_COMMAND(BayThumbReq)([Rr = R](FRHICommandListImmediate&) { GThumbReq.Add(Rr); });
 	return true;
 }
 
@@ -469,19 +492,15 @@ int32 FBayThumbShot::Poll()
 	const int32 S = R->State.load();
 	if (S == 1)
 	{
-		TArray<FColor>& Px = R->Px;
-		for (FColor& C : Px) { C.A = 255; }   // 장면 캡처 알파는 쓰지 않음 (목록에서 투명해지지 않게)
-		TArray64<uint8> Out;
-		FImageUtils::PNGCompressImageArray(BaySaveFiles::ThumbW, BaySaveFiles::ThumbH, TArrayView64<const FColor>(Px.GetData(), Px.Num()), Out);
-		Png = TArray<uint8>(Out.GetData(), (int32)Out.Num());
-		Result = Png.Num() > 0 ? 1 : 2;
+		Pixels = MoveTemp(R->Px);   // ui-02 t5: PNG 는 EncodePng (파일 쓰는 일꾼 스레드)
+		Result = Pixels.Num() == BaySaveFiles::ThumbW * BaySaveFiles::ThumbH ? 1 : 2;
 		Finish();
 		return Result;
 	}
 	if (S == 2 || FPlatformTime::Seconds() - StartSec > 5.0) { Result = 2; Finish(); return Result; }
 	ENQUEUE_RENDER_COMMAND(BayThumbPoll)([Rr = R](FRHICommandListImmediate&)
 	{
-		if (Rr->State.load() != 0 || !Rr->Rb || !Rr->Rb->IsReady()) { return; }   // 기다리지 않음 — 다음 Poll
+		if (Rr->State.load() != 0 || !Rr->Rb || !Rr->bCopied.load() || !Rr->Rb->IsReady()) { return; }   // 기다리지 않음 — 다음 Poll
 		int32 Pitch = 0;
 		const FColor* Src = (const FColor*)Rr->Rb->Lock(Pitch);
 		if (!Src || Pitch < BaySaveFiles::ThumbW) { if (Src) { Rr->Rb->Unlock(); } Rr->State = 2; return; }
@@ -493,19 +512,22 @@ int32 FBayThumbShot::Poll()
 	return 0;
 }
 
+TArray<uint8> FBayThumbShot::EncodePng(TArray<FColor>&& Pixels)
+{
+	TArray<FColor> Px = MoveTemp(Pixels);
+	if (Px.Num() != BaySaveFiles::ThumbW * BaySaveFiles::ThumbH) { return {}; }
+	for (FColor& C : Px) { C.A = 255; }   // 장면 캡처 알파는 쓰지 않음 (목록에서 투명해지지 않게)
+	TArray64<uint8> Out;
+	FImageUtils::PNGCompressImageArray(BaySaveFiles::ThumbW, BaySaveFiles::ThumbH, TArrayView64<const FColor>(Px.GetData(), Px.Num()), Out);
+	return TArray<uint8>(Out.GetData(), (int32)Out.Num());
+}
+
 void FBayThumbShot::Finish()
 {
-	if (AActor* A = Actor.Get()) { A->Destroy(); }
-	Actor.Reset();
 	if (R.IsValid())
 	{
-		// readback 은 렌더 스레드에서 해제 (렌더 명령이 아직 잡고 있을 수 있음)
-		ENQUEUE_RENDER_COMMAND(BayThumbFree)([Rr = MoveTemp(R)](FRHICommandListImmediate&) { Rr->Rb.Reset(); });
-	}
-	if (Rt.IsValid())
-	{
-		// 렌더 타깃은 복사 명령 뒤에 놓아도 됨 — 위 해제 명령보다 앞의 명령들만 쓴다 (UObject 해제는 GC · 렌더 펜스가 지킨다)
-		Rt.Reset();
+		// 요청 · readback 은 렌더 스레드에서 해제 (렌더 명령이 아직 잡고 있을 수 있음)
+		ENQUEUE_RENDER_COMMAND(BayThumbFree)([Rr = MoveTemp(R)](FRHICommandListImmediate&) { GThumbReq.Remove(Rr); Rr->State = 2; Rr->Rb.Reset(); });
 	}
 }
 

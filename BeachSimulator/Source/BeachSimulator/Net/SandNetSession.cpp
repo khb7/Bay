@@ -133,7 +133,8 @@ void FSandNetSession::TestAddFakeClient()
 
 void FSandNetSession::TestRemoveFakeClients()
 {
-	Clients.RemoveAll([](const FClient& C) { return !C.Relay.IsValid(); });
+	const int32 N = Clients.RemoveAll([](const FClient& C) { return !C.Relay.IsValid(); });
+	for (int32 k = 0; k < N; ++k) { OnClientLeft.Broadcast(); }   // ui-02 t5: 나간 손님마다
 }
 
 void FSandNetSession::OnLogout(AGameModeBase* GM, AController* Ctl)
@@ -147,13 +148,18 @@ void FSandNetSession::OnLogout(AGameModeBase* GM, AController* Ctl)
 			Clients.RemoveAt(k);
 			if (R) { R->Destroy(); }   // Destroy → EndPlay → OnRelayGone 이 Clients 를 또 지운다 — 먼저 빼 둔다
 			k = FMath::Min(k, Clients.Num());
+			OnClientLeft.Broadcast();   // ui-02 t5: 자동 저장 한 번 (설계 §3.1)
 		}
 	}
 }
 
 void FSandNetSession::OnRelayGone(ASandNetRelay* R)
 {
-	if (NetMode == ESandNetMode::Host) { Clients.RemoveAll([R](const FClient& C) { return C.Relay.Get() == R || !C.Relay.IsValid(); }); }
+	if (NetMode == ESandNetMode::Host)
+	{
+		const int32 N = Clients.RemoveAll([R](const FClient& C) { return C.Relay.Get() == R || !C.Relay.IsValid(); });
+		for (int32 k = 0; k < N; ++k) { OnClientLeft.Broadcast(); }   // ui-02 t5: 로그아웃 없이 relay 만 사라짐 (연결 끊김) — OnLogout 이 먼저 뺐으면 0
+	}
 	if (NetMode == ESandNetMode::Client && LocalRelay.Get() == R) { LocalRelay.Reset(); UE_LOG(LogSandNetSession, Warning, TEXT("MP 클라이언트: relay 사라짐 (방장 연결 끊김?)")); }
 }
 

@@ -1,5 +1,6 @@
 #include "BaySession.h"
 #include "BayBeachState.h"
+#include "BayGameUserSettings.h"
 #include "BaySaveFiles.h"
 #include "BayUISubsystem.h"
 #include "BayUndo.h"
@@ -9,14 +10,33 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "HAL/IConsoleManager.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectGlobals.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogBaySession, Log, All);
 
 #define LOCTEXT_NAMESPACE "Bay"
 
+namespace
+{
+	TAutoConsoleVariable<float> CVarBayAutosaveSeconds(TEXT("Bay.AutosaveSeconds"), 0.f, TEXT("ui-02 t5 시험용: 자동 저장 간격 (s). 0 = 설정 (분)"), ECVF_Default);
+}
+
+void UBaySession::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	if (!IsRunningCommandlet())
+	{
+		AutosaveTick = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UBaySession::TickAutosave));
+		MapLoadedHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &UBaySession::OnMapLoaded);
+	}
+}
+
 void UBaySession::Deinitialize()
 {
+	if (AutosaveTick.IsValid()) { FTSTicker::GetCoreTicker().RemoveTicker(AutosaveTick); AutosaveTick.Reset(); }
+	FCoreUObjectDelegates::PostLoadMapWithWorld.Remove(MapLoadedHandle);
 	if (SaveTick.IsValid()) { FTSTicker::GetCoreTicker().RemoveTicker(SaveTick); SaveTick.Reset(); }
 	Thumb.Reset();
 	Super::Deinitialize();
@@ -116,10 +136,11 @@ bool UBaySession::SaveNow(TFunction<void(bool, const FText&)> Done, bool bAllowW
 		if (CurrentName.IsEmpty()) { CurrentName = BaySaveFiles::DefaultName(); }
 	}
 	bSaving = true; bStateDone = false; SaveState.Reset(); ThumbMs = StateMs = -1.0;
+	bAutoInFlight = false;   // 자동 저장이면 TickAutosave 가 곧 켬
 	SaveId = CurrentBeachId; SaveName = CurrentName;
 	SaveStart = FPlatformTime::Seconds();
 	if (Done) { SaveDone.Add(MoveTemp(Done)); }
-	// 썸네일 (카메라 자리 장면 캡처 → readback) 과 상태 뜨기를 같이 건다. 둘 다 게임 스레드를 기다리게 하지 않는다
+	// 썸네일 (다음 프레임 게임 화면 → 줄여 readback) 과 상태 뜨기를 같이 건다. 둘 다 게임 스레드를 기다리게 하지 않는다
 	UWorld* World = GetGameInstance()->GetWorld();
 	Thumb = MakeShared<FBayThumbShot, ESPMode::ThreadSafe>();
 	if (!Thumb->Begin(World, World ? GetGameInstance()->GetFirstLocalPlayerController(World) : nullptr)) { UE_LOG(LogBaySession, Warning, TEXT("ui-02 저장: 썸네일 못 찍음 — 없이 저장")); }
@@ -158,24 +179,27 @@ void UBaySession::TryWrite()
 	H.LastPlayedUtc = FDateTime::UtcNow();
 	const TConstArrayView<uint8> Time = FSandGridGpu::StateBuffer(SaveState->Inner, TEXT("Time"));
 	H.SimTime = Time.Num() >= 12 ? ((const float*)Time.GetData())[2] : SaveState->EnvSimTime;   // 격자 시각 = 불러온 직후 HUD 시각
-	if (Thumb.IsValid()) { H.ThumbPng = MoveTemp(Thumb->Png); }
+	TArray<FColor> Px;
+	if (Thumb.IsValid()) { Px = MoveTemp(Thumb->Pixels); }
 	Thumb.Reset();
 	H.Fingerprint = BaySaveFiles::CurrentFingerprint(*SaveState);
-	LastThumbBytes = H.ThumbPng.Num();
 	const TSharedPtr<FBayBeachState> S = MoveTemp(SaveState);
 	const FString Id = SaveId;
 	const double T0 = FPlatformTime::Seconds(), TCap = T0 - SaveStart;
 	TWeakObjectPtr<UBaySession> Self(this);
-	// 파일 쓰기는 일꾼 스레드 (77 MB — 게임 스레드를 막지 않게). 끝나면 게임 스레드로
-	Async(EAsyncExecution::ThreadPool, [Self, Id, H, S, T0, TCap]()
+	// 파일 쓰기는 일꾼 스레드 (77 MB — 게임 스레드를 막지 않게). 썸네일 PNG 압축도 거기서 (ui-02 t5: 게임 스레드 끊김). 끝나면 게임 스레드로
+	Async(EAsyncExecution::ThreadPool, [Self, Id, H, S, T0, TCap, Px = MoveTemp(Px)]() mutable
 	{
 		FString Err;
-		const bool bOk = BaySaveFiles::Write(Id, H, *S, Err);
+		FBaySaveHeader Hw = H;
+		Hw.ThumbPng = FBayThumbShot::EncodePng(MoveTemp(Px));
+		const int32 ThumbBytes = Hw.ThumbPng.Num();
+		const bool bOk = BaySaveFiles::Write(Id, Hw, *S, Err);
 		const double TW = FPlatformTime::Seconds() - T0;
-		AsyncTask(ENamedThreads::GameThread, [Self, bOk, Err, TW, TCap, Id]()
+		AsyncTask(ENamedThreads::GameThread, [Self, bOk, Err, TW, TCap, Id, ThumbBytes]()
 		{
-			UE_LOG(LogBaySession, Display, TEXT("ui-02 저장 %s (id %s) · 뜨기+썸네일 %.0f ms · 파일 %.0f ms%s%s"), bOk ? TEXT("끝") : TEXT("실패"), *Id, TCap * 1e3, TW * 1e3, bOk ? TEXT("") : TEXT(" · "), *Err);
-			if (UBaySession* Ses = Self.Get()) { Ses->FinishSave(bOk, bOk ? FText::GetEmpty() : FText::FromString(Err)); }
+			UE_LOG(LogBaySession, Display, TEXT("ui-02 저장 %s (id %s) · 뜨기+썸네일 %.0f ms · 파일 (PNG 포함) %.0f ms%s%s"), bOk ? TEXT("끝") : TEXT("실패"), *Id, TCap * 1e3, TW * 1e3, bOk ? TEXT("") : TEXT(" · "), *Err);
+			if (UBaySession* Ses = Self.Get()) { Ses->LastThumbBytes = ThumbBytes; Ses->FinishSave(bOk, bOk ? FText::GetEmpty() : FText::FromString(Err)); }
 		});
 	});
 }
@@ -188,12 +212,66 @@ void UBaySession::FinishSave(bool bOk, const FText& Err)
 	Thumb.Reset();
 	++SaveSerial;
 	bLastSaveOk = bOk;
-	LastSaveNote = bOk ? LOCTEXT("SaveDone", "저장함") : FText::Format(LOCTEXT("SaveFailed", "저장 실패 — {0}"), Err);
+	if (bAutoInFlight) { LastSaveNote = bOk ? LOCTEXT("AutosaveDone", "자동 저장함") : FText::Format(LOCTEXT("AutosaveFailed", "자동 저장 실패 — {0}"), Err); }   // 실패는 HUD 에 4 s (파일은 Write 가 지킴 — 좋은 .bay · .bak 그대로)
+	else { LastSaveNote = bOk ? LOCTEXT("SaveDone", "저장함") : FText::Format(LOCTEXT("SaveFailed", "저장 실패 — {0}"), Err); }
+	if (!bOk && bAutoInFlight) { UE_LOG(LogBaySession, Warning, TEXT("ui-02 자동 저장 실패: %s"), *Err.ToString()); }
+	bAutoInFlight = false;
+	if (bOk) { Autosave.OnSaved(); }   // 저장 하나 (자동 · 수동) 끝 — 간격을 처음부터
 	LastSaveSec = FPlatformTime::Seconds() - SaveStart;
 	TArray<TFunction<void(bool, const FText&)>> Cbs = MoveTemp(SaveDone);
 	SaveDone.Reset();
 	for (TFunction<void(bool, const FText&)>& F : Cbs) { if (F) { F(bOk, Err); } }
 	if (bReturnAfterSave) { bReturnAfterSave = false; ReturnToTitle(); }
+}
+
+// ---- ui-02 t5 자동 저장 ----
+
+void UBaySession::RequestGuestLeaveSave()
+{
+	Autosave.RequestGuestLeft();
+	UE_LOG(LogBaySession, Display, TEXT("ui-02 자동 저장: 손님 나감 — 저장 요청"));
+}
+
+void UBaySession::OnMapLoaded(UWorld* World)
+{
+	if (!World || World->GetGameInstance() != GetGameInstance()) { return; }
+	Autosave.Reset();   // 새 해변 (불러오기 · 새 해변 · 타이틀) — 간격 처음부터
+	PlaySec = 0.0; LastAutosavePlaySec = -1.0; AutosaveWall = 0.0;
+}
+
+bool UBaySession::TickAutosave(float Dt)
+{
+	// 벽 시계 (엔진 Δt 는 끊긴 프레임을 덜 셀 수 있음) — 한 틱 1 s 상한 (중단점 · 창 끌기)
+	const double Now = FPlatformTime::Seconds();
+	const double Wall = AutosaveWall > 0.0 ? FMath::Min(Now - AutosaveWall, 1.0) : 0.0;
+	AutosaveWall = Now;
+	const UBayUISubsystem* UI = GetGameInstance() ? GetGameInstance()->GetSubsystem<UBayUISubsystem>() : nullptr;
+	const IBaySimSource* Src = UI ? UI->GetSimSource() : nullptr;
+	if (!Src) { return true; }   // 타이틀 · 맵 불러오는 중
+	const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+	FBayAutosaveInput In;
+	In.bEnabled = GS ? GS->GetAutosave() : true;
+	In.IntervalSec = BayAutosaveIntervalSec(CVarBayAutosaveSeconds.GetValueOnGameThread(), GS ? GS->GetAutosaveMinutes() : UBayGameUserSettings::AutosaveMinutesDefault);
+	In.bSimRunning = !Src->IsSimPaused();
+	In.bToolHeld = Src->IsToolHeld();
+	FText Why;
+	In.bCanSave = CanSaveNow(Why, true);   // 방장은 손님이 있어도 (설계 §3.1 손님 퇴장 저장) — 손님 · 입자 · UI 없는 실행 · 저장 중이면 아님
+	if (In.bSimRunning) { PlaySec += Wall; }
+	const EBayAutosaveReason R = Autosave.Tick(Wall, In);
+	if (R == EBayAutosaveReason::None) { return true; }
+	LastAutosaveReason = R;
+	LastAutosavePlaySec = PlaySec;
+	++AutosaveStarts;
+	UE_LOG(LogBaySession, Display, TEXT("ui-02 자동 저장 시작 (%s · 플레이 %.2f s · 간격 %.0f s)"), R == EBayAutosaveReason::GuestLeft ? TEXT("손님 나감") : TEXT("간격"), PlaySec, In.IntervalSec);
+	if (SaveNow(nullptr, true)) { bAutoInFlight = true; }
+	else
+	{
+		// CanSaveNow 를 막 통과했으니 드묾 — 그래도 보이게 (HUD 알림)
+		++SaveSerial; bLastSaveOk = false;
+		LastSaveNote = LOCTEXT("AutosaveNoStart", "자동 저장 실패 — 시작하지 못함");
+		UE_LOG(LogBaySession, Warning, TEXT("ui-02 자동 저장: 시작하지 못함"));
+	}
+	return true;
 }
 
 UBaySession* UBaySession::Get(const UObject* WorldContext)

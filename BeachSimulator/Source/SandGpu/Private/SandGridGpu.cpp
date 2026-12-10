@@ -473,7 +473,10 @@ struct FSandGridGpu::FState
 	static void SnapList(const FSandGridGpuInit& P, TArray<FSnapEntry>& Out);
 	TArray<FSnapSlot> Snap;                                   // 렌더 스레드
 	TArray<FSnapCpu> SnapCpu;                                 // 게임 스레드 (슬롯마다 CPU 상태)
-	TArray<TUniquePtr<FRHIGPUBufferReadback>> DlSt; TArray<uint32> DlStBytes; TArray<uint8> DlStHead; bool bDlStBusy = false;   // 렌더 스레드
+	// ui-02 t5 받기 (렌더 스레드): 요청 순간 버퍼를 VRAM 에 얼려 두고 (DlStFrozen — 같은 순간), Poll 마다 8 MB 조각씩 readback (PCIe 로 77 MB 를 한 프레임에 옮기면 GPU +6 ms 끊김)
+	struct FDlChunk { TUniquePtr<FRHIGPUBufferReadback> Rb; uint32 Bytes = 0; };
+	TArray<TRefCountPtr<FRDGPooledBuffer>> DlStFrozen; TArray<uint32> DlStBytes; TArray<uint8> DlStBuf; TArray<FDlChunk> DlStChunks;
+	int32 DlStIssue = 0; uint32 DlStIssueOff = 0; bool bDlStBusy = false, bDlStFail = false;
 	bool bDlStWanted = false;                                 // 게임 스레드 (요청 ~ 받기)
 	FCriticalSection StLock; TArray<uint8> StReady; bool bStReady = false, bStFailed = false;
 	// ui-02 t2 상태 세대: 복원 · 올리기 때 게임 스레드가 올린다. Run 은 넣을 때 (게임 스레드) 값을 readback 에 붙이고, 지금 세대와 다른 결과 (복원 전 상태) 는 버린다
@@ -2030,9 +2033,9 @@ bool FSandGridGpu::RequestState()
 	{
 		RunAfterGrid(RHICmdList, Frame, true, [S, L, NX, NY, Cpu0](FRDGBuilder& G)
 		{
-			S->DlSt.Reset(); S->DlStBytes.Reset(); S->DlStHead.Reset();
+			S->DlStFrozen.Reset(); S->DlStBytes.Reset(); S->DlStBuf.Reset(); S->DlStChunks.Reset();
 			{
-				FMemoryWriter Ar(S->DlStHead);
+				FMemoryWriter Ar(S->DlStBuf);
 				uint32 Magic = GStMagic; int32 Ver = GStVersion, X = NX, Y = NY, NumBuf = L.Num(), NumCpu = GStNumCpu;
 				Ar << Magic << Ver << X << Y << NumBuf;
 				for (const FState::FSnapEntry& E : L) { FString Nm(E.D->Name); uint32 B = E.Bytes; Ar << Nm << B; }
@@ -2040,12 +2043,18 @@ bool FSandGridGpu::RequestState()
 				Ar << b0 << b1 << Z << NumCpu;
 				for (float V : Cpu0) { Ar << V; }
 			}
+			int64 Sum = S->DlStBuf.Num();
 			for (const FState::FSnapEntry& E : L)
 			{
-				TUniquePtr<FRHIGPUBufferReadback>& R = S->DlSt.Add_GetRef(MakeUnique<FRHIGPUBufferReadback>(TEXT("SandGrid.DlState")));
-				AddEnqueueCopyPass(G, R.Get(), G.RegisterExternalBuffer(S->*(E.D->Ptr)), E.Bytes);
+				// 이 순간을 VRAM 에 얼림 (GPU→GPU — 빠름). readback 은 PollState 가 조각으로
+				FRDGBufferRef F = G.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(E.D->Stride, FMath::Max(1, (int32)(E.Bytes / E.D->Stride))), TEXT("SandGrid.DlStFrozen"));
+				AddCopyBufferPass(G, F, G.RegisterExternalBuffer(S->*(E.D->Ptr)));
+				S->DlStFrozen.Add(G.ConvertToExternalBuffer(F));
 				S->DlStBytes.Add(E.Bytes);
+				Sum += E.Bytes;
 			}
+			S->DlStBuf.Reserve((int32)Sum);   // ui-02 t4: 한 번에 잡음 (버퍼마다 다시 잡고 옮기지 않게)
+			S->DlStIssue = 0; S->DlStIssueOff = 0; S->bDlStFail = false;
 			S->bDlStBusy = true;
 		});
 	});
@@ -2069,25 +2078,43 @@ ESandStatePoll FSandGridGpu::PollState(TArray<uint8>& Out)
 	ENQUEUE_RENDER_COMMAND(SandGridPollState)([S](FRHICommandListImmediate& RHICmdList)
 	{
 		if (!S->bDlStBusy) { return; }
-		for (const TUniquePtr<FRHIGPUBufferReadback>& R : S->DlSt) { if (!R->IsReady()) { return; } }   // 기다리지 않음 — 다음 Poll 에서
-		TArray<uint8> Buf = MoveTemp(S->DlStHead);
-		{ int64 Sum = Buf.Num(); for (uint32 B : S->DlStBytes) { Sum += B; } Buf.Reserve((int32)Sum); }   // ui-02 t4: 한 번에 잡음 (버퍼마다 다시 잡고 옮기지 않게)
-		bool bFail = false;
 		const bool bForceFail = CVarSandGridStateFailTest.GetValueOnRenderThread() != 0;   // 시험용: Lock 실패 경로
-		for (int32 e = 0; e < S->DlSt.Num(); ++e)
+		// 1. 준비된 조각을 순서대로 붙임 (기다리지 않음 — 안 됐으면 다음 Poll)
+		while (S->DlStChunks.Num() > 0 && !S->bDlStFail && S->DlStChunks[0].Rb->IsReady())
 		{
-			const uint32 B = S->DlStBytes[e];
-			const void* Src = S->DlSt[e]->Lock(B);
-			if (Src && !bForceFail && !bFail) { const int32 Off = Buf.AddUninitialized(B); FMemory::Memcpy(Buf.GetData() + Off, Src, B); }
-			else if (!bFail)
+			FState::FDlChunk& C = S->DlStChunks[0];
+			const void* Src = C.Rb->Lock(C.Bytes);
+			if (Src && !bForceFail) { const int32 At = S->DlStBuf.AddUninitialized(C.Bytes); FMemory::Memcpy(S->DlStBuf.GetData() + At, Src, C.Bytes); }
+			else
 			{
-				bFail = true;
+				S->bDlStFail = true;
 				if (bForceFail) { UE_LOG(LogTemp, Warning, TEXT("SandGrid PollState: r.SandGrid.StateFailTest — 이 요청은 실패 (묶음 안 줌)")); }   // 시험은 Error 로 커맨드릿 종료 코드를 바꾸지 않게
-				else { UE_LOG(LogTemp, Error, TEXT("SandGrid PollState: 버퍼 %d Lock 실패 — 이 요청은 실패 (묶음 안 줌)"), e); }
+				else { UE_LOG(LogTemp, Error, TEXT("SandGrid PollState: 조각 Lock 실패 — 이 요청은 실패 (묶음 안 줌)")); }
 			}
-			S->DlSt[e]->Unlock();
+			C.Rb->Unlock();
+			S->DlStChunks.RemoveAt(0);
 		}
-		S->DlSt.Reset(); S->DlStBytes.Reset(); S->DlStHead.Reset(); S->bDlStBusy = false;
+		// 2. 다음 조각 하나 (≤ 8 MB) — 얼린 버퍼 구간을 작은 버퍼로 복사해 readback (한 번에 둘까지 걸어 둠)
+		constexpr uint32 ChunkBytes = 8u << 20;
+		if (!S->bDlStFail && S->DlStIssue < S->DlStFrozen.Num() && S->DlStChunks.Num() < 2)
+		{
+			const int32 e = S->DlStIssue;
+			const uint32 N = FMath::Min(S->DlStBytes[e] - S->DlStIssueOff, ChunkBytes);
+			FRDGBuilder G(RHICmdList, RDG_EVENT_NAME("SandGridStateChunk"));
+			FRDGBufferRef Tmp = G.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(4, FMath::Max(1u, N / 4)), TEXT("SandGrid.DlStChunk"));
+			AddCopyBufferPass(G, Tmp, 0, G.RegisterExternalBuffer(S->DlStFrozen[e]), S->DlStIssueOff, N);
+			FState::FDlChunk& C = S->DlStChunks.AddDefaulted_GetRef();
+			C.Rb = MakeUnique<FRHIGPUBufferReadback>(TEXT("SandGrid.DlState"));
+			C.Bytes = N;
+			AddEnqueueCopyPass(G, C.Rb.Get(), Tmp, N);
+			G.Execute();
+			S->DlStIssueOff += N;
+			if (S->DlStIssueOff >= S->DlStBytes[e]) { S->DlStFrozen[e].SafeRelease(); ++S->DlStIssue; S->DlStIssueOff = 0; }   // 다 건 버퍼는 VRAM 놓음
+		}
+		if (!S->bDlStFail && (S->DlStIssue < S->DlStFrozen.Num() || S->DlStChunks.Num() > 0)) { return; }   // 남은 것은 다음 Poll 에서
+		const bool bFail = S->bDlStFail;
+		TArray<uint8> Buf = MoveTemp(S->DlStBuf);
+		S->DlStFrozen.Reset(); S->DlStBytes.Reset(); S->DlStBuf.Reset(); S->DlStChunks.Reset(); S->DlStIssue = 0; S->DlStIssueOff = 0; S->bDlStFail = false; S->bDlStBusy = false;
 		FScopeLock Lk(&S->StLock);
 		if (bFail) { Buf.Reset(); }
 		S->StReady = MoveTemp(Buf); S->bStReady = true; S->bStFailed = bFail;

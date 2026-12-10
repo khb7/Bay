@@ -10,7 +10,7 @@ public class BeachSimulator : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput" });
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "SandGpu", "RenderCore", "RHI", "ProceduralMeshComponent",
+		PrivateDependencyModuleNames.AddRange(new string[] { "SandGpu", "RenderCore", "Renderer", "RHI", "ProceduralMeshComponent",
 			"Slate", "SlateCore", "UMG", "CommonUI", "CommonInput" });
 
 		// Uncomment if you are using online features

@@ -15,6 +15,7 @@
 #include "CommonInputModeTypes.h"
 #include "Components/ScrollBox.h"
 #include "RHI.h"
+#include "HAL/IConsoleManager.h"
 #include "../Play/SandWaves.h"
 #include "../Play/EnvironmentClock.h"
 #include "BayBeachState.h"
@@ -660,7 +661,10 @@ namespace
 		{
 			if (!R.World->GetSubsystem<USandWavesSubsystem>() || !UISub(R) || !UISub(R)->HasRoot()) { R.Check(TEXT("PauseSetup"), false, TEXT("-sandwaves · UI 루트 없음")); R.bStop = true; return true; }
 			// 앞 실행이 남긴 값 지움 (글자 1 · 조작 기본값)
-			if (UBayGameUserSettings* GS = UBayGameUserSettings::Get(); GS && GS->GetTextScale() != 1.f) { GS->SetTextScale(1.f); GS->ApplySettings(true); }
+			if (UBayGameUserSettings* GS = UBayGameUserSettings::Get(); GS && (GS->GetTextScale() != 1.f || !GS->GetAutosave() || GS->GetAutosaveMinutes() != 10))
+			{
+				GS->SetTextScale(1.f); GS->SetAutosave(true); GS->SetAutosaveMinutes(10); GS->ApplySettings(true);   // ui-02 t5: 자동 저장도 기본값
+			}
 			if (BayCurrentKey(InputUS(R), TEXT("Primary")) != EKeys::LeftMouseButton) { BayResetRemaps(InputUS(R)); }
 			BayUIInject::MouseMove(ViewSize(R) * 0.5);   // 장치 = 마우스 · 키보드
 			return true;
@@ -866,12 +870,100 @@ namespace
 			return true;
 		});
 		S.Add(Wait(3));
+		// 7. ui-02 t5: 저장 쪽 — 자동 저장 기본 (켬 · 10 분) → + 두 번 (20 분) → 끔 (간격 단추 꺼짐) → 적용 → ini. 다음 실행 persist 가 읽음
+		auto SetW = [](FBayUIScriptRun& R) { return ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu); };
+		AddOpenSettings(S, EBaySettingsTab::Save);
+		S.Add([SetW](FBayUIScriptRun& R)
+		{
+			const UBaySettingsScreen* W = SetW(R);
+			const FString Tg = W && W->GetAutosaveToggle() ? W->GetAutosaveToggle()->Label->GetText().ToString() : FString();
+			const FString Mn = W ? W->GetAutosaveMinutesText().ToString() : FString();
+			R.Check(TEXT("AutosaveRowsDefault"), W && Tg == TEXT("켬") && Mn == TEXT("10 분") && W->GetAutosaveMinus()->GetIsEnabled() && W->GetAutosavePlus()->GetIsEnabled(),
+				FString::Printf(TEXT("자동 저장 '%s' · 간격 '%s'"), *Tg, *Mn));
+			return true;
+		});
+		S.Add(Click(TEXT("ClickAutosavePlus"), [SetW](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = SetW(R); return W ? W->GetAutosavePlus() : nullptr; }));
+		S.Add(Click(TEXT("ClickAutosavePlus"), [SetW](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = SetW(R); return W ? W->GetAutosavePlus() : nullptr; }));
+		S.Add(Click(TEXT("ClickAutosaveToggle"), [SetW](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = SetW(R); return W ? W->GetAutosaveToggle() : nullptr; }));
+		S.Add(Wait(3));
+		S.Add([SetW](FBayUIScriptRun& R)
+		{
+			const UBaySettingsScreen* W = SetW(R);
+			const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			const FString Tg = W && W->GetAutosaveToggle() ? W->GetAutosaveToggle()->Label->GetText().ToString() : FString();
+			R.Check(TEXT("AutosaveRowsPending"), W && !W->GetPendingAutosave() && W->GetPendingAutosaveMinutes() == 20 && Tg == TEXT("끔") && W->GetAutosaveMinutesText().ToString() == TEXT("20 분")
+				&& !W->GetAutosaveMinus()->GetIsEnabled() && !W->GetAutosavePlus()->GetIsEnabled() && GS && GS->GetAutosave() && GS->GetAutosaveMinutes() == 10,
+				FString::Printf(TEXT("대기 %d · %d 분 · '%s' '%s' · − %d + %d (끄면 꺼짐) · 적용 전 설정 %d · %d 분"), W && W->GetPendingAutosave(), W ? W->GetPendingAutosaveMinutes() : -1, *Tg, W ? *W->GetAutosaveMinutesText().ToString() : TEXT(""),
+					W && W->GetAutosaveMinus()->GetIsEnabled(), W && W->GetAutosavePlus()->GetIsEnabled(), GS && GS->GetAutosave(), GS ? GS->GetAutosaveMinutes() : -1));
+			R.Shot(TEXT("settings_save"));
+			return true;
+		});
+		S.Add(Click(TEXT("ClickApply"), [SetW](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = SetW(R); return W ? W->GetApplyButton() : nullptr; }));
+		S.Add(Wait(5));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			bool bIni = true; int32 IniMin = -1;
+			GConfig->GetBool(TEXT("/Script/BeachSimulator.BayGameUserSettings"), TEXT("bAutosave"), bIni, GGameUserSettingsIni);
+			GConfig->GetInt(TEXT("/Script/BeachSimulator.BayGameUserSettings"), TEXT("AutosaveMinutes"), IniMin, GGameUserSettingsIni);
+			R.Check(TEXT("AutosaveSettingsApply"), GS && !GS->GetAutosave() && GS->GetAutosaveMinutes() == 20 && !bIni && IniMin == 20,
+				FString::Printf(TEXT("설정 %d · %d 분 · ini %d · %d 분"), GS && GS->GetAutosave(), GS ? GS->GetAutosaveMinutes() : -1, bIni, IniMin));
+			return true;
+		});
+		AddCloseAll(S, TEXT("AutosaveCloses"));
+		S.Add(Wait(5));
+		// 8. ui-02 t5 (ui-01a 이월 M2): 주 동작 G 로 바꿔 둔 채 끝냄 → persist 가 재시작 뒤 G 를 읽고 되돌림
+		AddOpenSettings(S, EBaySettingsTab::Controls);
+		S.Add(Click(TEXT("ClickPrimaryKey"), [SetW](FBayUIScriptRun& R) -> UWidget* { const UBaySettingsScreen* W = SetW(R); return W ? W->GetKeyButton(TEXT("Primary")) : nullptr; }));
+		S.Add(Until(TEXT("RemapCapture"), [SetW](FBayUIScriptRun& R) { const UBaySettingsScreen* W = SetW(R); return W && W->IsCapturing(); }, 10));
+		S.Add(Wait(2));
+		S.Add(Tap(EKeys::G));
+		S.Add(Wait(3));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const FKey K = BayCurrentKey(InputUS(R), TEXT("Primary"));
+			R.Check(TEXT("RemapLeftForPersist"), K == EKeys::G, FString::Printf(TEXT("주 동작 키 %s (다음 실행 persist 가 G 를 읽어야 함)"), *K.ToString()));
+			return true;
+		});
+		AddCloseAll(S, TEXT("RemapCloses"));
+		S.Add(Wait(3));
 	}
 
 	// ---- 시나리오: persist — pause 다음 실행: 글자 1.5 가 GameUserSettings.ini 에서 읽혀 HUD 가 처음부터 1.5. 끝에 기본값 (1.0 · 조작) 으로 되돌려 저장 ----
+	//      ui-02 t5: + 자동 저장 (끔 · 20 분) · 주 동작 G (ui-01a 이월 M2 — 1 회차 pause 가 저장, 2 회차 여기서 BayCurrentKey == G) → 기본값으로
 	void BuildPersist(TArray<FBayUIStep>& S)
 	{
+		TSharedRef<float> Depth = MakeShared<float>(0.f), Depth2 = MakeShared<float>(0.f);
 		S.Add(WaitReady(3.0));
+		// ui-02 t5: 자동 저장 설정 (pause 가 끔 · 20 분) 과 키 재지정 (ui-01a 이월 M2 — pause 가 주 동작 G) 이 재시작 뒤 읽힘 — 설정 값 · 화면 · 게임에서 G 가 주 동작
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			R.Check(TEXT("AutosavePersist"), GS && !GS->GetAutosave() && GS->GetAutosaveMinutes() == 20, FString::Printf(TEXT("자동 저장 %d · %d 분 (기대 0 · 20)"), GS && GS->GetAutosave(), GS ? GS->GetAutosaveMinutes() : -1));
+			return true;
+		});
+		S.Add(HoldPrimary(EKeys::G, Depth));
+		S.Add(Wait(5));
+		S.Add(HoldPrimary(EKeys::LeftMouseButton, Depth2));
+		S.Add([Depth, Depth2](FBayUIScriptRun& R)
+		{
+			const FKey K = BayCurrentKey(InputUS(R), TEXT("Primary"));
+			R.Check(TEXT("RemapPersist"), K == EKeys::G && *Depth > 0.f && *Depth2 == 0.f, FString::Printf(TEXT("재시작 뒤 주 동작 키 %s · G → 주 %.2f · 좌클릭 → 주 %.2f"), *K.ToString(), *Depth, *Depth2));
+			return true;
+		});
+		S.Add(Wait(5));
+		AddOpenSettings(S, EBaySettingsTab::Save);
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBaySettingsScreen* W = ActiveOn<UBaySettingsScreen>(R, EBayUILayer::Menu);
+			const FString Tg = W && W->GetAutosaveToggle() ? W->GetAutosaveToggle()->Label->GetText().ToString() : FString();
+			const FString Mn = W ? W->GetAutosaveMinutesText().ToString() : FString();
+			R.Check(TEXT("AutosaveRowsPersist"), Tg == TEXT("끔") && Mn == TEXT("20 분"), FString::Printf(TEXT("자동 저장 '%s' · 간격 '%s'"), *Tg, *Mn));
+			R.Shot(TEXT("settings_save_persist"));
+			return true;
+		});
+		AddCloseAll(S, TEXT("SettingsCloses"));
+		S.Add(Wait(5));
 		S.Add([](FBayUIScriptRun& R)
 		{
 			UBayGameUserSettings* GS = UBayGameUserSettings::Get();
@@ -885,7 +977,7 @@ namespace
 		S.Add([](FBayUIScriptRun& R)
 		{
 			UBayGameUserSettings* GS = UBayGameUserSettings::Get();
-			if (GS) { GS->SetTextScale(1.f); GS->ApplySettings(true); }
+			if (GS) { GS->SetTextScale(1.f); GS->SetAutosave(true); GS->SetAutosaveMinutes(UBayGameUserSettings::AutosaveMinutesDefault); GS->ApplySettings(true); }
 			BayResetRemaps(InputUS(R));
 			return true;
 		});
@@ -894,8 +986,8 @@ namespace
 		{
 			const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
 			const UBayHud* H = Hud(R);
-			R.Check(TEXT("SettingsRestored"), GS && GS->GetTextScale() == 1.f && H && H->GetClockFontSize() == FBayStyle::FontBody && BayCurrentKey(InputUS(R), TEXT("Primary")) == EKeys::LeftMouseButton,
-				FString::Printf(TEXT("설정 %.2f · HUD 시계 글꼴 %d"), GS ? GS->GetTextScale() : -1.f, H ? H->GetClockFontSize() : -1));
+			R.Check(TEXT("SettingsRestored"), GS && GS->GetTextScale() == 1.f && H && H->GetClockFontSize() == FBayStyle::FontBody && BayCurrentKey(InputUS(R), TEXT("Primary")) == EKeys::LeftMouseButton && GS->GetAutosave() && GS->GetAutosaveMinutes() == 10,
+				FString::Printf(TEXT("설정 %.2f · HUD 시계 글꼴 %d · 주 동작 %s · 자동 저장 %d · %d 분"), GS ? GS->GetTextScale() : -1.f, H ? H->GetClockFontSize() : -1, *BayCurrentKey(InputUS(R), TEXT("Primary")).ToString(), GS && GS->GetAutosave(), GS ? GS->GetAutosaveMinutes() : -1));
 			return true;
 		});
 	}
@@ -1613,6 +1705,164 @@ namespace
 		S.Add(Wait(3));
 	}
 
+	// ---- 시나리오: autosave — ui-02 t5. `-sandwaves -nest -ExecCmds="Bay.AutosaveSeconds 5"` (없으면 스크립트가 5 로). 임시 저장 폴더
+	//   ① 시계가 0 에서 7 s 안에 파일 (간격 5 s · HUD "자동 저장함") ② 두 번째 자동 저장 동안 프레임 최대 (벽) ≤ 저장 없는 구간 최대 + 5 ms
+	//   ③ 도구를 누른 채 간격을 넘김 → 뗄 때까지 안 씀 → 떼면 씀 ④ 멈춤 메뉴 동안 안 셈 ⑤ 쓰기 실패 → HUD "자동 저장 실패" · .bay 그대로
+	void BuildAutosave(TArray<FBayUIStep>& S)
+	{
+		struct FState
+		{
+			FVector2D Px; double ZeroWall = 0.0, ZeroPlay = 0.0, Interval = 5.0; int32 Starts0 = 0, Serial0 = 0;
+			TArray<double> Dt; TArray<bool> Saving; int32 FirstSave = -1, LastSave = -1;
+			double HeldStart = 0.0, PlayPaused = 0.0, ElapsedPaused = 0.0; int32 HeldStarts = 0; bool bHeldWrote = false;
+			TArray<uint8> Bay0; FString Id;
+		};
+		TSharedRef<FState> St = MakeShared<FState>();
+		auto Ses = [](FBayUIScriptRun& R) { return UBaySession::Get(R.World); };
+		auto HudMark = [](FBayUIScriptRun& R) { const UBayHud* H = Hud(R); return H ? H->GetSaveMark().ToString() : FString(TEXT("(HUD 없음)")); };
+		auto BayPath = [](const FString& Id) { return FPaths::Combine(BaySaveFiles::Dir(), Id + TEXT(".bay")); };
+		S.Add(WaitReady(1.0));
+		S.Add([St, Ses](FBayUIScriptRun& R)
+		{
+			UBaySession* Se = Ses(R);
+			if (!R.World->GetSubsystem<USandWavesSubsystem>() || !UISub(R) || !UISub(R)->HasRoot() || !Se) { R.Check(TEXT("AutosaveSetup"), false, TEXT("-sandwaves · UI 루트 없음")); R.bStop = true; return true; }
+			IConsoleVariable* Cv = IConsoleManager::Get().FindConsoleVariable(TEXT("Bay.AutosaveSeconds"));
+			const float Cv0 = Cv ? Cv->GetFloat() : -1.f;
+			if (Cv && Cv0 != 5.f) { Cv->Set(5.f, ECVF_SetByConsole); }
+			R.Cleanup.Add([]() { if (IConsoleVariable* C = IConsoleManager::Get().FindConsoleVariable(TEXT("Bay.AutosaveSeconds"))) { C->Set(0.f, ECVF_SetByConsole); } BaySaveFiles::SetTestFail(BaySaveFiles::ETestFail::None); });
+			UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			if (GS && (!GS->GetAutosave()))
+			{
+				R.Cleanup.Add([]() { if (UBayGameUserSettings* G = UBayGameUserSettings::Get()) { G->SetAutosave(false); G->SaveSettings(); } });
+				GS->SetAutosave(true);   // 앞 실행이 끈 채 남겼으면 (켜는 순간 시계 0 부터)
+			}
+			// 시계 0 의 벽 시각 = 지금 − 센 시간 (멈춤 없음)
+			const double E = Se->GetAutosave().GetElapsed();
+			St->ZeroWall = FPlatformTime::Seconds() - E; St->ZeroPlay = Se->GetPlaySec() - E; St->Starts0 = Se->GetAutosaveStarts();
+			R.Check(TEXT("AutosaveSetup"), Cv && !BaySaveFiles::HasAny() && St->Starts0 == 0 && GS && GS->GetAutosave(),
+				FString::Printf(TEXT("Bay.AutosaveSeconds %.1f (명령줄 값) · 시계 %.2f s · 저장 %d · 시작 %d"), Cv0, E, BaySaveFiles::HasAny(), St->Starts0));
+			St->Px = ViewSize(R) * 0.5;
+			BayUIInject::MouseMove(St->Px);
+			return true;
+		});
+		// ① 첫 자동 저장
+		S.Add([St, Ses, HudMark](FBayUIScriptRun& R)
+		{
+			UBaySession* Se = Ses(R);
+			const bool bDone = Se->GetAutosaveStarts() > St->Starts0 && !Se->IsSaving() && Se->GetSaveSerial() > 0;
+			if (!bDone && R.StepTime() < 15.0) { return false; }
+			if (bDone && HudMark(R) != TEXT("자동 저장함") && R.StepTime() < 15.0) { return false; }   // HUD 는 다음 틱에 바꿈
+			const double Wall = FPlatformTime::Seconds() - St->ZeroWall;
+			const double StartPlay = Se->GetLastAutosavePlaySec() - St->ZeroPlay;
+			const TArray<FBaySaveHeader> L = BaySaveFiles::List();
+			St->Id = Se->GetCurrentBeachId();
+			const FString Mark = HudMark(R);
+			R.Check(TEXT("AutosaveWrites"), bDone && Wall <= 7.0 && StartPlay >= 5.0 && StartPlay < 5.5 && Se->GetLastAutosaveReason() == EBayAutosaveReason::Interval && Se->GetLastSaveOk() && L.Num() == 1 && L[0].Id == St->Id && L[0].bLoadable && Mark == TEXT("자동 저장함"),
+				FString::Printf(TEXT("시작 플레이 %.2f s (시계 0 기준) · 파일까지 %.2f s (≤ 7) · 이유 %d · 성공 %d '%s' · 목록 %d '%s' · HUD '%s' · 걸림 %.0f ms"),
+					StartPlay, Wall, (int32)Se->GetLastAutosaveReason(), Se->GetLastSaveOk(), *Se->GetLastSaveNote().ToString(), L.Num(), L.Num() ? *L[0].Name : TEXT(""), *Mark, Se->GetLastSaveSec() * 1e3));
+			R.Shot(TEXT("autosave_hud"));
+			if (!bDone) { R.bStop = true; }
+			St->Starts0 = Se->GetAutosaveStarts();
+			return true;
+		});
+		// ② 두 번째 자동 저장까지 프레임 벽 시간 — 저장 없는 구간 (첫 저장 끝 + 30 프레임부터) 과 저장 구간
+		S.Add([St, Ses](FBayUIScriptRun& R)
+		{
+			R.StepLimit = 30.0;
+			UBaySession* Se = Ses(R);
+			if (R.StepFrame < 30) { return false; }
+			St->Dt.Add(R.WallDt); St->Saving.Add(Se->IsSaving());
+			const int32 I = St->Dt.Num() - 1;
+			if (Se->IsSaving()) { if (St->FirstSave < 0) { St->FirstSave = I; } St->LastSave = I; }
+			if (St->LastSave < 0 || I < St->LastSave + 3)
+			{
+				if (R.StepTime() < 20.0) { return false; }
+				R.Check(TEXT("AutosaveNoHitch"), false, TEXT("두 번째 자동 저장이 20 s 안에 안 끝남"));
+				return true;
+			}
+			// 저장 구간 = 처음 본 프레임 ~ 마지막 본 프레임 + 2 (시작 · 끝 프레임의 일이 다음 틱 Δt 에 보임 — 틱 순서 무관). 그 앞이 저장 없는 구간
+			double Base = 0.0, Save = 0.0, SaveSum = 0.0; int32 NSave = 0;
+			for (int32 k = 0; k < St->Dt.Num(); ++k)
+			{
+				if (k < St->FirstSave - 1) { Base = FMath::Max(Base, St->Dt[k]); }
+				else if (k >= St->FirstSave && k <= St->LastSave + 2) { Save = FMath::Max(Save, St->Dt[k]); SaveSum += St->Dt[k]; ++NSave; }
+			}
+			R.Check(TEXT("AutosaveNoHitch"), Se->GetAutosaveStarts() == St->Starts0 + 1 && Se->GetLastSaveOk() && Save <= Base + 0.005,
+				FString::Printf(TEXT("저장 없는 %d 프레임 최대 %.1f ms · 저장 %d 프레임 최대 %.1f ms (≤ %.1f) 평균 %.1f ms · 시작 %d → %d · 성공 %d"),
+					FMath::Max(St->FirstSave - 1, 0), Base * 1e3, NSave, Save * 1e3, (Base + 0.005) * 1e3, NSave ? SaveSum / NSave * 1e3 : 0.0, St->Starts0, Se->GetAutosaveStarts(), Se->GetLastSaveOk()));
+			St->Starts0 = Se->GetAutosaveStarts();
+			return true;
+		});
+		// ③ 삽을 누른 채 간격 넘김 → 안 씀 → 떼면 씀
+		AddSelect(S, EKeys::One, EBayTool::Shovel);
+		S.Add([St, Ses](FBayUIScriptRun& R)
+		{
+			R.StepLimit = 30.0;
+			UBaySession* Se = Ses(R);
+			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			if (R.StepFrame == 0) { BayUIInject::MouseButton(EKeys::LeftMouseButton, true, St->Px); St->HeldStart = FPlatformTime::Seconds(); St->HeldStarts = Se->GetAutosaveStarts(); return false; }
+			if (Se->GetAutosaveStarts() != St->HeldStarts || Se->IsSaving()) { St->bHeldWrote = true; }
+			// 간격 + 1.5 s 를 넘기고 시계가 이미 때 (≥ 간격) 를 지남
+			if (FPlatformTime::Seconds() - St->HeldStart < St->Interval + 1.5) { return false; }
+			const double E = Se->GetAutosave().GetElapsed();
+			const bool bHeld = SW->IsToolHeld();
+			R.Check(TEXT("AutosaveHeldWaits"), !St->bHeldWrote && bHeld && E >= St->Interval, FString::Printf(TEXT("누른 채 %.1f s · 시계 %.2f s (간격 %.0f) · 누름 %d · 그동안 씀 %d"), FPlatformTime::Seconds() - St->HeldStart, E, St->Interval, bHeld, St->bHeldWrote));
+			BayUIInject::MouseButton(EKeys::LeftMouseButton, false, St->Px);
+			St->HeldStart = FPlatformTime::Seconds();
+			return true;
+		});
+		S.Add([St, Ses](FBayUIScriptRun& R)
+		{
+			UBaySession* Se = Ses(R);
+			const bool bStarted = Se->GetAutosaveStarts() > St->HeldStarts;
+			if (!bStarted && R.StepFrame < 60) { return false; }
+			const double After = FPlatformTime::Seconds() - St->HeldStart;
+			R.Check(TEXT("AutosaveDefersWhileHeld"), !St->bHeldWrote && bStarted && After < 0.5 && Se->GetLastAutosaveReason() == EBayAutosaveReason::Interval,
+				FString::Printf(TEXT("누른 동안 씀 %d · 뗀 뒤 %.0f ms 에 시작 %d (%d 프레임) · 이유 %d"), St->bHeldWrote, After * 1e3, bStarted, R.StepFrame, (int32)Se->GetLastAutosaveReason()));
+			return true;
+		});
+		S.Add([Ses](FBayUIScriptRun& R) { return !Ses(R)->IsSaving() && R.StepFrame >= 3; });
+		// ④ 멈춤 메뉴 동안 안 셈 (간격 + 2 s)
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("AutosavePauseOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr && R.World->GetSubsystem<USandWavesSubsystem>()->IsSimPaused(); }, 30));
+		S.Add([St, Ses](FBayUIScriptRun& R)
+		{
+			UBaySession* Se = Ses(R);
+			if (R.StepFrame == 0) { St->PlayPaused = Se->GetPlaySec(); St->ElapsedPaused = Se->GetAutosave().GetElapsed(); St->HeldStarts = Se->GetAutosaveStarts(); return false; }
+			if (R.StepTime() < St->Interval + 2.0) { return false; }
+			R.Check(TEXT("AutosavePausedStops"), Se->GetAutosaveStarts() == St->HeldStarts && Se->GetPlaySec() == St->PlayPaused && Se->GetAutosave().GetElapsed() == St->ElapsedPaused,
+				FString::Printf(TEXT("멈춤 %.1f s · 시작 %d → %d · 플레이 %.2f → %.2f s · 시계 %.2f → %.2f s"), R.StepTime(), St->HeldStarts, Se->GetAutosaveStarts(), St->PlayPaused, Se->GetPlaySec(), St->ElapsedPaused, Se->GetAutosave().GetElapsed()));
+			return true;
+		});
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("AutosavePauseCloses"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Game; }, 30));
+		// ⑤ 쓰기 실패 → HUD 에 보임 · 좋은 .bay 그대로 · .tmp 없음
+		S.Add([St, Ses, BayPath](FBayUIScriptRun& R)
+		{
+			FFileHelper::LoadFileToArray(St->Bay0, *BayPath(St->Id));
+			BaySaveFiles::SetTestFail(BaySaveFiles::ETestFail::MidTmp);
+			St->HeldStarts = Ses(R)->GetAutosaveStarts();
+			St->Serial0 = Ses(R)->GetSaveSerial();
+			return true;
+		});
+		S.Add([St, Ses, HudMark, BayPath](FBayUIScriptRun& R)
+		{
+			UBaySession* Se = Ses(R);
+			const bool bDone = Se->GetAutosaveStarts() > St->HeldStarts && Se->GetSaveSerial() != St->Serial0 && !Se->IsSaving();
+			if (!bDone && R.StepTime() < 15.0) { return false; }
+			if (bDone && !HudMark(R).StartsWith(TEXT("자동 저장 실패")) && R.StepTime() < 15.0) { return false; }   // HUD 가 다음 틱에 바꿈
+			BaySaveFiles::SetTestFail(BaySaveFiles::ETestFail::None);
+			TArray<uint8> Bay1; FFileHelper::LoadFileToArray(Bay1, *BayPath(St->Id));
+			const bool bTmp = IFileManager::Get().FileExists(*(BayPath(St->Id) + TEXT(".tmp")));
+			const FString Mark = HudMark(R);
+			R.Check(TEXT("AutosaveFailVisible"), bDone && !Se->GetLastSaveOk() && Mark.StartsWith(TEXT("자동 저장 실패")) && St->Bay0.Num() > 0 && Bay1 == St->Bay0 && !bTmp,
+				FString::Printf(TEXT("끝 %d · 성공 %d · HUD '%s' · .bay %d B 그대로 %d · .tmp %d"), bDone, Se->GetLastSaveOk(), *Mark, St->Bay0.Num(), Bay1 == St->Bay0, bTmp));
+			R.Shot(TEXT("autosave_fail"));
+			return true;
+		});
+		S.Add(Wait(3));
+	}
+
 	struct FBayUIScenario { const TCHAR* Name; void (*Build)(TArray<FBayUIStep>&); };
 	/** 시나리오 표 — 뒤 Task 가 hud · wheel · pause · title 을 더한다 */
 	const FBayUIScenario GScenarios[] = {
@@ -1629,6 +1879,7 @@ namespace
 		{ TEXT("state"), &BuildState },
 		{ TEXT("undo"), &BuildUndo },
 		{ TEXT("save"), &BuildSave },
+		{ TEXT("autosave"), &BuildAutosave },
 	};
 }
 

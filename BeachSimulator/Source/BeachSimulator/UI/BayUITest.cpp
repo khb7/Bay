@@ -8,6 +8,7 @@
 #include "BaySession.h"
 #include "BaySaveFiles.h"
 #include "BayBeachState.h"
+#include "BayAutosave.h"
 #include "../Play/SandWaves.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
@@ -605,6 +606,63 @@ namespace BayUITest
 		Report(TEXT("BeachNameCap"), Why.IsEmpty(), Why);
 	}
 
+	/** ui-02 t5: 자동 저장 설정 — 기본 켬 · 10 분, 2–60 분 자름, 단계 오르내림 */
+	void AutosaveSettings()
+	{
+		UBayGameUserSettings* S = NewObject<UBayGameUserSettings>(GetTransientPackage());
+		FString Why;
+		S->SetToDefaults();
+		if (!S->GetAutosave() || S->GetAutosaveMinutes() != 10) { Why += FString::Printf(TEXT("기본 %d / %d 분 "), S->GetAutosave(), S->GetAutosaveMinutes()); }
+		S->SetAutosaveMinutes(1); const int32 A = S->GetAutosaveMinutes();
+		S->SetAutosaveMinutes(99); const int32 B = S->GetAutosaveMinutes();
+		if (A != 2 || B != 60) { Why += FString::Printf(TEXT("1 → %d · 99 → %d "), A, B); }
+		struct FStep { int32 M, Dir, Want; };
+		const FStep Steps[] = { { 10, 1, 15 }, { 10, -1, 5 }, { 2, -1, 2 }, { 60, 1, 60 }, { 12, 1, 15 }, { 12, -1, 10 }, { 45, 1, 60 } };
+		for (const FStep& T : Steps)
+		{
+			const int32 Got = UBayGameUserSettings::StepAutosaveMinutes(T.M, T.Dir);
+			if (Got != T.Want) { Why += FString::Printf(TEXT("[%d %+d → %d (기대 %d)] "), T.M, T.Dir, Got, T.Want); }
+		}
+		S->SetAutosave(false); S->SetAutosaveMinutes(25); S->SetToDefaults();
+		if (!S->GetAutosave() || S->GetAutosaveMinutes() != 10) { Why += TEXT("SetToDefaults 가 안 되돌림 "); }
+		if (BayAutosaveIntervalSec(0.f, 10) != 600.0 || BayAutosaveIntervalSec(5.f, 10) != 5.0) { Why += TEXT("간격 (콘솔 0 = 설정) "); }
+		Report(TEXT("AutosaveSettings"), Why.IsEmpty(), Why);
+	}
+
+	/** ui-02 t5: 자동 저장 시계 — 실제 플레이 시간 · 멈춤 중 안 셈 · 누르는 중 미룸 · 저장 못 하면 기다림 · 끄면 없음 */
+	void AutosaveClock()
+	{
+		FString Why;
+		auto Expect = [&Why](const TCHAR* What, EBayAutosaveReason Got, EBayAutosaveReason Want) { if (Got != Want) { Why += FString::Printf(TEXT("[%s %d (기대 %d)] "), What, (int32)Got, (int32)Want); } };
+		FBayAutosaveClock C;
+		FBayAutosaveInput In; In.IntervalSec = 5.0;
+		Expect(TEXT("4.9 s"), C.Tick(4.9, In), EBayAutosaveReason::None);
+		Expect(TEXT("5.0 s"), C.Tick(0.1, In), EBayAutosaveReason::Interval);
+		if (C.GetElapsed() != 0.0) { Why += TEXT("저장 뒤 시계 안 비움 "); }
+		In.bSimRunning = false;
+		Expect(TEXT("멈춤 10 s"), C.Tick(10.0, In), EBayAutosaveReason::None);
+		if (C.GetElapsed() != 0.0) { Why += FString::Printf(TEXT("멈춤 중 셈 %.1f "), C.GetElapsed()); }
+		In.bSimRunning = true;
+		In.bToolHeld = true;
+		Expect(TEXT("누른 채 6 s"), C.Tick(6.0, In), EBayAutosaveReason::None);
+		Expect(TEXT("누른 채 더"), C.Tick(1.0, In), EBayAutosaveReason::None);
+		In.bToolHeld = false;
+		Expect(TEXT("뗌"), C.Tick(0.016, In), EBayAutosaveReason::Interval);
+		In.bCanSave = false;
+		Expect(TEXT("저장 못 함 6 s"), C.Tick(6.0, In), EBayAutosaveReason::None);
+		In.bCanSave = true;
+		Expect(TEXT("저장 됨"), C.Tick(0.016, In), EBayAutosaveReason::Interval);
+		C.Tick(3.0, In); C.OnSaved();
+		Expect(TEXT("수동 저장 뒤 3 s"), C.Tick(3.0, In), EBayAutosaveReason::None);
+		In.bEnabled = false;
+		C.RequestGuestLeft();
+		Expect(TEXT("끔 10 s"), C.Tick(10.0, In), EBayAutosaveReason::None);
+		In.bEnabled = true;
+		Expect(TEXT("다시 켬"), C.Tick(0.016, In), EBayAutosaveReason::None);   // 끈 동안 쌓인 것 없음
+		if (C.GetNumFired() != 3) { Why += FString::Printf(TEXT("저장 %d 번 (기대 3) "), C.GetNumFired()); }
+		Report(TEXT("AutosaveClock"), Why.IsEmpty(), Why);
+	}
+
 	void SaveFiles()
 	{
 		TestDir = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UITestSaves"), FGuid::NewGuid().ToString()));
@@ -642,6 +700,8 @@ int32 RunBayUITest(const FString& Params)
 	BayUITest::BeachArgsNormalize();   // ui-02 t4
 	BayUITest::SaveFiles();
 	BayUITest::BeachNameCap();   // ui-02 t5 (R6)
+	BayUITest::AutosaveSettings();   // ui-02 t5
+	BayUITest::AutosaveClock();
 	if (FParse::Param(*Params, TEXT("uitestfail"))) { BayUITest::Report(TEXT("ForcedFail"), false, TEXT("-uitestfail (종료 코드 시험)")); }
 	UE_LOG(LogBayUITest, Display, TEXT("UITEST 끝: 실패 %d"), BayUITest::NFail);
 	return BayUITest::NFail > 0 ? 1 : 0;
