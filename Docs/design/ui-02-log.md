@@ -97,3 +97,25 @@
 | `-uiscript=title` (플래그 없음, `-uishot`) | 10/10 — 저장 0 개 이어하기 꺼짐 · 새 해변 화면 → 시작 · 세 갈래 "저장하고 나가기" → 이어하기 켜짐 (1 개 "해변 1") · 다시 새 해변 ("해변 2") |
 - 회귀 (최종 바이너리): `-uiscript` (`-sandwaves -nest`) device 3/3 · press 3/3 · tools 4/4 · hud 5/5 · wheel 5/5 · pause 13/13 · persist 2/2 · flagtitle 2/2 · state 8/8 · undo 7/7 · `-savetest` 10 PASS · 실패 0 · `-nettest` 11/11 · 측정 `-gridwaves -nest -outly=340 -outdy=1 -morph -sus -wavesecs=60` 8 개 `cmp` 같음 · `-tidetest` csv 같음 (6.55 / 4.19 m/h · 1.3 mm) · `-wavetooltest` 3 번 모두 `파냄 22.6 L · 쌓음 8.4 L · 손 14.2 L · 부은 물 24.1 L` (고리 줄 0).
 - 남은 것: 지문 계산 (`BuildWaveScene` 88 ms) 이 처음 목록 · 기본 이름을 만들 때 게임 스레드에서 한 번 (메뉴 · 플래그 실행의 첫 저장). 시험 임시 폴더의 부모 `Saved/UITestSaves` (빈 폴더) 는 남음.
+
+## t5 자동 저장 · 설정 · persist M2 + R6 이월 (2026-12-10)
+
+- R6 (2dca8f9): 기본 이름은 머리만 읽음 · 지문 캐시를 `OnWorldBeginPlay` 장면으로 미리 채움 (게임 중 저장은 `BuildWaveScene` 0 번) · SaveNoHitch 클릭 프레임 포함 ≤ 50 ms (고치기 전 91.3 ms FAIL → 15.9 ms) · 인자 정규화 같은 키는 첫 값 (`-tide` 와 `-tide=` 는 다른 키) · 이름 64 글자 (`BayClampBeachName`, 서로게이트 안 가름) · 짝 없는 `.tmp` 는 목록 때 지움 (쓰는 중 id 제외) · `PollState` 의 T0 · Display 로그 뺌 (Reserve 는 77 MB 재할당 막으려 남김).
+- 자동 저장 (`UI/BayAutosave`): `FBayAutosaveClock` — 벽 시계 Δt (틱 1 s 상한) 를 시뮬이 돌 때만 셈 (멈춤 메뉴 = 안 셈) · 간격 다 되면 도구 누르는 중 · 저장 못 하는 때는 미루고 뗀 프레임에 바로 · 손님 퇴장 (`FSandNetSession::OnClientLeft`, 방장만 묶음) 은 한 번 요청 · 저장 하나 (자동 · 수동) 성공하면 간격 처음부터 · 맵 바뀌면 리셋. `UBaySession::TickAutosave` → `SaveNow(nullptr, bAllowWithGuests = true)` (손님은 `CanSaveNow` 거부라 안 함). 실패는 HUD "자동 저장 실패 — <이유>" (파일은 Task 4 의 tmp → bak → 이동 그대로 — 좋은 `.bay` 안 덮음). 콘솔 `Bay.AutosaveSeconds` (0 = 설정).
+- 설정 '저장' 탭: 자동 저장 켬/끔 · 간격 2–60 분 (2 · 5 · 10 · 15 · 20 · 30 · 45 · 60, 기본 켬 · 10 분), 끄면 − / + 꺼짐. `GameUserSettings.ini` 의 `bAutosave` · `AutosaveMinutes`.
+- **저장 끊김 고침** (AutosaveNoHitch 처음 FAIL: 저장 없는 최대 6.9 ms · 저장 중 16.2 ms). 프레임마다 게임 · 렌더 · GPU 시간을 찍어 원인 셋을 찾음:
+  1. 상태 받기 77 MB 를 한 렌더 명령에서 memcpy (렌더 ~12 ms) + 한 번에 readback (GPU +6 ms) → 요청 순간 버퍼를 VRAM 에 복사해 얼린 뒤 (같은 순간 — savetest 바이트 같음) `PollState` 마다 8 MB 조각 readback (둘까지 걸어 둠). 받기 90 → 290 ms 로 늘지만 프레임은 안 끊김.
+  2. 썸네일 장면 캡처 = 새 뷰 하나를 통째로 그림 (렌더 15.7 ms · GPU 11.5 ms; 그림자 · Lumen show flag 를 꺼도 그대로) → **썸네일 방법 바꿈**: 다음 게임 뷰 렌더 끝 (`PostRenderViewFamily_RenderThread`, UMG · HUD 그리기 전) 의 화면을 가운데 16:10 으로 잘라 GPU 에서 두 배씩 줄여 (`AddDrawTexturePass` 쌍선형) 256×160 readback. 추가 렌더 없음, UI 안 찍힘 (save_thumb.png 확인). 모듈 의존 `Renderer` 추가.
+  3. PNG 압축 (게임 스레드) → 파일 쓰는 일꾼 스레드로.
+  결과: 저장 중 최대 7.9 ms (저장 없는 최대 6.7 ms + 5 이하).
+
+| 시험 | 결과 |
+|---|---|
+| `-uitest` | 실패 0 (24 PASS) — 새: AutosaveSettings · AutosaveClock · BeachArgsNormalize 확장 · SaveDefaultNameNoScene · SaveOrphanTmp · BeachNameCap |
+| `-nettest` ClientLeaveSaves | PASS — 방장: 가짜 손님 2 명 퇴장 → 요청 · 누르는 중 미룸 → 뗌 → GuestLeft 한 번 · 멈춤 중 퇴장도 저장 · 손님 세션은 안 묶음 |
+| `-uiscript=autosave` (`-ExecCmds="Bay.AutosaveSeconds 5"`) | 7/7 — AutosaveWrites (플레이 5.00 s 시작 · 파일 5.40 s ≤ 7) · AutosaveNoHitch (6.7 → 7.9 ms ≤ 11.7) · AutosaveHeldWaits · AutosaveDefersWhileHeld (뗀 뒤 12 ms · 1 프레임) · AutosavePausedStops (7 s 멈춤 동안 시계 그대로) · AutosaveFailVisible (쓰기 도중 실패 → HUD · `.bay` 바이트 그대로 · `.tmp` 0) |
+| `-uiscript=pause` → `persist` | 17/17 → 5/5 — 저장 탭 끔 · 20 분 → 재시작 뒤 그대로 · M2: 주 동작 G 로 바꿔 끝냄 → 재시작 뒤 G (G → 주 1.00 · 좌클릭 0.00) → 기본으로 되돌림 |
+| `-uiscript=save` | 12/12 — SaveNoHitch 최대 7.4 ms (클릭 프레임 포함, ≤ 50) |
+
+- 회귀 (87155e9 최종 바이너리): `-uitest` 실패 0 · `-savetest` 10 PASS 실패 0 · `-nettest` 23 PASS 실패 0 · `-uiscript` (`-sandwaves -nest`) device 3/3 · press 3/3 · tools 4/4 · hud 5/5 · wheel 5/5 · pause 17/17 · persist 5/5 · flagtitle 2/2 · state 8/8 · undo 7/7 · save 12/12 · autosave 7/7 · title (플래그 없음, `-uishot`) 10/10.
+- 측정 경로 불변: `-gridwaves -nest -outly=340 -outdy=1 -morph -sus -wavesecs=60` 8 개 `cmp` 같음 · `-tidetest` `tide_tide.csv` 같음 (6.55 / 4.19 m/h · 1.3 mm) · `-wavetooltest` 첫 번에 `T6 도구: 파냄 22.6 L · 쌓음 8.4 L · 손 14.2 L · 부은 물 24.1 L` (기준과 같음).
