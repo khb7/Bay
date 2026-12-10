@@ -189,6 +189,8 @@ public:
 	bool CheckState(const TArray<uint8>& In, FString& OutErr) const;
 	/** 시험 · 진단용: 묶음 안 버퍼 하나의 바이트 (없으면 빈 view) */
 	static TConstArrayView<uint8> StateBuffer(const TArray<uint8>& In, const TCHAR* Name);
+	/** ui-02 t4 저장 지문: 묶음 판 + 버퍼 표 (이름 · 칸당 바이트, 조건 버퍼 모두 켠 1×1 격자) 해시 — 표가 바뀐 빌드의 저장 파일을 목록에서 거른다 */
+	static uint32 StateLayoutHash();
 
 private:
 	void Run(bool bFixed, float DtOrFrame, int32 NumSub);

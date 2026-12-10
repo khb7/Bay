@@ -34,6 +34,7 @@
 #include "../UI/BayPlayerController.h"
 #include "../UI/BayUISubsystem.h"
 #include "../UI/BaySession.h"
+#include "../UI/BaySaveFiles.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
 // perf-01 v1: 그림자 드리우는 메시 고르기 (v2: 바깥 바닥이 VSM 래스터의 대부분 −0.91 ms) (비트 1 안쪽 조각·옆 장 · 2 바깥 · 4 후빈 · 8 모래 블록). WPO 메시는 VSM 캐시가 매 프레임 무효
@@ -686,9 +687,10 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	}
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USandWavesSubsystem::Tick));
 	bUIShown = BayShouldShowUI(IsRunningCommandlet(), Cmd);
-	BeachArgs = FString(Cmd).TrimStartAndEnd();   // ui-02 t2
+	BeachArgs = BayNormalizeBeachArgs(Cmd);   // ui-02 t2 · t4 (R5): 장면 플래그만 — 플래그 실행의 저장도 보통 실행에서 열림
 	if (UBayUISubsystem* UI = UBayUISubsystem::Get(&World)) { UI->SetSimSource(this); }   // ui-01a t3: HUD 값
 	InitUndo();   // ui-02 t3
+	BeginPendingLoad();   // ui-02 t4
 }
 
 void USandWavesSubsystem::GetHudData(FBayHudData& Out) const
@@ -1371,6 +1373,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	UWorld* World = GetWorld();
 	APlayerController* PC = World ? UGameplayStatics::GetPlayerController(World, 0) : nullptr;
 	if (!Grid.IsValid() || !PC || !Cam) { if (Grid.IsValid()) { TickStateJobs(); } return true; }   // ui-02 t3: 컨트롤러 · 카메라가 없어도 뜨기 대기 · 받기는 돈다 (Advance 없는 프레임 — 멈춤과 같음)
+	ApplyPendingLoad();   // ui-02 t4: 불러온 해변 — 이 Tick 의 시계 · 격자 Advance 전에
 	if (const int32 Sm = CVarSandWavesShadowMask.GetValueOnGameThread(); Sm != ShadowMaskNow)
 	{
 		ShadowMaskNow = Sm;
@@ -2038,6 +2041,7 @@ bool USandWavesSubsystem::ApplyState(const FBayBeachState& S, FText& Err)
 	if (Cam) { Cam->SetActorLocationAndRotation(S.CamPos, FRotator(Pitch, Yaw, 0.f)); }
 	Swash.LastDry = S.SwashLastDry;
 	AfterStateReplaced();
+	UndoRing.Clear(); UndoQueue.Reset();   // ui-02 t4: 적용 (불러오기) 은 되돌리기 단계가 아님 — 고리의 예전 기록은 다른 흐름
 	return true;
 }
 
@@ -2172,6 +2176,57 @@ void USandWavesSubsystem::TickUndo()
 		UndoNote(FText::Format(bUndo ? LOCTEXT("UndoDone", "되돌림 {0}/{1}") : LOCTEXT("RedoDone", "다시함 {0}/{1}"), FText::AsNumber(UndoRing.UndoDepth()), FText::AsNumber(UndoRing.MaxDepth())));
 		UE_LOG(LogSandWaves, Display, TEXT("ui-02 %s: 칸 %d 복원 (지금 → 칸 %d) · 되돌리기 %d · 다시하기 %d · 시뮬 %.3f s"), bUndo ? TEXT("되돌리기") : TEXT("다시하기"), Res, Cap, UndoRing.UndoDepth(), UndoRing.RedoDepth(), SimTime);
 	}
+}
+
+// ------------------------------------------------------------------------------------------------
+// ui-02 t4 — 불러오기. 세션이 PendingLoadId 를 정하고 맵을 다시 열면 (장면 = 파일의 정규화한 인자) 여기서 파일을 읽어 두고 (맵 불러오는 중 — 끊김 안 보임),
+//   첫 Tick 의 시계 Advance · 격자 Advance 전에 적용한다 — 기본 장면이 한 프레임도 흐르지 않는다. 실패하면 세션이 이 해변 id 를 잊는다 (기본 장면이 파일을 덮지 않게)
+
+void USandWavesSubsystem::BeginPendingLoad()
+{
+	UBaySession* Ses = UBaySession::Get(GetWorld());
+	const FString Id = Ses ? Ses->TakePendingLoadId() : FString();
+	if (Id.IsEmpty()) { return; }
+	LoadInfo = FBayLoadInfo();
+	LoadInfo.bTried = true; LoadInfo.Id = Id;
+	const double T0 = FPlatformTime::Seconds();
+	TSharedPtr<FBayBeachState> S = MakeShared<FBayBeachState>();
+	FBaySaveHeader H;
+	FString Err;
+	const bool bOk = BaySaveFiles::Read(Id, H, *S, Err);
+	LoadInfo.ReadMs = (FPlatformTime::Seconds() - T0) * 1e3;
+	if (!bOk)
+	{
+		LoadInfo.Err = Err;
+		Ses->OnLoadFailed(Id, Err);
+		UndoNote(FText::Format(LOCTEXT("LoadFailNote", "불러오기 실패 — {0}"), FText::FromString(Err)));
+		return;
+	}
+	PendingLoad = S;
+	UE_LOG(LogSandWaves, Display, TEXT("ui-02 불러오기: '%s' 읽음 (%.0f ms%s · 안쪽 %.1f MB · 바깥 %.1f MB) — 첫 Tick 에 적용"), *H.Name, LoadInfo.ReadMs, H.bFromBak ? TEXT(" · .bak") : TEXT(""), S->Inner.Num() / 1048576.0, S->Outer.Num() / 1048576.0);
+}
+
+void USandWavesSubsystem::ApplyPendingLoad()
+{
+	if (!PendingLoad.IsValid()) { return; }
+	const TSharedPtr<FBayBeachState> S = MoveTemp(PendingLoad);
+	PendingLoad.Reset();
+	const UEnvironmentClock* Env = GetWorld() ? GetWorld()->GetSubsystem<UEnvironmentClock>() : nullptr;
+	LoadInfo.EnvBefore = Env ? Env->Clock().SimTime : -1.0;
+	LoadInfo.GridBefore = Grid->LastSimTime();
+	FText Err;
+	if (!ApplyState(*S, Err))
+	{
+		LoadInfo.Err = Err.ToString();
+		if (UBaySession* Ses = UBaySession::Get(GetWorld())) { Ses->OnLoadFailed(LoadInfo.Id, LoadInfo.Err); }
+		UndoNote(FText::Format(LOCTEXT("LoadApplyFailNote", "불러오기 실패 — {0}"), Err));
+		return;
+	}
+	LoadInfo.bApplied = true;
+	LoadInfo.SimTimeAfter = SimTime;
+	LoadInfo.FrameApplied = Frames;
+	UE_LOG(LogSandWaves, Display, TEXT("ui-02 불러오기 적용: Tick %d · 적용 전 시계 %.3f · 격자 %.3f s → 시뮬 %.3f s · 파냄 %.3f L · 손 %.3f L · 되돌리기 %d/%d"),
+		Frames, LoadInfo.EnvBefore, LoadInfo.GridBefore, SimTime, DugM3 * 1e3, HandM3 * 1e3f, UndoRing.UndoDepth(), UndoRing.RedoDepth());
 }
 
 #undef LOCTEXT_NAMESPACE

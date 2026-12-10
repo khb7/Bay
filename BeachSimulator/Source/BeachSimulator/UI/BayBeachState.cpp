@@ -2,15 +2,48 @@
 
 #include "../Play/EnvironmentClock.h"
 
+namespace
+{
+	/** TArray << 와 같은 바이트 (int32 개수 + 원소) — 읽을 때 개수를 남은 바이트로 막는다 (ui-02 t4: 깨진 저장 파일이 큰 할당을 일으키지 않게) */
+	template<class T> void SerializeBounded(FArchive& Ar, TArray<T>& A)
+	{
+		static_assert(TIsPODType<T>::Value, "bulk");
+		if (!Ar.IsLoading()) { Ar << A; return; }
+		int32 N = 0;
+		Ar << N;
+		const int64 Total = Ar.TotalSize(), Left = Total >= 0 ? Total - Ar.Tell() : MAX_int64;
+		if (Ar.IsError() || N < 0 || (int64)N * (int64)sizeof(T) > Left) { Ar.SetError(); A.Reset(); return; }
+		A.SetNumUninitialized(N);
+		if (N > 0) { Ar.Serialize(A.GetData(), (int64)N * sizeof(T)); }
+	}
+}
+
+void BaySerializeBoundedString(FArchive& Ar, FString& S, int32 MaxChars)
+{
+	if (!Ar.IsLoading()) { Ar << S; return; }
+	const int64 At = Ar.Tell();
+	int32 N = 0;
+	Ar << N;
+	const int64 Chars = FMath::Abs((int64)N), Bytes = N < 0 ? Chars * 2 : Chars;   // 음수 = UTF-16
+	const int64 Total = Ar.TotalSize(), Left = Total >= 0 ? Total - Ar.Tell() : MAX_int64;
+	if (Ar.IsError() || Chars > MaxChars || Bytes > Left) { Ar.SetError(); S.Reset(); return; }
+	Ar.Seek(At);
+	Ar << S;
+}
+
 FArchive& operator<<(FArchive& Ar, FBayBeachState& S)
 {
 	Ar << S.Version;
 	if (Ar.IsLoading() && S.Version != FBayBeachState::CurrentVersion) { Ar.SetError(); return Ar; }   // 다른 판은 읽지 않는다 (필드가 다를 수 있음)
-	Ar << S.Args << S.NX << S.NY << S.OuterNX << S.OuterNY;
+	BaySerializeBoundedString(Ar, S.Args, 4096);   // ui-02 t4: 인자 글 길이 상한 (할당 전 검사)
+	if (Ar.IsError()) { return Ar; }
+	Ar << S.NX << S.NY << S.OuterNX << S.OuterNY;
 	Ar << S.EnvSimTime << S.EnvRealTime;
 	Ar << S.HandM3 << S.BrushR << S.ToolWaterM3 << S.DugM3 << S.PiledM3;
 	Ar << S.CamPos << S.Yaw << S.Pitch;
-	Ar << S.SwashLastDry << S.Inner << S.Outer;
+	SerializeBounded(Ar, S.SwashLastDry);
+	SerializeBounded(Ar, S.Inner);
+	SerializeBounded(Ar, S.Outer);
 	return Ar;
 }
 

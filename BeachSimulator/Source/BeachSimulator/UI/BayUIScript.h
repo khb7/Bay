@@ -14,6 +14,7 @@ class ABayPlayerController;
 struct FBayUIScriptRun
 {
 	UWorld* World = nullptr;
+	int32 MapLoads = 0;   // PostLoadMap 횟수 (새 월드 판정 — 주소는 다시 쓰일 수 있음)
 	FString ShotDir;
 	int32 NPass = 0, NTotal = 0;
 	int32 StepFrame = 0;          // 지금 단계가 불린 횟수 (처음 0)

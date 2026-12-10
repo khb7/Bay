@@ -2,6 +2,7 @@
 #include "BaySession.h"
 #include "BaySettingsScreen.h"
 #include "BayUISubsystem.h"
+#include "BayConfirm.h"
 #include "Blueprint/WidgetTree.h"
 #include "CommonInputModeTypes.h"
 #include "Components/Overlay.h"
@@ -31,6 +32,25 @@ FReply UBayPauseMenu::NativeOnPreviewKeyDown(const FGeometry& InGeometry, const 
 	return Super::NativeOnPreviewKeyDown(InGeometry, InKeyEvent);
 }
 
+void UBayPauseMenu::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	// ui-02 t4: 저장 단추 — 저장할 수 있을 때만 켬, 저장 중엔 글자 "저장 중…" (보이는 상태가 바뀔 때만 씀)
+	if (UBayButton* B = Items[(int32)EBayPauseItem::Save])
+	{
+		const UBaySession* Ses = UBaySession::Get(this);
+		FText Why;
+		const int32 Want = Ses && Ses->IsSaving() ? 2 : Ses && Ses->CanSaveNow(Why) ? 1 : 0;
+		if (Want != ShownSave)
+		{
+			ShownSave = Want;
+			B->SetIsEnabled(Want == 1);
+			if (B->Label) { B->Label->SetText(Want == 2 ? LOCTEXT("PauseSaving", "저장 중…") : LOCTEXT("PauseSave", "저장")); }
+			B->SetToolTipText(Want == 0 ? Why : FText::GetEmpty());
+		}
+	}
+	Super::NativeTick(MyGeometry, InDeltaTime);
+}
+
 UWidget* UBayPauseMenu::NativeGetDesiredFocusTarget() const
 {
 	return Items[(int32)EBayPauseItem::Resume];
@@ -48,7 +68,7 @@ void UBayPauseMenu::BuildTree()
 		{ LOCTEXT("PauseResume", "계속"), true },
 		{ LOCTEXT("PauseSkipTime", "시간 건너뛰기"), false },
 		{ LOCTEXT("PausePhoto", "사진 모드"), false },
-		{ LOCTEXT("PauseSave", "저장"), false },          // ui-02
+		{ LOCTEXT("PauseSave", "저장"), false },          // ui-02 t4: NativeTick 이 CanSaveNow 로 켬
 		{ LOCTEXT("PauseSettings", "설정"), true },
 		{ LOCTEXT("PauseTitleScreen", "타이틀로"), true },  // t6 (R2): 확인창 → 예 → UBaySession::ReturnToTitle
 	};
@@ -63,17 +83,37 @@ void UBayPauseMenu::BuildTree()
 				if (UBayUISubsystem* Sub = UBayUISubsystem::Get(this)) { Sub->Push(EBayUILayer::Menu, UBaySettingsScreen::StaticClass()); }   // 같은 Menu 층 위로 쌓임
 			};
 		}
+		else if (k == (int32)EBayPauseItem::Save)
+		{
+			Click = [this]() { if (UBaySession* Ses = UBaySession::Get(this)) { Ses->SaveNow(); } };   // 결과는 HUD 모서리 (저장 중 · 저장함 · 실패)
+		}
 		else if (k == (int32)EBayPauseItem::Title)
 		{
+			// ui-02 t4 세 갈래: 저장하고 나가기 (저장 못 하면 꺼짐) / 저장 안 하고 나가기 / 취소. 저장 실패면 한 번 더 묻는다
 			Click = [this]()
 			{
 				UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
-				if (!Sub) { return; }
-				TWeakObjectPtr<UBayPauseMenu> Self(this);
-				Sub->Confirm(LOCTEXT("PauseTitleConfirm", "저장하지 않은 변화는 사라집니다"), [Self](bool bYes)
+				UBaySession* Ses = UBaySession::Get(this);
+				if (!Sub || !Ses) { return; }
+				FText Why;
+				const bool bCanSave = Ses->CanSaveNow(Why);
+				TWeakObjectPtr<UBaySession> WSes(Ses);
+				Sub->Confirm3(LOCTEXT("PauseTitleConfirm", "저장하지 않은 변화는 사라집니다"), LOCTEXT("PauseTitleSave", "저장하고 나가기"), LOCTEXT("PauseTitleNoSave", "저장 안 하고 나가기"),
+					LOCTEXT("PauseTitleCancel", "취소"), bCanSave, [WSes](EBayConfirmChoice C)
 				{
-					UBaySession* Ses = bYes && Self.IsValid() ? UBaySession::Get(Self.Get()) : nullptr;
-					if (Ses) { Ses->ReturnToTitle(); }   // 다음 틱에 같은 맵을 다시 엶 → 시뮬 없음 → 타이틀
+					UBaySession* S = WSes.Get();
+					if (!S || C == EBayConfirmChoice::No) { return; }
+					if (C == EBayConfirmChoice::Alt) { S->ReturnToTitle(); return; }   // 다음 틱에 같은 맵을 다시 엶 → 시뮬 없음 → 타이틀 (저장 중이면 끝난 뒤)
+					const bool bStarted = S->SaveNow([WSes](bool bOk, const FText& Err)
+					{
+						UBaySession* S2 = WSes.Get();
+						if (!S2) { return; }
+						if (bOk) { S2->ReturnToTitle(); return; }
+						UBayUISubsystem* Sub2 = S2->GetGameInstance()->GetSubsystem<UBayUISubsystem>();
+						if (!Sub2) { return; }
+						Sub2->Confirm(FText::Format(LOCTEXT("PauseSaveFailLeave", "저장 실패 — {0} · 저장 안 하고 나갈까요?"), Err), [WSes](bool bYes) { if (bYes && WSes.IsValid()) { WSes->ReturnToTitle(); } });
+					});
+					if (!bStarted) { S->ReturnToTitle(); }   // 그 사이 저장할 수 없게 됨 (손님 들어옴 등) — 고른 건 나가기
 				});
 			};
 		}

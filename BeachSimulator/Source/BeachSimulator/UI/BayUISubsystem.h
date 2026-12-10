@@ -11,6 +11,7 @@
 #include "BayUISubsystem.generated.h"
 
 class UCommonActivatableWidget;
+enum class EBayConfirmChoice : uint8;   // BayConfirm.h
 
 UCLASS()
 class UBayUISubsystem : public UGameInstanceSubsystem
@@ -35,6 +36,8 @@ public:
 
 	/** 확인창 (Modal 층): Message + 예 · 아니요. 누른 뒤 (창이 닫힌 다음) Done(예?). Back (Esc · B) = 아니요. 루트가 없으면 바로 Done(false) */
 	void Confirm(const FText& Message, TFunction<void(bool)> Done);
+	/** ui-02 t4 세 갈래 확인창 (UBayConfirm::Setup3). 루트가 없으면 바로 Done(No) */
+	void Confirm3(const FText& Message, const FText& YesLabel, const FText& AltLabel, const FText& NoLabel, bool bYesEnabled, TFunction<void(EBayConfirmChoice)> Done);
 	/** Menu · Modal 층에 뭔가 떠서 시뮬을 멈추고 Game 입력을 뺀 상태인가 */
 	bool IsBlocking() const { return bBlocking; }
 

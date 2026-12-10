@@ -6,6 +6,14 @@
 #include "BayStyle.h"
 #include "BayGameUserSettings.h"
 #include "BaySession.h"
+#include "BaySaveFiles.h"
+#include "BayBeachState.h"
+#include "../Play/SandWaves.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
 #include "InputTriggers.h"
@@ -321,6 +329,226 @@ namespace BayUITest
 	}
 }
 
+
+namespace BayUITest
+{
+	// ---- ui-02 t4: 실행 인자 정규화 (R5) · 저장 파일 ----
+	void BeachArgsNormalize()
+	{
+		struct FCase { const TCHAR* In; const TCHAR* Want; };
+		const FCase Cases[] = {
+			{ TEXT("-sandwaves -nest"), TEXT("-nest -sandwaves") },
+			{ TEXT("-nest -sandwaves"), TEXT("-nest -sandwaves") },   // 순서 무관
+			{ TEXT("C:/Bay/BeachSimulator.uproject -game -windowed -resx=1280 -resy=800 -sandwaves -nest -uiscript=save -uishot=C:/x -abslog=C:/x/a.log -unattended"), TEXT("-nest -sandwaves") },
+			{ TEXT("-game -sandwaves -nest -waveseed=7 -tide -tidea=0.8 -log -nosplash \"-ExecCmds=Bay.DevHud 0\" -ExecCmds=\"stat fps\" -ini:Engine:[X]:Y=1"), TEXT("-nest -sandwaves -tide -tidea=0.8 -waveseed=7") },
+			{ TEXT("-SandWaves -NEST -WaveSeed=Ab"), TEXT("-nest -sandwaves -waveseed=Ab") },   // 키는 소문자 · 값은 그대로
+			{ TEXT("-sandwaves -nest -nest -mphost -mpjoin=127.0.0.1 -savedir=C:/t -t6profile -abcvar=r.X -wavetooltest"), TEXT("-nest -sandwaves") },
+			{ TEXT("-sandwaves -sus -wavecells=640 -futureflag"), TEXT("-futureflag -sandwaves -sus -wavecells=640") },   // 모르는 플래그는 남김 (다른 해변으로 봄 — 안전한 쪽)
+			{ TEXT(""), TEXT("") },
+		};
+		FString Why;
+		for (const FCase& C : Cases)
+		{
+			const FString Got = BayNormalizeBeachArgs(C.In);
+			if (Got != C.Want) { Why += FString::Printf(TEXT("['%s' → '%s' (기대 '%s')] "), C.In, *Got, C.Want); }
+			if (BayNormalizeBeachArgs(*Got) != Got) { Why += FString::Printf(TEXT("[두 번 '%s'] "), *Got); }
+		}
+		Report(TEXT("BeachArgsNormalize"), Why.IsEmpty(), Why);
+	}
+
+	/** 시험 상태 (작은 묶음) — 지문이 지금 빌드와 맞게 격자 크기는 BuildWaveScene 값 */
+	FBayBeachState FakeState(float Dug, int32 Seed)
+	{
+		FBayBeachState S;
+		S.Args = BayNormalizeBeachArgs(UBaySession::DefaultBeachArgs);
+		FWaveScene Sc; BuildWaveScene(*S.Args, Sc);
+		S.NX = Sc.NX; S.NY = Sc.NY; S.OuterNX = Sc.bNest ? Sc.GO.NX : 0; S.OuterNY = Sc.bNest ? Sc.GO.NY : 0;
+		S.EnvSimTime = 123.25 + Seed; S.EnvRealTime = 130.5; S.HandM3 = 0.0125f; S.BrushR = 0.3f; S.ToolWaterM3 = 0.002f; S.DugM3 = Dug; S.PiledM3 = 0.004f;
+		S.CamPos = FVector(1.5, -2.25, 3.0); S.Yaw = 33.f; S.Pitch = -21.f;
+		S.SwashLastDry = { 1.f, 2.f, 3.f + Seed };
+		for (int32 k = 0; k < 4096; ++k) { S.Inner.Add((uint8)(k * 7 + Seed)); }
+		for (int32 k = 0; k < 1024; ++k) { S.Outer.Add((uint8)(k * 3 + Seed)); }
+		return S;
+	}
+
+	TArray<uint8> StateBytes(const FBayBeachState& S)
+	{
+		TArray<uint8> B; FMemoryWriter W(B); W << const_cast<FBayBeachState&>(S); return B;
+	}
+
+	FBaySaveHeader FakeHeader(const TCHAR* Name, double SimT)
+	{
+		FBaySaveHeader H;
+		H.Name = Name; H.SimTime = SimT;
+		H.LastPlayedUtc = FDateTime(2026, 12, 9, 10, 20, 30);
+		H.ThumbPng = { 0x89, 'P', 'N', 'G', 1, 2, 3 };
+		return H;
+	}
+
+	FString TestDir;
+	FString P(const FString& Id, const TCHAR* Ext) { return FPaths::Combine(TestDir, Id + Ext); }
+	void TruncateHalf(const FString& Path)
+	{
+		TArray<uint8> B; FFileHelper::LoadFileToArray(B, *Path);
+		B.SetNum(B.Num() / 2);
+		FFileHelper::SaveArrayToFile(B, *Path);
+	}
+
+	void SaveFileRoundTrip()
+	{
+		FString Why, Err;
+		const FBayBeachState S = FakeState(0.0101f, 0);
+		const FBaySaveHeader H = FakeHeader(TEXT("해변 시험"), 42.5);
+		if (!BaySaveFiles::Write(TEXT("rt"), H, S, Err)) { Why += TEXT("쓰기 실패: ") + Err; }
+		FBaySaveHeader H2; FBayBeachState S2;
+		if (!BaySaveFiles::Read(TEXT("rt"), H2, S2, Err)) { Why += TEXT(" 읽기 실패: ") + Err; }
+		if (StateBytes(S2) != StateBytes(S)) { Why += TEXT(" 묶음 다름"); }
+		if (H2.Id != TEXT("rt") || H2.Name != H.Name || H2.LastPlayedUtc != H.LastPlayedUtc || H2.SimTime != H.SimTime || H2.ThumbPng != H.ThumbPng || H2.bFromBak || H2.bBroken
+			|| H2.Args != S.Args || H2.Fingerprint != BaySaveFiles::CurrentFingerprint(S))
+		{
+			Why += FString::Printf(TEXT(" 머리 다름 [%s '%s' %s %g %d B 지문 '%s']"), *H2.Id, *H2.Name, *H2.LastPlayedUtc.ToString(), H2.SimTime, H2.ThumbPng.Num(), *H2.Fingerprint);
+		}
+		const TArray<FBaySaveHeader> L = BaySaveFiles::List();
+		if (L.Num() != 1 || !L[0].bLoadable || L[0].Name != H.Name || L[0].ThumbPng != H.ThumbPng) { Why += FString::Printf(TEXT(" 목록 %d · 열림 %d '%s'"), L.Num(), L.Num() ? (int32)L[0].bLoadable : -1, L.Num() ? *L[0].WhyNot.ToString() : TEXT("")); }
+		if (!IFileManager::Get().FileExists(*P(TEXT("rt"), TEXT(".bay"))) || IFileManager::Get().FileExists(*P(TEXT("rt"), TEXT(".bay.tmp")))) { Why += TEXT(" 파일 (.bay 있음 · .tmp 없음) 아님"); }
+		// 두 번째 쓰기 → 첫 것이 .bak
+		BaySaveFiles::Write(TEXT("rt"), FakeHeader(TEXT("둘째"), 50.0), FakeState(0.02f, 1), Err);
+		if (!IFileManager::Get().FileExists(*P(TEXT("rt"), TEXT(".bay.bak")))) { Why += TEXT(" .bak 없음"); }
+		BaySaveFiles::Delete(TEXT("rt"));
+		if (BaySaveFiles::HasAny()) { Why += TEXT(" 지운 뒤 남음"); }
+		Report(TEXT("SaveFileRoundTrip"), Why.IsEmpty(), Why);
+	}
+
+	void SaveFileTruncated()
+	{
+		FString Why, Err;
+		BaySaveFiles::Write(TEXT("tr"), FakeHeader(TEXT("하나"), 1.0), FakeState(0.01f, 0), Err);
+		BaySaveFiles::Write(TEXT("tr"), FakeHeader(TEXT("둘"), 2.0), FakeState(0.02f, 1), Err);
+		TruncateHalf(P(TEXT("tr"), TEXT(".bay")));
+		TArray<FBaySaveHeader> L = BaySaveFiles::List();
+		if (L.Num() != 1 || !L[0].bFromBak || L[0].bBroken || L[0].Name != TEXT("하나") || !L[0].bLoadable) { Why += FString::Printf(TEXT("잘린 .bay: 목록 %d · bak %d · 깨짐 %d · '%s'"), L.Num(), L.Num() && L[0].bFromBak, L.Num() && L[0].bBroken, L.Num() ? *L[0].Name : TEXT("")); }
+		FBaySaveHeader H; FBayBeachState S;
+		if (!BaySaveFiles::Read(TEXT("tr"), H, S, Err) || !H.bFromBak || StateBytes(S) != StateBytes(FakeState(0.01f, 0))) { Why += TEXT(" 읽기가 .bak 아님"); }
+		// 깨진 .bay 는 .bak 으로 안 옮김 — 좋은 .bak (하나) 를 지킨다
+		BaySaveFiles::Write(TEXT("tr"), FakeHeader(TEXT("셋"), 3.0), FakeState(0.03f, 2), Err);
+		FBaySaveHeader B;
+		{
+			FString E; IFileManager::Get().Move(*P(TEXT("tr2"), TEXT(".bay")), *P(TEXT("tr"), TEXT(".bay.bak")));   // .bak 만 따로 읽어 봄
+			if (!BaySaveFiles::ReadHeader(TEXT("tr2"), B, E) || B.Name != TEXT("하나")) { Why += FString::Printf(TEXT(" 깨진 .bay 가 .bak 을 덮음 ('%s')"), *B.Name); }
+			BaySaveFiles::Delete(TEXT("tr2"));
+		}
+		// .bak 도 없으면 깨짐
+		TruncateHalf(P(TEXT("tr"), TEXT(".bay")));
+		L = BaySaveFiles::List();
+		if (L.Num() != 1 || !L[0].bBroken || L[0].bLoadable || L[0].WhyNot.ToString() != TEXT("열 수 없음 (파일이 깨짐)")) { Why += FString::Printf(TEXT(" 둘 다 깨짐: 목록 %d · 깨짐 %d · '%s'"), L.Num(), L.Num() && L[0].bBroken, L.Num() ? *L[0].WhyNot.ToString() : TEXT("")); }
+		if (BaySaveFiles::Read(TEXT("tr"), H, S, Err)) { Why += TEXT(" 깨진 파일을 읽음"); }
+		// 길이 값이 터무니없는 머리 (이름 2^31 글자) — 할당 없이 깨짐으로
+		{
+			TArray<uint8> Bad; FMemoryWriter Wr(Bad);
+			uint32 M = BaySaveFiles::Magic, V = BaySaveFiles::FormatVersion; int32 Huge = 0x7ffffff0;
+			Wr << M << V << Huge; for (int32 k = 0; k < 64; ++k) { uint8 Z = 'a'; Wr << Z; }
+			FFileHelper::SaveArrayToFile(Bad, *P(TEXT("huge"), TEXT(".bay")));
+			const TArray<FBaySaveHeader> L3 = BaySaveFiles::List();
+			const FBaySaveHeader* Hh = L3.FindByPredicate([](const FBaySaveHeader& X) { return X.Id == TEXT("huge"); });
+			if (!Hh || !Hh->bBroken) { Why += TEXT(" 큰 길이 머리가 깨짐이 아님"); }
+			BaySaveFiles::Delete(TEXT("huge"));
+		}
+		// 몸의 배열 개수가 터무니없음 — 할당 없이 오류
+		{
+			TArray<uint8> Bad = StateBytes(FakeState(0.01f, 0));
+			const int32 InnerCountAt = Bad.Num() - (1024 + 4) - (4096 + 4);   // 끝에서: Outer (개수 + 1024) · Inner (개수 + 4096)
+			*(int32*)(Bad.GetData() + InnerCountAt) = 0x7ffffff0;
+			FMemoryReader R(Bad); FBayBeachState X; R << X;
+			if (!R.IsError() || X.Inner.Num() != 0) { Why += FString::Printf(TEXT(" 큰 배열 개수를 읽음 (오류 %d · %d B)"), R.IsError(), X.Inner.Num()); }
+		}
+		BaySaveFiles::Delete(TEXT("tr"));
+		Report(TEXT("SaveFileTruncated"), Why.IsEmpty(), Why);
+	}
+
+	void SaveFileFallbackBak()
+	{
+		FString Why, Err;
+		BaySaveFiles::Write(TEXT("fb"), FakeHeader(TEXT("하나"), 1.0), FakeState(0.01f, 0), Err);
+		BaySaveFiles::Write(TEXT("fb"), FakeHeader(TEXT("둘"), 2.0), FakeState(0.02f, 1), Err);
+		// .bay 몸의 마지막 바이트를 바꿈 (크기 그대로 — 머리는 멀쩡, 몸 CRC 가 다름)
+		TArray<uint8> B; FFileHelper::LoadFileToArray(B, *P(TEXT("fb"), TEXT(".bay")));
+		B.Last() ^= 0x5A;
+		FFileHelper::SaveArrayToFile(B, *P(TEXT("fb"), TEXT(".bay")));
+		FBaySaveHeader H; FBayBeachState S;
+		const bool bOk = BaySaveFiles::Read(TEXT("fb"), H, S, Err);
+		if (!bOk || !H.bFromBak || H.Name != TEXT("하나") || StateBytes(S) != StateBytes(FakeState(0.01f, 0))) { Why += FString::Printf(TEXT("읽기 %d · bak %d · '%s' %s"), bOk, H.bFromBak, *H.Name, *Err); }
+		BaySaveFiles::Delete(TEXT("fb"));
+		Report(TEXT("SaveFileFallbackBak"), Why.IsEmpty(), Why);
+	}
+
+	void SaveFingerprintMismatch()
+	{
+		FString Why, Err;
+		FBayBeachState Other = FakeState(0.01f, 0);
+		Other.NX += 64;   // 다른 격자 크기 (다른 빌드 · 기본값)
+		BaySaveFiles::Write(TEXT("fpa"), FakeHeader(TEXT("다른 격자"), 1.0), Other, Err);
+		FBaySaveHeader Hb = FakeHeader(TEXT("다른 빌드"), 2.0);
+		Hb.Fingerprint = TEXT("f1 s1 cl0 pv- t00000000 i1x1 o0x0 | -nest -sandwaves");
+		BaySaveFiles::Write(TEXT("fpb"), Hb, FakeState(0.01f, 0), Err);
+		FBaySaveHeader Hc = FakeHeader(TEXT("맞음"), 3.0);
+		Hc.LastPlayedUtc += FTimespan::FromHours(1.0);   // 가장 최근 → 목록 맨 위
+		BaySaveFiles::Write(TEXT("fpc"), Hc, FakeState(0.01f, 0), Err);
+		const TArray<FBaySaveHeader> L = BaySaveFiles::List();
+		for (const FBaySaveHeader& H : L)
+		{
+			const bool bWant = H.Id == TEXT("fpc");
+			if (H.bLoadable != bWant || (!bWant && H.WhyNot.ToString() != TEXT("이 버전에서 열 수 없음"))) { Why += FString::Printf(TEXT("[%s 열림 %d '%s'] "), *H.Id, H.bLoadable, *H.WhyNot.ToString()); }
+		}
+		if (L.Num() != 3) { Why += FString::Printf(TEXT("목록 %d"), L.Num()); }
+		else if (L[0].Id != TEXT("fpc") || L[1].Id != TEXT("fpa")) { Why += TEXT(" 순서 (최근 먼저 · 같으면 id) 아님"); }
+		BaySaveFiles::Delete(TEXT("fpa")); BaySaveFiles::Delete(TEXT("fpb")); BaySaveFiles::Delete(TEXT("fpc"));
+		Report(TEXT("SaveFingerprintMismatch"), Why.IsEmpty(), Why);
+	}
+
+	void SaveWriteAtomic()
+	{
+		FString Why, Err;
+		IFileManager& FM = IFileManager::Get();
+		BaySaveFiles::Write(TEXT("at"), FakeHeader(TEXT("하나"), 1.0), FakeState(0.01f, 0), Err);
+		const TArray<uint8> Before = [&]() { TArray<uint8> B; FFileHelper::LoadFileToArray(B, *P(TEXT("at"), TEXT(".bay"))); return B; }();
+		// ① .tmp 쓰기 도중 실패 → .bay 바이트 그대로 · .tmp 없음
+		BaySaveFiles::SetTestFail(BaySaveFiles::ETestFail::MidTmp);
+		const bool bW1 = BaySaveFiles::Write(TEXT("at"), FakeHeader(TEXT("둘"), 2.0), FakeState(0.02f, 1), Err);
+		TArray<uint8> After; FFileHelper::LoadFileToArray(After, *P(TEXT("at"), TEXT(".bay")));
+		if (bW1 || After != Before || FM.FileExists(*P(TEXT("at"), TEXT(".bay.tmp"))) || FM.FileExists(*P(TEXT("at"), TEXT(".bay.bak")))) { Why += FString::Printf(TEXT("도중 실패: 성공 %d · .bay 같음 %d · .tmp %d"), bW1, After == Before, FM.FileExists(*P(TEXT("at"), TEXT(".bay.tmp")))); }
+		// ② .bay → .bak 뒤 꺼짐 → .bay 없음 · 목록은 .bak (하나)
+		BaySaveFiles::SetTestFail(BaySaveFiles::ETestFail::AfterBak);
+		const bool bW2 = BaySaveFiles::Write(TEXT("at"), FakeHeader(TEXT("둘"), 2.0), FakeState(0.02f, 1), Err);
+		BaySaveFiles::SetTestFail(BaySaveFiles::ETestFail::None);
+		const TArray<FBaySaveHeader> L = BaySaveFiles::List();
+		if (bW2 || L.Num() != 1 || !L[0].bFromBak || L[0].Name != TEXT("하나") || !L[0].bLoadable) { Why += FString::Printf(TEXT(" .bak 뒤 꺼짐: 목록 %d · bak %d · '%s'"), L.Num(), L.Num() && L[0].bFromBak, L.Num() ? *L[0].Name : TEXT("")); }
+		// ③ 다시 쓰기 → 정상 (.tmp 남은 것 덮음)
+		const bool bW3 = BaySaveFiles::Write(TEXT("at"), FakeHeader(TEXT("셋"), 3.0), FakeState(0.03f, 2), Err);
+		FBaySaveHeader H; FBayBeachState S;
+		if (!bW3 || !BaySaveFiles::Read(TEXT("at"), H, S, Err) || H.Name != TEXT("셋") || H.bFromBak || FM.FileExists(*P(TEXT("at"), TEXT(".bay.tmp")))) { Why += FString::Printf(TEXT(" 다시 쓰기 %d '%s' %s"), bW3, *H.Name, *Err); }
+		// 지우기: .bay · .bak · .tmp 다
+		FFileHelper::SaveStringToFile(TEXT("x"), *P(TEXT("at"), TEXT(".bay.tmp")));
+		BaySaveFiles::Delete(TEXT("at"));
+		for (const TCHAR* E : { TEXT(".bay"), TEXT(".bay.bak"), TEXT(".bay.tmp") }) { if (FM.FileExists(*P(TEXT("at"), E))) { Why += FString::Printf(TEXT(" 지운 뒤 %s 남음"), E); } }
+		Report(TEXT("SaveWriteAtomic"), Why.IsEmpty(), Why);
+	}
+
+	void SaveFiles()
+	{
+		TestDir = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UITestSaves"), FGuid::NewGuid().ToString()));
+		BaySaveFiles::SetDirOverride(TestDir);
+		if (BaySaveFiles::HasAny()) { Report(TEXT("SaveFileRoundTrip"), false, TEXT("시험 폴더가 비어 있지 않음")); }
+		SaveFileRoundTrip();
+		SaveFileTruncated();
+		SaveFileFallbackBak();
+		SaveFingerprintMismatch();
+		SaveWriteAtomic();
+		BaySaveFiles::SetTestFail(BaySaveFiles::ETestFail::None);
+		BaySaveFiles::SetDirOverride(FString());
+		IFileManager::Get().DeleteDirectory(*TestDir, false, true);   // 시험 폴더만
+	}
+}
+
 int32 RunBayUITest(const FString& Params)
 {
 	BayUITest::NFail = 0;
@@ -337,6 +565,8 @@ int32 RunBayUITest(const FString& Params)
 	BayUITest::TextScaleSettings();
 	BayUITest::RemapNames();
 	BayUITest::SessionDecides();
+	BayUITest::BeachArgsNormalize();   // ui-02 t4
+	BayUITest::SaveFiles();
 	if (FParse::Param(*Params, TEXT("uitestfail"))) { BayUITest::Report(TEXT("ForcedFail"), false, TEXT("-uitestfail (종료 코드 시험)")); }
 	UE_LOG(LogBayUITest, Display, TEXT("UITEST 끝: 실패 %d"), BayUITest::NFail);
 	return BayUITest::NFail > 0 ? 1 : 0;

@@ -35,6 +35,8 @@ public:
 	FText GetCameraHintText() const;
 	/** ui-02 t3: 되돌리기 알림 ("되돌림 n/10" · 안 된 이유) — 보이는 동안 그 글자, 아니면 빈 글자 */
 	FText GetUndoToast() const;
+	/** ui-02 t4: 오른쪽 위 저장 표시 ("저장 중…" · "저장함" · 실패) — 보이면 그 글자, 아니면 빈 글자 */
+	FText GetSaveMark() const;
 
 	/** 놀이 중 입력 설정 (BeginPlay 의 FInputModeGameAndUI 와 같음: 마우스 누르는 동안만 가둠 · 커서 보임 · 안 가둠).
 	 *  메뉴 · 원형 메뉴가 닫혀 Game 층만 남으면 UBayUISubsystem 이 이것으로 되돌린다 (HUD 는 포커스를 안 잡아 CommonUI 가 스스로는 안 고름) */
@@ -65,6 +67,10 @@ private:
 	UPROPERTY() TObjectPtr<UBorder> UndoToastBox = nullptr;   // ui-02 t3 위 가운데 잠깐
 	UPROPERTY() TObjectPtr<UBayText> UndoToast = nullptr;
 	int32 ShownUndoSerial = 0;
+	UPROPERTY() TObjectPtr<UBorder> SaveMarkBox = nullptr;   // ui-02 t4 오른쪽 위
+	UPROPERTY() TObjectPtr<UBayText> SaveMark = nullptr;
+	int32 ShownSaveSerial = -1; bool bShownSaving = false;
+	double SaveMarkUntil = 0.0;
 	double UndoToastUntil = 0.0;   // 실시간 (멈춤과 무관)
 
 	EBayTool ShownTool = EBayTool::Shovel;

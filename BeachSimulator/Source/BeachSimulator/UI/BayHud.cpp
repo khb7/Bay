@@ -1,4 +1,5 @@
 #include "BayHud.h"
+#include "BaySession.h"
 #include "UserSettings/EnhancedInputUserSettings.h"
 #include "BayGameUserSettings.h"
 #include "BayPlayerController.h"
@@ -162,6 +163,13 @@ void UBayHud::BuildTree()
 		S->SetVerticalAlignment(VAlign_Top);
 		S->SetPadding(FMargin(FBayStyle::Margin));
 	}
+	// ui-02 t4: 오른쪽 위 — 저장 중 작은 표시 (설계 §5 모서리)
+	{
+		SaveMark = Text(FBayStyle::FontSmall, FBayStyle::Ink);
+		SaveMarkBox = Panel(SaveMark, PanelPad);
+		SaveMarkBox->SetVisibility(ESlateVisibility::Collapsed);
+		Place(SaveMarkBox, HAlign_Right, VAlign_Top);
+	}
 	Root->SetVisibility(ESlateVisibility::HitTestInvisible);
 	WidgetTree->RootWidget = Root;
 }
@@ -209,6 +217,11 @@ bool UBayHud::IsCameraHintShown() const
 FText UBayHud::GetCameraHintText() const
 {
 	return CameraHintText;
+}
+
+FText UBayHud::GetSaveMark() const
+{
+	return SaveMarkBox && SaveMark && SaveMarkBox->GetVisibility() != ESlateVisibility::Collapsed ? SaveMark->GetText() : FText::GetEmpty();
 }
 
 FText UBayHud::GetUndoToast() const
@@ -319,6 +332,31 @@ void UBayHud::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 	{
 		UndoToastUntil = 0.0;
 		UndoToastBox->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	// ui-02 t4: 저장 표시 — 저장 중엔 계속, 끝나면 결과 2 s (실패는 4 s)
+	if (const UBaySession* Ses = UBaySession::Get(this); Ses && SaveMark)
+	{
+		if (ShownSaveSerial < 0) { ShownSaveSerial = Ses->GetSaveSerial(); }   // 맵 전의 결과는 안 보임
+		const bool bSaving = Ses->IsSaving();
+		if (bSaving && !bShownSaving)
+		{
+			SaveMark->SetText(LOCTEXT("HudSaving", "저장 중…"));
+			SaveMarkBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+			SaveMarkUntil = 0.0;
+		}
+		bShownSaving = bSaving;
+		if (!bSaving && Ses->GetSaveSerial() != ShownSaveSerial)
+		{
+			ShownSaveSerial = Ses->GetSaveSerial();
+			SaveMark->SetText(Ses->GetLastSaveNote());
+			SaveMarkBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+			SaveMarkUntil = FPlatformTime::Seconds() + (Ses->GetLastSaveOk() ? 2.0 : 4.0);
+		}
+		if (!bSaving && SaveMarkUntil > 0.0 && FPlatformTime::Seconds() > SaveMarkUntil)
+		{
+			SaveMarkUntil = 0.0;
+			SaveMarkBox->SetVisibility(ESlateVisibility::Collapsed);
+		}
 	}
 	const float Fill = FMath::Clamp(D.HandFill01, 0.f, 1.f);
 	if (!FMath::IsNearlyEqual(Fill, ShownFill, 1e-3f) && HandBar)

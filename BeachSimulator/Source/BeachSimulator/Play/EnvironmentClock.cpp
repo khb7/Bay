@@ -1,6 +1,7 @@
 #include "EnvironmentClock.h"
 
 #include "Misc/CommandLine.h"
+#include "../UI/BaySession.h"
 #include "Misc/Parse.h"
 
 void FEnvClock::ParseCmd(const TCHAR* Cmd)
@@ -41,5 +42,5 @@ FVector FEnvClock::SunDir() const
 void UEnvironmentClock::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
-	C.ParseCmd(FCommandLine::Get());
+	C.ParseCmd(BayBeachCmd(UBaySession::Get(GetWorld()), FCommandLine::Get()));   // ui-02 t4: 해변 인자 (세션이 정했으면 세션 · 불러온 파일의 -tide…, 아니면 명령줄) — 장면과 같은 인자
 }

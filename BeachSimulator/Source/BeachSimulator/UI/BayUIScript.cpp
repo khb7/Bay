@@ -18,6 +18,12 @@
 #include "../Play/SandWaves.h"
 #include "../Play/EnvironmentClock.h"
 #include "BayBeachState.h"
+#include "BayBeachList.h"
+#include "BayNewBeach.h"
+#include "BaySaveFiles.h"
+#include "Engine/Texture2D.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
@@ -915,6 +921,30 @@ namespace
 		});
 	}
 
+	/** 맵을 다시 열기 전 표시. 새 월드는 맵 로드 횟수로 안다 — 새 UWorld 가 옛 것과 같은 주소에 잡힐 수 있다 (ui-02 t4 에서 봄: t3 title 흔들림 "월드 바뀜 0") */
+	struct FBayWorldMark
+	{
+		UWorld* World = nullptr; int32 Loads = -1;
+		void Mark(const FBayUIScriptRun& R) { World = R.World; Loads = R.MapLoads; }
+		bool IsNew(const FBayUIScriptRun& R) const { return Loads >= 0 && R.MapLoads != Loads; }
+	};
+
+	/** ui-02 t4: 새 해변 화면이 뜸 (기본 이름 · 지역 · 조건 꺼짐) → 월드 기억 → [시작] */
+	void AddNewBeachStart(TArray<FBayUIStep>& S, const TCHAR* Name, TSharedRef<FBayWorldMark> Old, const TCHAR* WantName)
+	{
+		S.Add(Until(Name, [](FBayUIScriptRun& R) { return ActiveOn<UBayNewBeach>(R, EBayUILayer::Menu) != nullptr; }, 60));
+		S.Add([Name, WantName, Old](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 3) { return false; }
+			const UBayNewBeach* N = ActiveOn<UBayNewBeach>(R, EBayUILayer::Menu);
+			R.Check(Name, N && N->GetName() == WantName && !N->GetRegion()->GetIsEnabled() && !N->GetCondition()->GetIsEnabled() && N->GetStart()->GetIsEnabled(),
+				FString::Printf(TEXT("이름 '%s' (기대 '%s') · 지역 %d · 조건 %d · 시작 %d"), N ? *N->GetName() : TEXT(""), WantName, N && N->GetRegion()->GetIsEnabled(), N && N->GetCondition()->GetIsEnabled(), N && N->GetStart()->GetIsEnabled()));
+			Old->Mark(R);
+			return true;
+		});
+		S.Add(Click(TEXT("ClickStart"), [](FBayUIScriptRun& R) -> UWidget* { const UBayNewBeach* N = ActiveOn<UBayNewBeach>(R, EBayUILayer::Menu); return N ? N->GetStart() : nullptr; }));
+	}
+
 	// ---- 시나리오: title — 플래그 없이 (Task 6): 타이틀 (Menu · 시뮬 없음) → 새 해변 (같은 맵 다시 · 시뮬 · Game) → 처음 안내 (장치별 글자 · W 로 사라짐 · 저장)
 	//      → Esc · 타이틀로 · 확인 예 → 타이틀 → 다시 새 해변 (안내 안 뜸). 시작 때 bSeenCameraHint 를 지우고 끝에 원래 값으로 되돌려 저장 (실행 순서 무관) ----
 	bool IsTitleUp(const FBayUIScriptRun& R)
@@ -933,21 +963,21 @@ namespace
 	}
 
 	/** 맵이 다시 열려 (월드가 바뀜) Pred 가 참이 될 때까지 (맵 읽기 포함 최대 120 s) */
-	FBayUIStep UntilNewWorld(const TCHAR* Name, TSharedRef<UWorld*> Old, TFunction<bool(FBayUIScriptRun&)> Pred)
+	FBayUIStep UntilNewWorld(const TCHAR* Name, TSharedRef<FBayWorldMark> Old, TFunction<bool(FBayUIScriptRun&)> Pred)
 	{
 		return [Name, Old, Pred](FBayUIScriptRun& R)
 		{
 			if (R.StepFrame == 0) { R.StepLimit = 150.0; }
-			if (R.World != *Old && R.PC() && R.PC()->GetInputSet() && Pred(R)) { return true; }
+			if (Old->IsNew(R) && R.PC() && R.PC()->GetInputSet() && Pred(R)) { return true; }
 			if (R.StepTime() < 120.0) { return false; }
-			R.Check(Name, false, FString::Printf(TEXT("120 s 안에 안 됨 (월드 바뀜 %d · 옛 월드 %p · %s)"), R.World != *Old, *Old, *TitleState(R)));
+			R.Check(Name, false, FString::Printf(TEXT("120 s 안에 안 됨 (월드 바뀜 %d (맵 로드 %d → %d) · 옛 월드 %p · %s)"), Old->IsNew(R), Old->Loads, R.MapLoads, Old->World, *TitleState(R)));
 			R.bStop = true;
 			return true;
 		};
 	}
 
 	/** Esc → 일시정지 "타이틀로" → 확인 (글) → 예 → 맵 다시 → 타이틀 · 시뮬 없음 · 세션 해변 없음 */
-	void AddBackToTitle(TArray<FBayUIStep>& S, const TCHAR* Name, TSharedRef<UWorld*> Old)
+	void AddBackToTitle(TArray<FBayUIStep>& S, const TCHAR* Name, TSharedRef<FBayWorldMark> Old, EBayConfirmChoice Choice = EBayConfirmChoice::Alt)
 	{
 		S.Add(Tap(EKeys::Escape));
 		S.Add(Until(Name, [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr; }));
@@ -958,12 +988,15 @@ namespace
 			if (R.StepFrame < 3) { return false; }
 			const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal);
 			const FString M = C ? C->GetMessage().ToString() : FString();
-			if (M != TEXT("저장하지 않은 변화는 사라집니다")) { R.Check(Name, false, FString::Printf(TEXT("확인 글 '%s'"), *M)); }
+			// ui-02 t4 세 갈래: 저장하고 나가기 · 저장 안 하고 나가기 · 취소 (처음 포커스 = 취소)
+			auto L = [C](const UBayButton* B) { return B && B->Label ? B->Label->GetText().ToString() : FString(TEXT("(없음)")); };
+			const bool b3 = C && L(C->GetYes()) == TEXT("저장하고 나가기") && L(C->GetAlt()) == TEXT("저장 안 하고 나가기") && L(C->GetNo()) == TEXT("취소") && C->GetAlt()->IsVisible();
+			if (M != TEXT("저장하지 않은 변화는 사라집니다") || !b3) { R.Check(Name, false, FString::Printf(TEXT("확인 글 '%s' · 단추 '%s' '%s' '%s'"), *M, C ? *L(C->GetYes()) : TEXT(""), C ? *L(C->GetAlt()) : TEXT(""), C ? *L(C->GetNo()) : TEXT(""))); }
 			R.Shot(TEXT("title_confirm"));
 			return true;
 		});
-		S.Add([Old](FBayUIScriptRun& R) { *Old = R.World; return true; });
-		S.Add(Click(TEXT("ClickYes"), [](FBayUIScriptRun& R) -> UWidget* { const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal); return C ? C->GetYes() : nullptr; }));
+		S.Add([Old](FBayUIScriptRun& R) { Old->Mark(R); return true; });
+		S.Add(Click(TEXT("ClickLeave"), [Choice](FBayUIScriptRun& R) -> UWidget* { const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal); return C ? (Choice == EBayConfirmChoice::Yes ? C->GetYes() : C->GetAlt()) : nullptr; }));
 		S.Add(UntilNewWorld(Name, Old, [](FBayUIScriptRun& R) { return IsTitleUp(R); }));
 		S.Add([Name](FBayUIScriptRun& R)
 		{
@@ -977,12 +1010,11 @@ namespace
 
 	void BuildTitle(TArray<FBayUIStep>& S)
 	{
-		TSharedRef<UWorld*> Old = MakeShared<UWorld*>(nullptr);
+		TSharedRef<FBayWorldMark> Old = MakeShared<FBayWorldMark>();
 		auto ClickTitle = [](const TCHAR* Name, EBayTitleItem I)
 		{
 			return Click(Name, [I](FBayUIScriptRun& R) -> UWidget* { const UBayTitleScreen* T = ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu); return T ? T->GetItem(I) : nullptr; });
 		};
-		auto RememberWorld = [Old](FBayUIScriptRun& R) { *Old = R.World; return true; };
 		S.Add(WaitReady(3.0));
 		S.Add([](FBayUIScriptRun& R)
 		{
@@ -1007,8 +1039,8 @@ namespace
 		});
 		S.Add(Wait(5));
 		// 2. 새 해변 → 같은 맵 다시 → 시뮬 · Game 층 · 5 s 뒤 시뮬 4 s 넘음
-		S.Add(RememberWorld);
 		S.Add(ClickTitle(TEXT("ClickNewBeach"), EBayTitleItem::NewBeach));
+		AddNewBeachStart(S, TEXT("NewBeachScreen"), Old, TEXT("해변 1"));
 		S.Add(UntilNewWorld(TEXT("StartsBeach"), Old, [](FBayUIScriptRun& R) { return UISub(R) && UISub(R)->GetSimSource() && Hud(R); }));
 		S.Add([](FBayUIScriptRun& R)
 		{
@@ -1018,7 +1050,7 @@ namespace
 			FBayHudData D;
 			if (Sub && Sub->GetSimSource()) { Sub->GetSimSource()->GetHudData(D); }
 			const bool bOk = Sub && Sub->GetSimSource() && R.World->GetSubsystem<USandWavesSubsystem>() && Sub->TopActiveLayer() == EBayUILayer::Game && !ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu)
-				&& D.SimTime > 4.f && Ses && Ses->HasBeach() && Ses->GetBeachArgs() == UBaySession::DefaultBeachArgs && !Sub->IsBlocking();
+				&& D.SimTime > 4.f && Ses && Ses->HasBeach() && Ses->GetBeachArgs() == UBaySession::DefaultBeachArgs && !Sub->IsBlocking() && Ses->GetCurrentName() == TEXT("해변 1") && !Ses->GetCurrentBeachId().IsEmpty();
 			R.Check(TEXT("StartsBeach"), bOk, FString::Printf(TEXT("%s · 시뮬 %.2f s · 세션 인자 '%s' · 막음 %d"), *TitleState(R), D.SimTime, Ses ? *Ses->GetBeachArgs() : TEXT("(없음)"), Sub && Sub->IsBlocking()));
 			return true;
 		});
@@ -1083,11 +1115,21 @@ namespace
 			R.Shot(TEXT("camera_hint_gone"));
 			return true;
 		});
-		// 4. Esc → 타이틀로 → 확인 (글) → 예 → 타이틀 · 시뮬 없음
-		AddBackToTitle(S, TEXT("BackToTitle"), Old);
-		// 5. 다시 새 해변 → 시뮬 돎 · 안내 안 뜸 (본 적 있음)
-		S.Add(RememberWorld);
+		// 4. Esc → 타이틀로 → 세 갈래 확인 → 저장하고 나가기 → 타이틀 · 시뮬 없음 · ui-02 t4: 저장 1 개 → 이어하기 켜짐
+		AddBackToTitle(S, TEXT("BackToTitle"), Old, EBayConfirmChoice::Yes);
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayTitleScreen* T = ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu);
+			const UBayButton* C = T ? T->GetItem(EBayTitleItem::Continue) : nullptr;
+			const TArray<FBaySaveHeader> L = BaySaveFiles::List();
+			R.Check(TEXT("TitleContinueOn"), C && C->GetIsEnabled() && L.Num() == 1 && L[0].Name == TEXT("해변 1") && L[0].bLoadable,
+				FString::Printf(TEXT("이어하기 켜짐 %d · 저장 %d 개 '%s' 열림 %d"), C && C->GetIsEnabled(), L.Num(), L.Num() ? *L[0].Name : TEXT(""), L.Num() && L[0].bLoadable));
+			R.Shot(TEXT("title_continue"));
+			return true;
+		});
+		// 5. 다시 새 해변 (기본 이름 "해변 2") → 시뮬 돎 · 안내 안 뜸 (본 적 있음)
 		S.Add(ClickTitle(TEXT("ClickNewBeach"), EBayTitleItem::NewBeach));
+		AddNewBeachStart(S, TEXT("NewBeachScreen2"), Old, TEXT("해변 2"));
 		S.Add(UntilNewWorld(TEXT("BeachAgain"), Old, [](FBayUIScriptRun& R) { return UISub(R) && UISub(R)->GetSimSource() && Hud(R); }));
 		S.Add([](FBayUIScriptRun& R)
 		{
@@ -1106,7 +1148,7 @@ namespace
 	// ---- 시나리오: flagtitle — 플래그 실행 (`-sandwaves -nest`) 은 타이틀 없이 바로 해변, 거기서 타이틀로 → 명령줄 플래그가 있어도 타이틀 (세션이 정함) ----
 	void BuildFlagTitle(TArray<FBayUIStep>& S)
 	{
-		TSharedRef<UWorld*> Old = MakeShared<UWorld*>(nullptr);
+		TSharedRef<FBayWorldMark> Old = MakeShared<FBayWorldMark>();
 		S.Add(WaitReady(4.0));
 		S.Add([](FBayUIScriptRun& R)
 		{
@@ -1392,6 +1434,167 @@ namespace
 		S.Add(Wait(3));
 	}
 
+
+	// ---- 시나리오: save — ui-02 t4 저장 · 목록 · 불러오기. `-sandwaves -nest` (플래그 실행 — 정규화한 인자로 저장 · 보통 길로 불러옴) ----
+	//   삽 2 번 → 일시정지 → 저장 → (제자리 적용 = 되돌리기 비움) → 타이틀로 (저장 안 하고) → 이어하기 → 목록 1 개 · 썸네일 → [새 해변] 화면 → 뒤로 → 고름
+	//   → 첫 Tick 전에 적용 (기본 장면 안 흐름) · 파냄 · 시뮬 시각 · 손 = 저장 때 · 되돌리기 0/0 → 이어 흐름
+	void BuildSave(TArray<FBayUIStep>& S)
+	{
+		struct FState
+		{
+			FVector2D Px; double Dug = 0.0; float Hand = 0.f, HudT = 0.f; int32 Depth = 0, Serial0 = 0, Frames = 0; float MaxDt = 0.f, SumDt = 0.f;
+			FBaySaveHeader H; FString Id;
+		};
+		TSharedRef<FState> St = MakeShared<FState>();
+		TSharedRef<FBayWorldMark> Old = MakeShared<FBayWorldMark>();
+		auto SW = [](FBayUIScriptRun& R) { return R.World->GetSubsystem<USandWavesSubsystem>(); };
+		auto Shovel = [St](TArray<FBayUIStep>& Out)
+		{
+			Out.Add([St](FBayUIScriptRun& R)
+			{
+				if (R.StepFrame == 0) { BayUIInject::MouseButton(EKeys::LeftMouseButton, true, St->Px); }
+				if (R.StepFrame == 4) { BayUIInject::MouseButton(EKeys::LeftMouseButton, false, St->Px); }
+				return R.StepFrame >= 10;
+			});
+		};
+		S.Add(WaitReady(4.0));
+		S.Add([St, SW](FBayUIScriptRun& R)
+		{
+			if (!SW(R) || !UISub(R) || !UISub(R)->HasRoot()) { R.Check(TEXT("SaveSetup"), false, TEXT("-sandwaves · UI 루트 없음")); R.bStop = true; return true; }
+			R.Check(TEXT("SaveSetup"), BaySaveFiles::List().Num() == 0, FString::Printf(TEXT("임시 저장 폴더 '%s' · %d 개"), *BaySaveFiles::Dir(), BaySaveFiles::List().Num()));
+			const FVector2D V = ViewSize(R);
+			St->Px = FVector2D(FMath::RoundToDouble(V.X * 0.5), FMath::RoundToDouble(V.Y * 0.5));
+			BayUIInject::MouseMove(St->Px);
+			return true;
+		});
+		AddSelect(S, EKeys::One, EBayTool::Shovel);
+		Shovel(S);
+		Shovel(S);
+		S.Add(Wait(10));
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("SavePauseOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr && R.World->GetSubsystem<USandWavesSubsystem>()->IsSimPaused(); }, 30));
+		S.Add([St, SW](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 3) { return false; }   // 멈춘 뒤 (도구 · 시각 고정)
+			double P; float W; SW(R)->GetToolTotals(St->Dug, P, W);
+			St->Hand = SW(R)->GetHandM3();
+			FBayHudData H; SW(R)->GetHudData(H); St->HudT = H.SimTime;
+			St->Depth = SW(R)->UndoDepth();
+			const UBayPauseMenu* M = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu);
+			const UBayButton* B = M ? M->GetItem(EBayPauseItem::Save) : nullptr;
+			R.Check(TEXT("SaveButtonOn"), B && B->GetIsEnabled() && St->Dug > 0.0 && St->Depth == 2, FString::Printf(TEXT("저장 켜짐 %d · 파냄 %.3f L · 손 %.3f L · 시뮬 %.3f s · 되돌리기 %d"), B && B->GetIsEnabled(), St->Dug * 1e3, St->Hand * 1e3f, St->HudT, St->Depth));
+			St->Serial0 = UBaySession::Get(R.World)->GetSaveSerial();
+			return true;
+		});
+		S.Add(Click(TEXT("ClickSave"), [](FBayUIScriptRun& R) -> UWidget* { const UBayPauseMenu* M = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu); return M ? M->GetItem(EBayPauseItem::Save) : nullptr; }));
+		// 저장 끝까지 — 그동안 프레임 시간 (끊김) 과 HUD 표시
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			const UBaySession* Ses = UBaySession::Get(R.World);
+			const float Dt = FApp::GetDeltaTime();
+			if (R.StepFrame > 0) { St->MaxDt = FMath::Max(St->MaxDt, Dt); St->SumDt += Dt; ++St->Frames; }
+			if (R.StepFrame > 0 && Dt > 0.05f) { UE_LOG(LogTemp, Display, TEXT("ui-02 저장 중 긴 프레임 %.1f ms (단계 프레임 %d · 엔진 프레임 %llu)"), Dt * 1e3f, R.StepFrame, GFrameCounter); }
+			if (R.StepFrame == 2) { const UBayHud* H = Hud(R); R.Check(TEXT("SaveHudMark"), H && Ses->IsSaving() && H->GetSaveMark().ToString() == TEXT("저장 중…"), FString::Printf(TEXT("저장 중 %d · 표시 '%s'"), Ses->IsSaving(), H ? *H->GetSaveMark().ToString() : TEXT("HUD 없음"))); }   // 스크린샷은 저장 뒤 (엔진 스크린샷 자체가 ~0.4 s 끊김 — 측정과 겹치지 않게)
+			if (Ses->GetSaveSerial() != St->Serial0) { return true; }
+			if (R.StepTime() < 60.0) { return false; }
+			R.Check(TEXT("SaveDone"), false, TEXT("60 s 안에 저장이 안 끝남"));
+			R.bStop = true;
+			return true;
+		});
+		S.Add([St, SW](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 2) { return false; }
+			const UBaySession* Ses = UBaySession::Get(R.World);
+			const TArray<FBaySaveHeader> L = BaySaveFiles::List();
+			if (L.Num() == 1) { St->H = L[0]; St->Id = L[0].Id; }
+			FBayHudData H; SW(R)->GetHudData(H);
+			const UBayHud* Hd = Hud(R);
+			const bool bOk = Ses->GetLastSaveOk() && L.Num() == 1 && L[0].bLoadable && !L[0].bFromBak && L[0].ThumbPng.Num() > 0 && L[0].Id == Ses->GetCurrentBeachId()
+				&& L[0].Args == TEXT("-nest -sandwaves") && L[0].SimTime >= St->HudT && L[0].SimTime < St->HudT + 0.2 && H.SimTime == St->HudT && Hd && Hd->GetSaveMark().ToString() == TEXT("저장함");
+			R.Check(TEXT("SaveWritten"), bOk, FString::Printf(TEXT("성공 %d '%s' · 목록 %d · 열림 %d '%s' · 이름 '%s' · 인자 '%s' · 썸네일 %d B · 파일 시뮬 %.3f s (멈춘 HUD %.3f → 지금 %.3f) · 표시 '%s' · 걸림 %.0f ms"),
+				Ses->GetLastSaveOk(), *Ses->GetLastSaveNote().ToString(), L.Num(), L.Num() && L[0].bLoadable, L.Num() ? *L[0].WhyNot.ToString() : TEXT(""), L.Num() ? *L[0].Name : TEXT(""), L.Num() ? *L[0].Args : TEXT(""),
+				L.Num() ? L[0].ThumbPng.Num() : 0, L.Num() ? L[0].SimTime : -1.0, St->HudT, H.SimTime, Hd ? *Hd->GetSaveMark().ToString() : TEXT(""), Ses->GetLastSaveSec() * 1e3));
+			R.Check(TEXT("SaveNoHitch"), St->MaxDt < 0.1f, FString::Printf(TEXT("저장 중 %d 프레임 · 평균 %.1f ms · 최대 %.1f ms"), St->Frames, St->Frames ? St->SumDt / St->Frames * 1e3f : 0.f, St->MaxDt * 1e3f));
+			R.Shot(TEXT("saved"));
+			if (!R.ShotDir.IsEmpty() && L.Num() == 1) { FFileHelper::SaveArrayToFile(L[0].ThumbPng, *FPaths::Combine(R.ShotDir, TEXT("save_thumb.png"))); }
+			// 제자리 적용 (파일에서 읽은 상태) — 불러오기는 되돌리기 단계가 아님: 고리 비움
+			FBaySaveHeader Hh; FBayBeachState Bs; FString E; FText Err;
+			const bool bRead = BaySaveFiles::Read(St->Id, Hh, Bs, E);
+			const int32 D0 = SW(R)->UndoDepth();
+			const bool bApply = bRead && SW(R)->ApplyState(Bs, Err);
+			R.Check(TEXT("SaveApplyClearsUndo"), bRead && bApply && D0 == 2 && SW(R)->UndoDepth() == 0 && SW(R)->RedoDepth() == 0,
+				FString::Printf(TEXT("읽기 %d %s · 적용 %d %s · 되돌리기 %d → %d/%d"), bRead, *E, bApply, *Err.ToString(), D0, SW(R)->UndoDepth(), SW(R)->RedoDepth()));
+			return true;
+		});
+		// 멈춤 메뉴 닫고 (AddBackToTitle 이 Esc 로 다시 엶)
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("SaveBackToTitle"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Game; }, 30));
+		S.Add(Wait(5));
+		AddBackToTitle(S, TEXT("SaveBackToTitle"), Old, EBayConfirmChoice::Alt);
+		S.Add([](FBayUIScriptRun& R)
+		{
+			const UBayTitleScreen* T = ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu);
+			const UBayButton* C = T ? T->GetItem(EBayTitleItem::Continue) : nullptr;
+			R.Check(TEXT("SaveContinueOn"), C && C->GetIsEnabled(), FString::Printf(TEXT("이어하기 켜짐 %d"), C && C->GetIsEnabled()));
+			return true;
+		});
+		S.Add(Click(TEXT("ClickContinue"), [](FBayUIScriptRun& R) -> UWidget* { const UBayTitleScreen* T = ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu); return T ? T->GetItem(EBayTitleItem::Continue) : nullptr; }));
+		S.Add(Until(TEXT("ListOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayBeachList>(R, EBayUILayer::Menu) != nullptr; }, 60));
+		S.Add([St](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 5) { return false; }
+			const UBayBeachList* L = ActiveOn<UBayBeachList>(R, EBayUILayer::Menu);
+			const UTexture2D* T = L ? L->GetRowThumb(0) : nullptr;
+			const FBaySaveHeader* H = L ? L->GetRowHeader(0) : nullptr;
+			R.Check(TEXT("ListShowsSave"), L && L->NumRows() == 1 && T && T->GetSizeX() == 256 && T->GetSizeY() == 160 && H && H->Id == St->Id && L->GetRowButton(0)->GetIsEnabled() && L->GetRowDelete(0)->GetIsEnabled(),
+				FString::Printf(TEXT("줄 %d · 썸네일 %dx%d · id %s · 켜짐 %d · 상태 '%s'"), L ? L->NumRows() : -1, T ? T->GetSizeX() : 0, T ? T->GetSizeY() : 0, H ? *H->Id : TEXT(""), L && L->GetRowButton(0) && L->GetRowButton(0)->GetIsEnabled(), L ? *L->GetRowStatus(0).ToString() : TEXT("")));
+			R.Shot(TEXT("beach_list"));
+			return true;
+		});
+		S.Add(Wait(5));
+		S.Add(Click(TEXT("ClickListNew"), [](FBayUIScriptRun& R) -> UWidget* { const UBayBeachList* L = ActiveOn<UBayBeachList>(R, EBayUILayer::Menu); return L ? L->GetNewBeach() : nullptr; }));
+		S.Add(Until(TEXT("NewBeachOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayNewBeach>(R, EBayUILayer::Menu) != nullptr; }, 60));
+		S.Add([](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 5) { return false; }
+			const UBayNewBeach* N = ActiveOn<UBayNewBeach>(R, EBayUILayer::Menu);
+			R.Check(TEXT("NewBeachScreen"), N && N->GetName() == TEXT("해변 2") && !N->GetRegion()->GetIsEnabled() && !N->GetCondition()->GetIsEnabled() && N->GetStart()->GetIsEnabled(),
+				FString::Printf(TEXT("이름 '%s' · 지역 %d · 조건 %d"), N ? *N->GetName() : TEXT(""), N && N->GetRegion()->GetIsEnabled(), N && N->GetCondition()->GetIsEnabled()));
+			R.Shot(TEXT("new_beach"));
+			return true;
+		});
+		S.Add(Wait(5));
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("ListBack"), [](FBayUIScriptRun& R) { return ActiveOn<UBayBeachList>(R, EBayUILayer::Menu) != nullptr; }, 60));
+		S.Add(Wait(3));
+		S.Add([Old](FBayUIScriptRun& R) { Old->Mark(R); return true; });
+		S.Add(Click(TEXT("ClickRow"), [](FBayUIScriptRun& R) -> UWidget* { const UBayBeachList* L = ActiveOn<UBayBeachList>(R, EBayUILayer::Menu); return L ? L->GetRowButton(0) : nullptr; }));
+		S.Add(UntilNewWorld(TEXT("SaveLoads"), Old, [](FBayUIScriptRun& R) { return UISub(R) && UISub(R)->GetSimSource() && Hud(R) && R.World->GetSubsystem<USandWavesSubsystem>(); }));
+		S.Add([St, SW](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 3) { return false; }
+			const USandWavesSubsystem* W = SW(R);
+			const FBayLoadInfo& I = W->GetLoadInfo();
+			const UBaySession* Ses = UBaySession::Get(R.World);
+			double Dug, P; float Wt; W->GetToolTotals(Dug, P, Wt);
+			const bool bOk = I.bApplied && I.Id == St->Id && I.EnvBefore == 0.0 && I.GridBefore == 0.f && I.SimTimeAfter == (float)St->H.SimTime && (float)Dug == (float)St->Dug && W->GetHandM3() == St->Hand
+				&& W->UndoDepth() == 0 && W->RedoDepth() == 0 && Ses->GetCurrentBeachId() == St->Id && Ses->GetBeachArgs() == TEXT("-nest -sandwaves");
+			R.Check(TEXT("SaveLoadApplied"), bOk, FString::Printf(TEXT("적용 %d (Tick %d · 읽기 %.0f ms) · 적용 전 시계 %.4f · 격자 %.4f · 적용 직후 시뮬 %.4f (파일 %.4f) · 파냄 %.4f L (저장 %.4f) · 손 %.4f L (저장 %.4f) · 되돌리기 %d/%d · id %s · 인자 '%s' %s"),
+				I.bApplied, I.FrameApplied, I.ReadMs, I.EnvBefore, I.GridBefore, I.SimTimeAfter, St->H.SimTime, Dug * 1e3, St->Dug * 1e3, W->GetHandM3() * 1e3f, St->Hand * 1e3f, W->UndoDepth(), W->RedoDepth(), *Ses->GetCurrentBeachId(), *Ses->GetBeachArgs(), *I.Err));
+			return true;
+		});
+		S.Add([St, SW](FBayUIScriptRun& R)
+		{
+			if (R.StepTime() < 2.0) { return false; }
+			FBayHudData H; SW(R)->GetHudData(H);
+			const FBayLoadInfo& I = SW(R)->GetLoadInfo();
+			R.Check(TEXT("SaveLoadResumes"), H.SimTime > I.SimTimeAfter + 0.5f && H.SimTime < I.SimTimeAfter + 30.f && !UISub(R)->IsBlocking(), FString::Printf(TEXT("시뮬 %.3f → %.3f s"), I.SimTimeAfter, H.SimTime));
+			R.Shot(TEXT("save_loaded"));
+			return true;
+		});
+		S.Add(Wait(3));
+	}
+
 	struct FBayUIScenario { const TCHAR* Name; void (*Build)(TArray<FBayUIStep>&); };
 	/** 시나리오 표 — 뒤 Task 가 hud · wheel · pause · title 을 더한다 */
 	const FBayUIScenario GScenarios[] = {
@@ -1407,6 +1610,7 @@ namespace
 		{ TEXT("flagtitle"), &BuildFlagTitle },
 		{ TEXT("state"), &BuildState },
 		{ TEXT("undo"), &BuildUndo },
+		{ TEXT("save"), &BuildSave },
 	};
 }
 
@@ -1421,6 +1625,14 @@ bool UBayUIScriptSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 void UBayUIScriptSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+	// ui-02 t4: 시험은 사용자 저장을 건드리지 않는다 — -savedir= 가 없으면 빈 임시 폴더 (맵 · 타이틀보다 먼저), 끝나면 지움
+	FString SaveDir;
+	if (!FParse::Value(FCommandLine::Get(), TEXT("savedir="), SaveDir))
+	{
+		const FString Tmp = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UITestSaves"), FGuid::NewGuid().ToString()));
+		BaySaveFiles::SetDirOverride(Tmp);
+		Run.Cleanup.Add([Tmp]() { BaySaveFiles::SetDirOverride(FString()); IFileManager::Get().DeleteDirectory(*Tmp, false, true); });
+	}
 	MapHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &UBayUIScriptSubsystem::OnPostLoadMap);
 }
 
@@ -1428,6 +1640,7 @@ void UBayUIScriptSubsystem::OnPostLoadMap(UWorld* World)
 {
 	if (!World || World->GetGameInstance() != GetGameInstance() || !World->IsGameWorld()) { return; }
 	Run.World = World;
+	++Run.MapLoads;
 	if (!bStarted) { Start(*World); }
 }
 

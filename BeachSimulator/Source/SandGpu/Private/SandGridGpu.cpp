@@ -1894,6 +1894,7 @@ namespace
 	bool ReadStHead(const TArray<uint8>& In, FStHead& H, FString& Err)
 	{
 		FMemoryReader Ar(In);
+		Ar.GetArchiveState().ArMaxSerializeSize = 256;   // ui-02 t4: 깨진 묶음 (파일) 의 이름 길이로 큰 할당을 하지 않게 — 버퍼 이름은 짧다
 		uint32 Magic = 0; int32 Ver = 0, NumBuf = 0, NumCpu = 0;
 		Ar << Magic << Ver;
 		if (Ar.IsError() || Magic != GStMagic) { Err = TEXT("격자 상태 묶음이 아님"); return false; }
@@ -2069,7 +2070,9 @@ ESandStatePoll FSandGridGpu::PollState(TArray<uint8>& Out)
 	{
 		if (!S->bDlStBusy) { return; }
 		for (const TUniquePtr<FRHIGPUBufferReadback>& R : S->DlSt) { if (!R->IsReady()) { return; } }   // 기다리지 않음 — 다음 Poll 에서
+		const double T0 = FPlatformTime::Seconds();
 		TArray<uint8> Buf = MoveTemp(S->DlStHead);
+		{ int64 Sum = Buf.Num(); for (uint32 B : S->DlStBytes) { Sum += B; } Buf.Reserve((int32)Sum); }   // ui-02 t4: 한 번에 잡음 (버퍼마다 다시 잡고 옮기지 않게)
 		bool bFail = false;
 		const bool bForceFail = CVarSandGridStateFailTest.GetValueOnRenderThread() != 0;   // 시험용: Lock 실패 경로
 		for (int32 e = 0; e < S->DlSt.Num(); ++e)
@@ -2086,6 +2089,7 @@ ESandStatePoll FSandGridGpu::PollState(TArray<uint8>& Out)
 			S->DlSt[e]->Unlock();
 		}
 		S->DlSt.Reset(); S->DlStBytes.Reset(); S->DlStHead.Reset(); S->bDlStBusy = false;
+		UE_LOG(LogTemp, Display, TEXT("SandGrid PollState: 묶음 %.1f MB 복사 %.1f ms (렌더 스레드)"), Buf.Num() / 1048576.0, (FPlatformTime::Seconds() - T0) * 1e3);
 		FScopeLock Lk(&S->StLock);
 		if (bFail) { Buf.Reset(); }
 		S->StReady = MoveTemp(Buf); S->bStReady = true; S->bStFailed = bFail;
@@ -2176,4 +2180,14 @@ TConstArrayView<uint8> FSandGridGpu::StateBuffer(const TArray<uint8>& In, const 
 		Off += H.Bytes[e];
 	}
 	return {};
+}
+
+uint32 FSandGridGpu::StateLayoutHash()
+{
+	// ui-02 t4: 조건 버퍼를 다 켠 1×1 격자의 표 (이름 · 바이트) — 칸 수는 지문의 격자 크기가 따로 본다
+	FSandGridGpuInit P; P.NX = 1; P.NY = 1; P.bDispersive = true; P.bTke = true; P.bSus = true; P.bGround = true; P.bWetDry = true;
+	TArray<FState::FSnapEntry> L; FState::SnapList(P, L);
+	uint32 H = FCrc::MemCrc32(&GStVersion, sizeof(GStVersion));
+	for (const FState::FSnapEntry& E : L) { H = FCrc::StrCrc32(E.D->Name, H); H = FCrc::MemCrc32(&E.Bytes, sizeof(E.Bytes), H); }
+	return H;
 }

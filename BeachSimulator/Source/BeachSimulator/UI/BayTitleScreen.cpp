@@ -1,5 +1,8 @@
 #include "BayTitleScreen.h"
 #include "BaySession.h"
+#include "BaySaveFiles.h"
+#include "BayBeachList.h"
+#include "BayNewBeach.h"
 #include "BaySettingsScreen.h"
 #include "BayUISubsystem.h"
 #include "Blueprint/WidgetTree.h"
@@ -21,6 +24,12 @@ UWidget* UBayTitleScreen::NativeGetDesiredFocusTarget() const
 	return Items[(int32)EBayTitleItem::NewBeach];
 }
 
+void UBayTitleScreen::NativeOnActivated()
+{
+	Super::NativeOnActivated();
+	if (UBayButton* C = Items[(int32)EBayTitleItem::Continue]) { C->SetIsEnabled(BaySaveFiles::HasAny()); }
+}
+
 void UBayTitleScreen::BuildTree()
 {
 	// bIsBackHandler 꺼짐 (기본) — Esc · B 로 타이틀이 닫히지 않는다
@@ -32,7 +41,7 @@ void UBayTitleScreen::BuildTree()
 	struct FItem { FText Label; bool bEnabled; };
 	const FItem Defs[(int32)EBayTitleItem::Count] = {
 		{ LOCTEXT("TitleNewBeach", "새 해변"), true },
-		{ LOCTEXT("TitleContinue", "이어하기"), false },   // ui-02 (저장)
+		{ LOCTEXT("TitleContinue", "이어하기"), BaySaveFiles::HasAny() },   // ui-02 t4: 저장이 하나 이상
 		{ LOCTEXT("TitleSettings", "설정"), true },
 		{ LOCTEXT("TitleQuit", "종료"), true },
 	};
@@ -42,7 +51,10 @@ void UBayTitleScreen::BuildTree()
 		switch ((EBayTitleItem)k)
 		{
 		case EBayTitleItem::NewBeach:
-			Click = [this]() { if (UBaySession* S = UBaySession::Get(this)) { S->StartDefaultBeach(); } };
+			Click = [this]() { if (UBayUISubsystem* Sub = UBayUISubsystem::Get(this)) { Sub->Push(EBayUILayer::Menu, UBayNewBeach::StaticClass()); } };   // ui-02 t4: 이름 · 시작
+			break;
+		case EBayTitleItem::Continue:
+			Click = [this]() { if (UBayUISubsystem* Sub = UBayUISubsystem::Get(this)) { Sub->Push(EBayUILayer::Menu, UBayBeachList::StaticClass()); } };   // ui-02 t4: 해변 목록
 			break;
 		case EBayTitleItem::Settings:
 			Click = [this]() { if (UBayUISubsystem* Sub = UBayUISubsystem::Get(this)) { Sub->Push(EBayUILayer::Menu, UBaySettingsScreen::StaticClass()); } };   // 같은 Menu 층 위로 — 닫으면 타이틀

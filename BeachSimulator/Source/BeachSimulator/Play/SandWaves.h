@@ -44,6 +44,18 @@ struct FSwashZone
 	float Update(const TArray<float>& W, const TArray<float>& BCellV, int32 NX, int32 NY, float Dx, float T);
 };
 
+/** ui-02 t4 불러오기 기록 (시험 · 로그) */
+struct FBayLoadInfo
+{
+	bool bTried = false, bApplied = false;
+	FString Id, Err;
+	double EnvBefore = -1.0;     // 적용 직전 환경 시계 — 0 이면 기본 장면이 한 번도 안 흘렀다
+	float GridBefore = -1.f;     // 적용 직전 격자 시각 (readback) — 0 이면 Advance 전
+	float SimTimeAfter = -1.f;   // 적용 직후 HUD 시각 (= 파일 격자 시각)
+	double ReadMs = 0.0;         // 파일 읽기 (OnWorldBeginPlay — 맵 불러오는 중)
+	int32 FrameApplied = -1;     // 적용한 Tick 번호 (1 = 첫 Tick)
+};
+
 UCLASS()
 class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource
 {
@@ -74,6 +86,8 @@ public:
 	virtual int32 UndoDepth() const override { return UndoRing.UndoDepth(); }
 	virtual int32 RedoDepth() const override { return UndoRing.RedoDepth(); }
 	virtual int32 UndoMaxDepth() const override { return UndoRing.MaxDepth(); }
+	/** ui-02 t4 시험용: 불러오기 기록 */
+	const FBayLoadInfo& GetLoadInfo() const { return LoadInfo; }
 
 private:
 	bool Tick(float DeltaTime);
@@ -183,6 +197,11 @@ private:
 	bool bToolHeld = false, bStrokeCaptured = false;
 	FText UndoNoteText; int32 UndoNoteSerial = 0;
 	FDelegateHandle ClientJoinedHandle;
+	// ui-02 t4 불러오기: OnWorldBeginPlay 끝에서 세션 PendingLoadId 파일을 읽어 두고 (맵 불러오는 중), 첫 Tick 의 Advance 전에 적용 (기본 장면은 한 프레임도 안 흐름)
+	void BeginPendingLoad();
+	void ApplyPendingLoad();
+	TSharedPtr<FBayBeachState> PendingLoad;
+	FBayLoadInfo LoadInfo;
 	// mp-01 멀티 (-mploop · -mphost · -mpjoin 일 때만). 격자보다 뒤에 선언 → 먼저 사라진다
 	TUniquePtr<FSandNetSession> Net;
 };

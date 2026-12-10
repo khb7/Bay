@@ -24,6 +24,9 @@ struct FBayBeachState
 };
 FArchive& operator<<(FArchive& Ar, FBayBeachState& S);
 
+/** FString << 와 같은 바이트. 읽을 때 길이 값을 먼저 보고 MaxChars · 남은 바이트를 넘으면 오류 (할당 · 엔진 오류 로그 없이) — ui-02 t4 */
+void BaySerializeBoundedString(FArchive& Ar, FString& S, int32 MaxChars);
+
 /** 진행 중인 뜨기 — 요청 순간의 시계 · 크기 · 인자가 State 에 들어가고, 격자 묶음은 Poll 에서 */
 struct FBayStateRequest
 {

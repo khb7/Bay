@@ -88,6 +88,17 @@ void UBayUISubsystem::Confirm(const FText& Message, TFunction<void(bool)> Done)
 	C->Setup(Message, MoveTemp(Done));
 }
 
+void UBayUISubsystem::Confirm3(const FText& Message, const FText& YesLabel, const FText& AltLabel, const FText& NoLabel, bool bYesEnabled, TFunction<void(EBayConfirmChoice)> Done)
+{
+	UBayConfirm* C = Cast<UBayConfirm>(Push(EBayUILayer::Modal, UBayConfirm::StaticClass()));
+	if (!C)
+	{
+		if (Done) { Done(EBayConfirmChoice::No); }
+		return;
+	}
+	C->Setup3(Message, YesLabel, AltLabel, NoLabel, bYesEnabled, MoveTemp(Done));
+}
+
 bool UBayUISubsystem::Tick(float DeltaTime)
 {
 	UpdateBlocking();
