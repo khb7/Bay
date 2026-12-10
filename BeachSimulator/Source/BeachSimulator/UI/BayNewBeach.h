@@ -28,6 +28,9 @@ protected:
 	virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
 
 private:
+	/** ui-02 t5 (R6): 이름 상자 글자 상한 (BayMaxBeachName) — 넘으면 잘라 다시 넣음 */
+	UFUNCTION() void OnNameChanged(const FText& Text);
+
 	UPROPERTY() TObjectPtr<UEditableTextBox> NameBox = nullptr;
 	UPROPERTY() TObjectPtr<UBayButton> Start = nullptr;
 	UPROPERTY() TObjectPtr<UBayButton> Region = nullptr;

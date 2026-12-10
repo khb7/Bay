@@ -33,7 +33,8 @@ void UBaySession::StartNewBeach(const FString& Name)
 	bDecided = true;
 	PendingLoadId.Reset();
 	CurrentBeachId = BaySaveFiles::NewId();   // 파일은 첫 저장 때
-	CurrentName = Name.TrimStartAndEnd().IsEmpty() ? BaySaveFiles::DefaultName() : Name.TrimStartAndEnd();
+	CurrentName = BayClampBeachName(Name);   // ui-02 t5 (R6): 64 글자 상한
+	if (CurrentName.IsEmpty()) { CurrentName = BaySaveFiles::DefaultName(); }
 	UE_LOG(LogBaySession, Display, TEXT("ui-02 새 해변 '%s' (id %s)"), *CurrentName, *CurrentBeachId);
 	ReopenMap();
 }

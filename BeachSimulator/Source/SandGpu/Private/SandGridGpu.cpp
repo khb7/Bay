@@ -2070,7 +2070,6 @@ ESandStatePoll FSandGridGpu::PollState(TArray<uint8>& Out)
 	{
 		if (!S->bDlStBusy) { return; }
 		for (const TUniquePtr<FRHIGPUBufferReadback>& R : S->DlSt) { if (!R->IsReady()) { return; } }   // 기다리지 않음 — 다음 Poll 에서
-		const double T0 = FPlatformTime::Seconds();
 		TArray<uint8> Buf = MoveTemp(S->DlStHead);
 		{ int64 Sum = Buf.Num(); for (uint32 B : S->DlStBytes) { Sum += B; } Buf.Reserve((int32)Sum); }   // ui-02 t4: 한 번에 잡음 (버퍼마다 다시 잡고 옮기지 않게)
 		bool bFail = false;
@@ -2089,7 +2088,6 @@ ESandStatePoll FSandGridGpu::PollState(TArray<uint8>& Out)
 			S->DlSt[e]->Unlock();
 		}
 		S->DlSt.Reset(); S->DlStBytes.Reset(); S->DlStHead.Reset(); S->bDlStBusy = false;
-		UE_LOG(LogTemp, Display, TEXT("SandGrid PollState: 묶음 %.1f MB 복사 %.1f ms (렌더 스레드)"), Buf.Num() / 1048576.0, (FPlatformTime::Seconds() - T0) * 1e3);
 		FScopeLock Lk(&S->StLock);
 		if (bFail) { Buf.Reset(); }
 		S->StReady = MoveTemp(Buf); S->bStReady = true; S->bStFailed = bFail;

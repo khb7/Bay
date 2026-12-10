@@ -1461,7 +1461,15 @@ namespace
 		S.Add([St, SW](FBayUIScriptRun& R)
 		{
 			if (!SW(R) || !UISub(R) || !UISub(R)->HasRoot()) { R.Check(TEXT("SaveSetup"), false, TEXT("-sandwaves · UI 루트 없음")); R.bStop = true; return true; }
-			R.Check(TEXT("SaveSetup"), BaySaveFiles::List().Num() == 0, FString::Printf(TEXT("임시 저장 폴더 '%s' · %d 개"), *BaySaveFiles::Dir(), BaySaveFiles::List().Num()));
+			R.Check(TEXT("SaveSetup"), !BaySaveFiles::HasAny(), FString::Printf(TEXT("임시 저장 폴더 '%s' · 저장 있음 %d"), *BaySaveFiles::Dir(), BaySaveFiles::HasAny()));
+			// ui-02 t5 (R6): 이미 저장이 하나 있는 폴더 (사용자와 같은 상황) — 플래그 실행의 첫 저장이 기본 이름을 지을 때 목록 판정 (장면 만들기) 을 안 돌리는지 SaveNoHitch 가 본다.
+			//   목록을 미리 부르지 않는다 (지문 캐시를 데우지 않게). SaveWritten 앞에서 지움
+			{
+				FBayBeachState Seed; Seed.Args = BayNormalizeBeachArgs(UBaySession::DefaultBeachArgs);
+				FBaySaveHeader Sh; Sh.Name = TEXT("씨앗"); Sh.LastPlayedUtc = FDateTime(2026, 1, 1);
+				FString E;
+				if (!BaySaveFiles::Write(TEXT("seed"), Sh, Seed, E)) { R.Check(TEXT("SaveSetup"), false, TEXT("씨앗 저장 못 씀: ") + E); }
+			}
 			const FVector2D V = ViewSize(R);
 			St->Px = FVector2D(FMath::RoundToDouble(V.X * 0.5), FMath::RoundToDouble(V.Y * 0.5));
 			BayUIInject::MouseMove(St->Px);
@@ -1486,14 +1494,23 @@ namespace
 			St->Serial0 = UBaySession::Get(R.World)->GetSaveSerial();
 			return true;
 		});
-		S.Add(Click(TEXT("ClickSave"), [](FBayUIScriptRun& R) -> UWidget* { const UBayPauseMenu* M = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu); return M ? M->GetItem(EBayPauseItem::Save) : nullptr; }));
+		{
+			// ui-02 t5 (R6): 클릭 단계 안에서도 잰다 — 단추가 눌리는 프레임 (마우스 뗌 → SaveNow) 의 벽 시간은 이 단계 안 다음 틱에 보인다 (단계는 뗀 뒤 2 프레임 더 감)
+			FBayUIStep C = Click(TEXT("ClickSave"), [](FBayUIScriptRun& R) -> UWidget* { const UBayPauseMenu* M = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu); return M ? M->GetItem(EBayPauseItem::Save) : nullptr; });
+			S.Add([St, C](FBayUIScriptRun& R)
+			{
+				if (R.StepFrame > 0) { St->MaxDt = FMath::Max(St->MaxDt, (float)R.WallDt); St->SumDt += (float)R.WallDt; ++St->Frames; }
+				if (R.StepFrame > 0 && R.WallDt > 0.03) { UE_LOG(LogTemp, Display, TEXT("ui-02 클릭 단계 긴 프레임 %.1f ms (단계 프레임 %d · 엔진 프레임 %llu)"), R.WallDt * 1e3, R.StepFrame, GFrameCounter); }
+				return C(R);
+			});
+		}
 		// 저장 끝까지 — 그동안 프레임 시간 (끊김) 과 HUD 표시
 		S.Add([St](FBayUIScriptRun& R)
 		{
 			const UBaySession* Ses = UBaySession::Get(R.World);
-			const float Dt = FApp::GetDeltaTime();
-			if (R.StepFrame > 0) { St->MaxDt = FMath::Max(St->MaxDt, Dt); St->SumDt += Dt; ++St->Frames; }
-			if (R.StepFrame > 0 && Dt > 0.05f) { UE_LOG(LogTemp, Display, TEXT("ui-02 저장 중 긴 프레임 %.1f ms (단계 프레임 %d · 엔진 프레임 %llu)"), Dt * 1e3f, R.StepFrame, GFrameCounter); }
+			const float Dt = (float)R.WallDt;   // 벽 시간 (FApp::GetDeltaTime 은 한 프레임 끊김 88 ms 를 못 봤음)
+			St->MaxDt = FMath::Max(St->MaxDt, Dt); St->SumDt += Dt; ++St->Frames;
+			if (Dt > 0.03f) { UE_LOG(LogTemp, Display, TEXT("ui-02 저장 중 긴 프레임 %.1f ms (단계 프레임 %d · 엔진 프레임 %llu)"), Dt * 1e3f, R.StepFrame, GFrameCounter); }
 			if (R.StepFrame == 2) { const UBayHud* H = Hud(R); R.Check(TEXT("SaveHudMark"), H && Ses->IsSaving() && H->GetSaveMark().ToString() == TEXT("저장 중…"), FString::Printf(TEXT("저장 중 %d · 표시 '%s'"), Ses->IsSaving(), H ? *H->GetSaveMark().ToString() : TEXT("HUD 없음"))); }   // 스크린샷은 저장 뒤 (엔진 스크린샷 자체가 ~0.4 s 끊김 — 측정과 겹치지 않게)
 			if (Ses->GetSaveSerial() != St->Serial0) { return true; }
 			if (R.StepTime() < 60.0) { return false; }
@@ -1505,6 +1522,7 @@ namespace
 		{
 			if (R.StepFrame < 2) { return false; }
 			const UBaySession* Ses = UBaySession::Get(R.World);
+			BaySaveFiles::Delete(TEXT("seed"));
 			const TArray<FBaySaveHeader> L = BaySaveFiles::List();
 			if (L.Num() == 1) { St->H = L[0]; St->Id = L[0].Id; }
 			FBayHudData H; SW(R)->GetHudData(H);
@@ -1514,7 +1532,7 @@ namespace
 			R.Check(TEXT("SaveWritten"), bOk, FString::Printf(TEXT("성공 %d '%s' · 목록 %d · 열림 %d '%s' · 이름 '%s' · 인자 '%s' · 썸네일 %d B · 파일 시뮬 %.3f s (멈춘 HUD %.3f → 지금 %.3f) · 표시 '%s' · 걸림 %.0f ms"),
 				Ses->GetLastSaveOk(), *Ses->GetLastSaveNote().ToString(), L.Num(), L.Num() && L[0].bLoadable, L.Num() ? *L[0].WhyNot.ToString() : TEXT(""), L.Num() ? *L[0].Name : TEXT(""), L.Num() ? *L[0].Args : TEXT(""),
 				L.Num() ? L[0].ThumbPng.Num() : 0, L.Num() ? L[0].SimTime : -1.0, St->HudT, H.SimTime, Hd ? *Hd->GetSaveMark().ToString() : TEXT(""), Ses->GetLastSaveSec() * 1e3));
-			R.Check(TEXT("SaveNoHitch"), St->MaxDt < 0.1f, FString::Printf(TEXT("저장 중 %d 프레임 · 평균 %.1f ms · 최대 %.1f ms"), St->Frames, St->Frames ? St->SumDt / St->Frames * 1e3f : 0.f, St->MaxDt * 1e3f));
+			R.Check(TEXT("SaveNoHitch"), St->MaxDt <= 0.05f, FString::Printf(TEXT("저장 중 %d 프레임 (클릭 프레임 포함) · 평균 %.1f ms · 최대 %.1f ms (≤ 50)"), St->Frames, St->Frames ? St->SumDt / St->Frames * 1e3f : 0.f, St->MaxDt * 1e3f));
 			R.Shot(TEXT("saved"));
 			if (!R.ShotDir.IsEmpty() && L.Num() == 1) { FFileHelper::SaveArrayToFile(L[0].ThumbPng, *FPaths::Combine(R.ShotDir, TEXT("save_thumb.png"))); }
 			// 제자리 적용 (파일에서 읽은 상태) — 불러오기는 되돌리기 단계가 아님: 고리 비움
@@ -1696,6 +1714,7 @@ bool UBayUIScriptSubsystem::Tick(float DeltaTime)
 		return true;
 	}
 	Run.World = GetGameInstance()->GetWorld();   // 맵을 다시 열면 새 월드
+	{ const double Now = FPlatformTime::Seconds(); Run.WallDt = Run.LastWall > 0.0 ? Now - Run.LastWall : 0.0; Run.LastWall = Now; }
 	if (StepIdx >= Steps.Num()) { Finish(); return true; }
 	if (Run.bStop) { Finish(); return true; }
 	if (Run.StepTime() > Run.StepLimit)

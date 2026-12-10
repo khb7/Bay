@@ -17,6 +17,7 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
+#include "Misc/ScopeExit.h"
 #include "RHIGPUReadback.h"
 #include "RenderingThread.h"
 #include "TextureResource.h"
@@ -30,6 +31,15 @@ DEFINE_LOG_CATEGORY_STATIC(LogBaySave, Log, All);
 namespace
 {
 	FString GDirOverride;
+	int32 GSceneBuilds = 0;   // ExpectedFingerprint 가 장면을 만든 횟수 (시험)
+	// 기대 지문 캐시 (인자 → 지문) — ExpectedFingerprint · PrimeExpectedFingerprint
+	TMap<FString, FString> GFpCache;
+	FCriticalSection GFpLock;
+	// ui-02 t5 (R6): 지금 쓰는 중인 id (일꾼 스레드) — List 가 그 .tmp 를 찌꺼기로 지우지 않게
+	TSet<FString> GInFlight;
+	FCriticalSection GInFlightLock;
+	bool IsInFlight(const FString& Id) { FScopeLock L(&GInFlightLock); return GInFlight.Contains(Id); }
+	void SetInFlight(const FString& Id, bool b) { FScopeLock L(&GInFlightLock); if (b) { GInFlight.Add(Id); } else { GInFlight.Remove(Id); } }
 	BaySaveFiles::ETestFail GTestFail = BaySaveFiles::ETestFail::None;
 	constexpr int32 MaxHeadString = 4096;            // 머리 글 (지문 · 인자 · 이름) 상한 (글자)
 	constexpr int32 MaxThumbBytes = 4 * 1024 * 1024; // 썸네일 PNG 상한
@@ -144,10 +154,26 @@ namespace BaySaveFiles
 		return Out.Array();
 	}
 
+	/** ui-02 t5 (R6): 짝 (.bay · .bak) 없는 .tmp — 첫 저장 도중 꺼진 찌꺼기. 지금 쓰는 중인 id 는 둔다 */
+	static void DeleteOrphanTmps()
+	{
+		TArray<FString> Files;
+		IFileManager& FM = IFileManager::Get();
+		FM.FindFiles(Files, *FPaths::Combine(Dir(), TEXT("*.bay.tmp")), true, false);
+		for (const FString& F : Files)
+		{
+			const FString Id = F.LeftChop(8);
+			if (Id.IsEmpty() || IsInFlight(Id) || FM.FileExists(*PathOf(Id, TEXT(".bay"))) || FM.FileExists(*PathOf(Id, TEXT(".bay.bak")))) { continue; }
+			const bool bDel = FM.Delete(*PathOf(Id, TEXT(".bay.tmp")), false, true, true);
+			UE_LOG(LogBaySave, Warning, TEXT("ui-02 저장 %s: 짝 없는 .tmp (쓰다 꺼진 첫 저장) %s"), *Id, bDel ? TEXT("지움") : TEXT("못 지움"));
+		}
+	}
+
 	bool HasAny() { return Ids().Num() > 0; }
 
 	TArray<FBaySaveHeader> List()
 	{
+		DeleteOrphanTmps();
 		TArray<FBaySaveHeader> Out;
 		for (const FString& Id : Ids())
 		{
@@ -177,6 +203,8 @@ namespace BaySaveFiles
 	bool Write(const FString& Id, const FBaySaveHeader& HeaderIn, const FBayBeachState& State, FString& OutErr)
 	{
 		if (Id.IsEmpty()) { OutErr = TEXT("id 없음"); return false; }
+		SetInFlight(Id, true);
+		ON_SCOPE_EXIT { SetInFlight(Id, false); };
 		FBaySaveHeader H = HeaderIn;
 		H.Id = Id;
 		H.Args = State.Args;
@@ -279,17 +307,16 @@ namespace BaySaveFiles
 
 	FString ExpectedFingerprint(const FString& NormArgs)
 	{
-		// 장면을 만드는 함수 그대로 (게임 OnWorldBeginPlay 와 같은 BuildWaveScene) — 인자마다 한 번
-		static TMap<FString, FString> Cache;
-		static FCriticalSection Lock;
-		FScopeLock L(&Lock);
-		if (const FString* F = Cache.Find(NormArgs)) { return *F; }
+		// 장면을 만드는 함수 그대로 (게임 OnWorldBeginPlay 와 같은 BuildWaveScene) — 인자마다 한 번 (게임은 OnWorldBeginPlay 가 미리 채움)
+		FScopeLock L(&GFpLock);
+		if (const FString* F = GFpCache.Find(NormArgs)) { return *F; }
 		const double T0 = FPlatformTime::Seconds();
 		FWaveScene Sc;
 		BuildWaveScene(*NormArgs, Sc);
+		++GSceneBuilds;
 		const FString F = FingerprintOf(Sc.NX, Sc.NY, Sc.bNest ? Sc.GO.NX : 0, Sc.bNest ? Sc.GO.NY : 0, NormArgs);
 		UE_LOG(LogBaySave, Display, TEXT("ui-02 저장 지문 '%s' (장면 만들기 %.1f ms)"), *F, (FPlatformTime::Seconds() - T0) * 1e3);
-		Cache.Add(NormArgs, F);
+		GFpCache.Add(NormArgs, F);
 		return F;
 	}
 
@@ -306,16 +333,43 @@ namespace BaySaveFiles
 		return FDateTime::UtcNow().ToString(TEXT("%Y%m%d-%H%M%S")) + TEXT("-") + FGuid::NewGuid().ToString(EGuidFormats::Digits).Left(8);
 	}
 
+	void PrimeExpectedFingerprint(const FString& NormArgs, int32 NX, int32 NY, int32 OuterNX, int32 OuterNY)
+	{
+		// 같은 인자로 BuildWaveScene 이 낼 격자 크기 (OnWorldBeginPlay 가 방금 그 장면을 만들었다) — 이미 있으면 그대로
+		FScopeLock L(&GFpLock);
+		if (!GFpCache.Contains(NormArgs)) { GFpCache.Add(NormArgs, FingerprintOf(NX, NY, OuterNX, OuterNY, NormArgs)); }
+	}
+	int32 NumSceneBuilds() { return GSceneBuilds; }
+	void TestSetInFlight(const FString& Id, bool bInFlight) { SetInFlight(Id, bInFlight); }
+
 	FString DefaultName()
 	{
+		// 머리만 (.bay → .bak) — 지문 판정 (CheckLoadable → 장면 만들기 88 ms) 은 이름에 필요 없다. 게임 중 첫 저장 · 자동 저장이 부름
 		TSet<FString> Used;
-		for (const FBaySaveHeader& H : List()) { Used.Add(H.Name); }
+		for (const FString& Id : Ids())
+		{
+			FBaySaveHeader H; FString E;
+			if (ReadHeader(Id, H, E)) { Used.Add(H.Name); }
+		}
 		for (int32 N = 1;; ++N)
 		{
 			const FString S = FText::Format(LOCTEXT("DefaultBeachName", "해변 {0}"), FText::AsNumber(N)).ToString();
 			if (!Used.Contains(S)) { return S; }
 		}
 	}
+}
+
+FString BayClampBeachName(const FString& Name)
+{
+	FString S = Name.TrimStartAndEnd();
+	if (S.Len() > BayMaxBeachName)
+	{
+		int32 N = BayMaxBeachName;
+		if (S[N - 1] >= 0xD800 && S[N - 1] <= 0xDBFF) { --N; }   // 서로게이트 짝의 앞 반만 남기지 않음
+		S.LeftInline(N);
+		S.TrimEndInline();
+	}
+	return S;
 }
 
 // ---- R5 실행 인자 정규화 ----
@@ -336,6 +390,7 @@ FString BayNormalizeBeachArgs(const TCHAR* Cmd)
 		TEXT("tidetest"), TEXT("wavesecs"), TEXT("wavetag"),
 	};
 	TArray<FString> Keep;
+	TSet<FString> Seen;   // ui-02 t5 (R6): 키마다 첫 것만 — FParse::Value · Param 이 읽는 것은 첫 값 (정렬이 뒤 값을 앞에 세우면 뜻이 바뀜)
 	const TCHAR* P = Cmd ? Cmd : TEXT("");
 	FString Tok;
 	while (FParse::Token(P, Tok, false))
@@ -350,7 +405,10 @@ FString BayNormalizeBeachArgs(const TCHAR* Cmd)
 		bool bDrop = false;
 		for (const TCHAR* D : Drop) { if (Key == D) { bDrop = true; break; } }
 		if (bDrop) { continue; }
-		Keep.AddUnique(TEXT("-") + Key + Val);
+		bool bSeen = false;
+		Seen.Add(bHasVal ? Key + TEXT("=") : Key, &bSeen);   // -tide (Param) 와 -tide=3 (Value) 은 읽는 길이 달라 따로 본다
+		if (bSeen) { continue; }
+		Keep.Add(TEXT("-") + Key + Val);
 	}
 	Keep.Sort();
 	return FString::Join(Keep, TEXT(" "));

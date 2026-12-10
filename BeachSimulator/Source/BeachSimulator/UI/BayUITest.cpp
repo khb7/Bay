@@ -345,6 +345,10 @@ namespace BayUITest
 			{ TEXT("-sandwaves -nest -nest -mphost -mpjoin=127.0.0.1 -savedir=C:/t -t6profile -abcvar=r.X -wavetooltest"), TEXT("-nest -sandwaves") },
 			{ TEXT("-sandwaves -sus -wavecells=640 -futureflag"), TEXT("-futureflag -sandwaves -sus -wavecells=640") },   // 모르는 플래그는 남김 (다른 해변으로 봄 — 안전한 쪽)
 			{ TEXT(""), TEXT("") },
+			// ui-02 t5 (R6): 같은 키가 여럿이면 첫 값 (FParse::Value 가 읽는 값) 만 — 정렬이 다른 값을 앞에 세우지 않게
+			{ TEXT("-sandwaves -nest -waveseed=2 -waveseed=1"), TEXT("-nest -sandwaves -waveseed=2") },
+			{ TEXT("-sandwaves -WaveSeed=9 -nest -waveseed=1 -tidea=0.5 -tidea=0.1"), TEXT("-nest -sandwaves -tidea=0.5 -waveseed=9") },
+			{ TEXT("-sandwaves -tide -tide=3 -Tide=4 -tide"), TEXT("-sandwaves -tide -tide=3") },   // 값 없는 -tide (Param) 와 -tide= (Value) 는 따로
 		};
 		FString Why;
 		for (const FCase& C : Cases)
@@ -352,6 +356,17 @@ namespace BayUITest
 			const FString Got = BayNormalizeBeachArgs(C.In);
 			if (Got != C.Want) { Why += FString::Printf(TEXT("['%s' → '%s' (기대 '%s')] "), C.In, *Got, C.Want); }
 			if (BayNormalizeBeachArgs(*Got) != Got) { Why += FString::Printf(TEXT("[두 번 '%s'] "), *Got); }
+			// 뜻 보존: 장면이 읽는 값 (FParse::Value · 첫 값) 이 정규화 전후 같음
+			for (const TCHAR* K : { TEXT("waveseed="), TEXT("tidea="), TEXT("wavecells="), TEXT("tide=") })
+			{
+				FString A, B;
+				const bool bA = FParse::Value(C.In, K, A), bB = FParse::Value(*Got, K, B);
+				if (bA != bB || A != B) { Why += FString::Printf(TEXT("['%s' %s '%s' → '%s'] "), C.In, K, *A, *B); }
+			}
+			for (const TCHAR* K : { TEXT("tide"), TEXT("nest"), TEXT("sus") })
+			{
+				if (FParse::Param(C.In, K) != FParse::Param(*Got, K)) { Why += FString::Printf(TEXT("['%s' -%s %d → %d] "), C.In, K, FParse::Param(C.In, K), FParse::Param(*Got, K)); }
+			}
 		}
 		Report(TEXT("BeachArgsNormalize"), Why.IsEmpty(), Why);
 	}
@@ -533,6 +548,63 @@ namespace BayUITest
 		Report(TEXT("SaveWriteAtomic"), Why.IsEmpty(), Why);
 	}
 
+	/** ui-02 t5 (R6): 기본 이름은 머리만 — 목록 판정 (BuildWaveScene) 을 안 돌림. 미리 채운 지문은 장면을 안 만듦 */
+	void SaveDefaultNameNoScene()
+	{
+		FString Why, Err;
+		FBayBeachState S = FakeState(0.01f, 0);
+		S.Args = TEXT("-sandwaves -nest -uitestunique") + FGuid::NewGuid().ToString(EGuidFormats::Digits);   // 캐시에 없는 인자
+		BaySaveFiles::Write(TEXT("dn"), FakeHeader(TEXT("해변 1"), 1.0), S, Err);
+		const int32 N0 = BaySaveFiles::NumSceneBuilds();
+		const FString Name = BaySaveFiles::DefaultName();
+		const int32 N1 = BaySaveFiles::NumSceneBuilds();
+		if (Name != TEXT("해변 2") || N1 != N0) { Why += FString::Printf(TEXT("이름 '%s' · 장면 만들기 %d 번 "), *Name, N1 - N0); }
+		// 미리 채움: 그 인자의 기대 지문 = 상태의 지문, 장면 안 만듦
+		const FString Args2 = TEXT("-sandwaves -nest -uitestprime") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		BaySaveFiles::PrimeExpectedFingerprint(Args2, S.NX, S.NY, S.OuterNX, S.OuterNY);
+		FBayBeachState S2 = S; S2.Args = Args2;
+		const FString Fp = BaySaveFiles::ExpectedFingerprint(Args2);
+		const int32 N2 = BaySaveFiles::NumSceneBuilds();
+		if (Fp != BaySaveFiles::CurrentFingerprint(S2) || N2 != N1) { Why += FString::Printf(TEXT("미리 채움: 지문 '%s' (기대 '%s') · 장면 만들기 %d 번"), *Fp, *BaySaveFiles::CurrentFingerprint(S2), N2 - N1); }
+		BaySaveFiles::Delete(TEXT("dn"));
+		Report(TEXT("SaveDefaultNameNoScene"), Why.IsEmpty(), Why);
+	}
+
+	/** ui-02 t5 (R6): 짝 없는 .tmp (첫 저장 도중 꺼짐) 는 목록이 지움 — 쓰는 중인 것 · 짝 (.bak) 있는 것은 둠 */
+	void SaveOrphanTmp()
+	{
+		FString Why, Err;
+		IFileManager& FM = IFileManager::Get();
+		FFileHelper::SaveStringToFile(TEXT("반쯤"), *P(TEXT("orph"), TEXT(".bay.tmp")));
+		FFileHelper::SaveStringToFile(TEXT("쓰는 중"), *P(TEXT("busy"), TEXT(".bay.tmp")));
+		BaySaveFiles::Write(TEXT("pair"), FakeHeader(TEXT("짝"), 1.0), FakeState(0.01f, 0), Err);
+		FFileHelper::SaveStringToFile(TEXT("짝 있음"), *P(TEXT("pair"), TEXT(".bay.tmp")));
+		BaySaveFiles::TestSetInFlight(TEXT("busy"), true);
+		const TArray<FBaySaveHeader> L = BaySaveFiles::List();
+		BaySaveFiles::TestSetInFlight(TEXT("busy"), false);
+		if (FM.FileExists(*P(TEXT("orph"), TEXT(".bay.tmp")))) { Why += TEXT("짝 없는 .tmp 남음 "); }
+		if (!FM.FileExists(*P(TEXT("busy"), TEXT(".bay.tmp")))) { Why += TEXT("쓰는 중인 .tmp 지움 "); }
+		if (!FM.FileExists(*P(TEXT("pair"), TEXT(".bay.tmp")))) { Why += TEXT("짝 있는 .tmp 지움 "); }
+		if (L.Num() != 1) { Why += FString::Printf(TEXT("목록 %d 개"), L.Num()); }
+		BaySaveFiles::Delete(TEXT("busy")); BaySaveFiles::Delete(TEXT("pair")); BaySaveFiles::Delete(TEXT("orph"));
+		Report(TEXT("SaveOrphanTmp"), Why.IsEmpty(), Why);
+	}
+
+	/** ui-02 t5 (R6): 이름 상한 64 글자 · 앞뒤 공백 뗌 · 서로게이트 짝 안 가름 */
+	void BeachNameCap()
+	{
+		FString Why;
+		const FString Long = FString::ChrN(200, TEXT('가'));
+		const FString A = BayClampBeachName(TEXT("  ") + Long + TEXT("  "));
+		if (A.Len() != BayMaxBeachName || A != Long.Left(BayMaxBeachName)) { Why += FString::Printf(TEXT("긴 이름 → %d 글자 "), A.Len()); }
+		if (BayClampBeachName(TEXT("  모래성 ")) != TEXT("모래성")) { Why += FString::Printf(TEXT("공백 '%s' "), *BayClampBeachName(TEXT("  모래성 "))); }
+		// 63 글자 + 이모지 (서로게이트 2) → 63 글자 (짝을 반만 남기지 않음)
+		FString E = FString::ChrN(63, TEXT('a')); E.AppendChar((TCHAR)0xD83C); E.AppendChar((TCHAR)0xDF0A); E += TEXT("bbb");
+		const FString B = BayClampBeachName(E);
+		if (B.Len() > BayMaxBeachName || (B.Len() > 0 && (B[B.Len() - 1] >= 0xD800 && B[B.Len() - 1] <= 0xDBFF))) { Why += FString::Printf(TEXT("서로게이트 → %d 글자 · 끝 %04x "), B.Len(), B.Len() ? (int32)B[B.Len() - 1] : 0); }
+		Report(TEXT("BeachNameCap"), Why.IsEmpty(), Why);
+	}
+
 	void SaveFiles()
 	{
 		TestDir = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UITestSaves"), FGuid::NewGuid().ToString()));
@@ -543,6 +615,8 @@ namespace BayUITest
 		SaveFileFallbackBak();
 		SaveFingerprintMismatch();
 		SaveWriteAtomic();
+		SaveDefaultNameNoScene();   // ui-02 t5 (R6)
+		SaveOrphanTmp();
 		BaySaveFiles::SetTestFail(BaySaveFiles::ETestFail::None);
 		BaySaveFiles::SetDirOverride(FString());
 		IFileManager::Get().DeleteDirectory(*TestDir, false, true);   // 시험 폴더만
@@ -567,6 +641,7 @@ int32 RunBayUITest(const FString& Params)
 	BayUITest::SessionDecides();
 	BayUITest::BeachArgsNormalize();   // ui-02 t4
 	BayUITest::SaveFiles();
+	BayUITest::BeachNameCap();   // ui-02 t5 (R6)
 	if (FParse::Param(*Params, TEXT("uitestfail"))) { BayUITest::Report(TEXT("ForcedFail"), false, TEXT("-uitestfail (종료 코드 시험)")); }
 	UE_LOG(LogBayUITest, Display, TEXT("UITEST 끝: 실패 %d"), BayUITest::NFail);
 	return BayUITest::NFail > 0 ? 1 : 0;

@@ -691,6 +691,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	if (UBayUISubsystem* UI = UBayUISubsystem::Get(&World)) { UI->SetSimSource(this); }   // ui-01a t3: HUD 값
 	InitUndo();   // ui-02 t3
 	BeginPendingLoad();   // ui-02 t4
+	InitSaveHooks();   // ui-02 t5
 }
 
 void USandWavesSubsystem::GetHudData(FBayHudData& Out) const
@@ -2204,6 +2205,12 @@ void USandWavesSubsystem::BeginPendingLoad()
 	}
 	PendingLoad = S;
 	UE_LOG(LogSandWaves, Display, TEXT("ui-02 불러오기: '%s' 읽음 (%.0f ms%s · 안쪽 %.1f MB · 바깥 %.1f MB) — 첫 Tick 에 적용"), *H.Name, LoadInfo.ReadMs, H.bFromBak ? TEXT(" · .bak") : TEXT(""), S->Inner.Num() / 1048576.0, S->Outer.Num() / 1048576.0);
+}
+
+// ui-02 t5 — 저장 고리: 이 장면은 방금 BeachArgs 로 만들었으니 그 격자 크기로 기대 지문을 미리 채운다 (게임 중 목록 · 불러오기 판정이 BuildWaveScene 88 ms 를 다시 돌리지 않게)
+void USandWavesSubsystem::InitSaveHooks()
+{
+	BaySaveFiles::PrimeExpectedFingerprint(BeachArgs, NX, NY, GridOuter.IsValid() ? OutNX : 0, GridOuter.IsValid() ? OutNY : 0);
 }
 
 void USandWavesSubsystem::ApplyPendingLoad()

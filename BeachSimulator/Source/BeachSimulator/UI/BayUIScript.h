@@ -21,6 +21,8 @@ struct FBayUIScriptRun
 	double StepStart = 0.0;       // 지금 단계 시작 (실시간 s)
 	double StepLimit = 30.0;      // 단계 시간 한도 (넘으면 Timeout FAIL). 단계가 늘릴 수 있음 (perf 60 s)
 	bool bStop = false;           // 단계가 켜면 남은 단계를 건너뛰고 끝냄 (예: UI 없는 실행)
+	double WallDt = 0.0;          // ui-02 t5: 앞 스크립트 틱 → 이 틱 벽 시간 (s) — 앞 프레임의 일 (클릭 콜백 포함) 이 다 들어감. FApp Δt 는 한 프레임 끊김을 못 봄
+	double LastWall = 0.0;
 	TArray<TFunction<void()>> Cleanup;   // 끝날 때 (FAIL 로 멈춰도) 부름 — 시나리오가 바꾼 설정을 되돌림
 
 	ABayPlayerController* PC() const;

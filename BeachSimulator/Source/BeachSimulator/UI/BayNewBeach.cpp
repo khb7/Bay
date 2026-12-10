@@ -69,6 +69,7 @@ void UBayNewBeach::BuildTree()
 		St.SetPadding(FMargin(10.f, 6.f));
 		NameBox->SetWidgetStyle(St);
 	}
+	NameBox->OnTextChanged.AddDynamic(this, &UBayNewBeach::OnNameChanged);
 	Row(LOCTEXT("NewBeachName", "이름"), NameBox);
 	// 없는 기능은 보이되 꺼짐 (설계 §2)
 	Region = MakeButton(LOCTEXT("NewBeachRegionNone", "기본 해변 (준비 중)"), FBayStyle::FontBody, nullptr, false);
@@ -89,6 +90,17 @@ void UBayNewBeach::BuildTree()
 	HS->SetHorizontalAlignment(HAlign_Center);
 	HS->SetPadding(FMargin(0.f, 12.f, 0.f, 0.f));
 	WidgetTree->RootWidget = MakeMenuFrame(V, 520.f);
+}
+
+void UBayNewBeach::OnNameChanged(const FText& Text)
+{
+	const FString S = Text.ToString();
+	if (NameBox && S.Len() > BayMaxBeachName)
+	{
+		int32 N = BayMaxBeachName;
+		if (S[N - 1] >= 0xD800 && S[N - 1] <= 0xDBFF) { --N; }
+		NameBox->SetText(FText::FromString(S.Left(N)));   // 다시 OnTextChanged — 이번엔 상한 안
+	}
 }
 
 void UBayNewBeach::NativeOnActivated()

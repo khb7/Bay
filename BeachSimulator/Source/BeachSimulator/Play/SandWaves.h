@@ -202,6 +202,8 @@ private:
 	void ApplyPendingLoad();
 	TSharedPtr<FBayBeachState> PendingLoad;
 	FBayLoadInfo LoadInfo;
+	// ui-02 t5: OnWorldBeginPlay 끝 — 기대 지문 캐시 (이 장면의 격자 크기) 미리 채움 · 손님 퇴장 → 세션 자동 저장
+	void InitSaveHooks();
 	// mp-01 멀티 (-mploop · -mphost · -mpjoin 일 때만). 격자보다 뒤에 선언 → 먼저 사라진다
 	TUniquePtr<FSandNetSession> Net;
 };
