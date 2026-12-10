@@ -684,7 +684,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	{
 		const float Key[4] = { (float)NX, (float)NY, Dx, Dy };
 		const uint32 SceneHash = FCrc::MemCrc32(Key, sizeof(Key), FCrc::StrCrc32(*Sc.Info));   // 방장 · 클라이언트 장면이 같은지 (5-4)
-		Net = FSandNetSession::CreateFromCommandLine(Cmd, World, *Grid, Dx, Dy, G.bPeriodicY, SceneHash, [this](const FSandResolvedStamp& S) { ApplyResolved(S); });
+		Net = FSandNetSession::CreateFromCommandLine(Cmd, World, *Grid, Dx, Dy, G.bPeriodicY, SceneHash, [this](const FSandResolvedStamp& S) { ApplyRemote(S); });   // ui-02 t6: 다음 Advance 직전까지 잡아 둠
 	}
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USandWavesSubsystem::Tick));
 	bUIShown = BayShouldShowUI(IsRunningCommandlet(), Cmd);
@@ -718,6 +718,7 @@ void USandWavesSubsystem::Deinitialize()
 	if (Grid.IsValid()) { Grid->SetStructSource(nullptr, FSandGridGpu::FStructMap()); }
 	if (Net) { Net->OnClientJoined.Remove(ClientJoinedHandle); }   // ui-02 t3
 	if (UndoRing.NumSlots() > 0) { Grid->FreeSnapshotSlots(); if (GridOuter.IsValid()) { GridOuter->FreeSnapshotSlots(); } UndoRing.Init(0); }   // ui-02 t3: 되돌리기 VRAM
+	FailStateJobs();   // ui-02 t6 (R7-1): 기다리던 · 받던 상태 뜨기 → 실패 (nullptr)
 	FlushRenderingCommands();
 	Sand.Reset();
 	Grid.Reset();
@@ -1397,6 +1398,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	const bool bRun = !bSimPaused;
 	if (bRun)
 	{
+		FlushHeldRemote();   // ui-02 t6: 지난 Tick 뒤 (멈춘 동안 포함) 온 넷 명령 — 이 프레임 Advance 가 넣음 (예전에 격자에 쌓여 있던 것과 같은 순서 · 로컬 도구 앞)
 		Sky.Tick(*World, Dt);
 		UpdateTools(PC, PC->IsInputKeyDown(EKeys::LeftShift) ? 3.f : 1.f);
 		if (UEnvironmentClock* Env = World->GetSubsystem<UEnvironmentClock>())
@@ -2026,6 +2028,33 @@ void USandWavesSubsystem::TickStateJobs()
 	StateReq = FBayStateRequest();
 	TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> Cbs = MoveTemp(StateInFlight);
 	for (TFunction<void(TSharedPtr<FBayBeachState>)>& F : Cbs) { if (F) { F(Out); } }
+}
+
+void USandWavesSubsystem::FailStateJobs()
+{
+	// ui-02 t6 (R7-1): 맵이 바뀌어 이 시뮬이 사라짐 — 기다리던 · 받던 뜨기 콜백을 실패로 끝냄 (부른 쪽 — 세션 저장 — 이 '저장 중' 으로 남지 않게)
+	StateReq = FBayStateRequest();
+	TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> Cbs = MoveTemp(StateWaiting);
+	Cbs.Append(MoveTemp(StateInFlight));
+	StateWaiting.Reset(); StateInFlight.Reset();
+	if (Cbs.Num() > 0) { UE_LOG(LogSandWaves, Warning, TEXT("ui-02: 해변이 닫힘 — 상태 뜨기 %d 개 실패로 끝냄"), Cbs.Num()); }
+	for (TFunction<void(TSharedPtr<FBayBeachState>)>& F : Cbs) { if (F) { F(nullptr); } }
+}
+
+void USandWavesSubsystem::ApplyRemote(const FSandResolvedStamp& S)
+{
+	// ui-02 t6 (R7-4): 넷 명령 (방장: 손님 RPC · 손님: 방장 중계) 은 월드 틱 — SandWaves Tick 사이에 온다. 바로 격자에 넣으면 쌓인 스탬프가 되어
+	//   시뮬이 안 도는 동안 (멈춤 메뉴 · 멈추는 그 프레임에 온 것) 상태 뜨기 (RequestState) 가 거부돼 자동 저장이 안 끝남 (hostsave 시험).
+	//   격자가 받는 때는 어차피 다음 Advance 라 결과는 같다 — 시뮬이 도는 다음 Tick 의 처음 (FlushHeldRemote) 까지 잡아 둔다 (통계도 그때)
+	HeldRemote.Add(S);
+}
+
+void USandWavesSubsystem::FlushHeldRemote()
+{
+	if (HeldRemote.Num() == 0) { return; }
+	TArray<FSandResolvedStamp> H = MoveTemp(HeldRemote);
+	HeldRemote.Reset();
+	for (const FSandResolvedStamp& S : H) { ApplyResolved(S); }
 }
 
 bool USandWavesSubsystem::ApplyState(const FBayBeachState& S, FText& Err)

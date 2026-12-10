@@ -18,6 +18,8 @@
 #include "HAL/IConsoleManager.h"
 #include "../Play/SandWaves.h"
 #include "../Play/EnvironmentClock.h"
+#include "../Net/SandNetSession.h"
+#include "BayAutosave.h"
 #include "BayBeachState.h"
 #include "BayBeachList.h"
 #include "BayNewBeach.h"
@@ -1673,6 +1675,18 @@ namespace
 			R.Shot(TEXT("new_beach"));
 			return true;
 		});
+		S.Add([](FBayUIScriptRun& R)   // ui-02 t6 (R7-3): 치는 동안은 자르지 않음 (한글 조합을 깨지 않게) — 확정 (Enter · 포커스 잃음) 때 64 글자로
+		{
+			UBayNewBeach* N = ActiveOn<UBayNewBeach>(R, EBayUILayer::Menu);
+			if (!N) { R.Check(TEXT("NameCapOnCommit"), false, TEXT("새 해변 화면 없음")); return true; }
+			const FString Long = FString::ChrN(200, TEXT('가'));
+			N->TestSetName(Long);
+			const int32 Typed = N->GetName().Len();
+			N->TestCommitName();
+			const FString C = N->GetName();
+			R.Check(TEXT("NameCapOnCommit"), Typed == 200 && C.Len() == BayMaxBeachName && C == Long.Left(BayMaxBeachName), FString::Printf(TEXT("치는 중 %d 글자 (200 그대로여야) · 확정 뒤 %d 글자 (기대 %d)"), Typed, C.Len(), BayMaxBeachName));
+			return true;
+		});
 		S.Add(Wait(5));
 		S.Add(Tap(EKeys::Escape));
 		S.Add(Until(TEXT("ListBack"), [](FBayUIScriptRun& R) { return ActiveOn<UBayBeachList>(R, EBayUILayer::Menu) != nullptr; }, 60));
@@ -1858,9 +1872,214 @@ namespace
 			R.Check(TEXT("AutosaveFailVisible"), bDone && !Se->GetLastSaveOk() && Mark.StartsWith(TEXT("자동 저장 실패")) && St->Bay0.Num() > 0 && Bay1 == St->Bay0 && !bTmp,
 				FString::Printf(TEXT("끝 %d · 성공 %d · HUD '%s' · .bay %d B 그대로 %d · .tmp %d"), bDone, Se->GetLastSaveOk(), *Mark, St->Bay0.Num(), Bay1 == St->Bay0, bTmp));
 			R.Shot(TEXT("autosave_fail"));
+			// ui-02 t6 (R7-2): 실패한 자동 저장은 60 s 뒤 다시 (한 간격 뒤가 아님)
+			const FBayAutosaveClock& Ck = Se->GetAutosave();
+			R.Check(TEXT("AutosaveRetryArmed"), Ck.IsRetryPending() && Ck.GetRetryIn() > FBayAutosaveClock::RetrySec - 5.0 && Ck.GetRetryIn() <= FBayAutosaveClock::RetrySec,
+				FString::Printf(TEXT("다시 할 차례 %d · %.1f s 뒤 (기대 ≤ %.0f s)"), Ck.IsRetryPending(), Ck.GetRetryIn(), FBayAutosaveClock::RetrySec));
 			return true;
 		});
 		S.Add(Wait(3));
+	}
+
+	// ---- 시나리오: savewait — ui-02 t6 (R7-1). `-sandwaves -nest`. 임시 저장 폴더
+	//   ① 저장 중 불러오기 → 저장이 끝난 뒤에 맵이 바뀜 ② 저장 중 새 해변 → 같음
+	//   ③ 세션을 거치지 않고 맵이 바뀜 (OpenLevel — 접속 끊김 같은 경우) → 기다리던 · 받던 상태 뜨기 콜백이 실패 (nullptr) 로 끝나 '저장 중' 이 남지 않음
+	void BuildSaveWait(TArray<FBayUIStep>& S)
+	{
+		struct FState { FString IdA; int32 Serial0 = 0; bool bChangedWhileSaving = false, bShot = false; int32 CbCalls = 0; bool bCbNull = false; };
+		TSharedRef<FState> St = MakeShared<FState>();
+		TSharedRef<FBayWorldMark> Old = MakeShared<FBayWorldMark>();
+		auto Ses = [](FBayUIScriptRun& R) { return UBaySession::Get(R.World); };
+		auto SW = [](FBayUIScriptRun& R) { return R.World->GetSubsystem<USandWavesSubsystem>(); };
+		// 저장이 끝날 때까지 — 그동안 월드가 바뀌면 기록
+		auto WaitSave = [St, Old, Ses](const TCHAR* Name)
+		{
+			return [St, Old, Ses, Name](FBayUIScriptRun& R)
+			{
+				R.StepLimit = 70.0;
+				UBaySession* Se = Ses(R);
+				const bool bDone = Se->GetSaveSerial() != St->Serial0;
+				if (!bDone && Old->IsNew(R)) { St->bChangedWhileSaving = true; }
+				if (!St->bShot && R.StepFrame == 3 && Se->IsSaving()) { R.Shot(TEXT("saving")); St->bShot = true; }   // HUD "저장 중…"
+				if (bDone) { return true; }
+				if (R.StepTime() < 60.0) { return false; }
+				R.Check(Name, false, TEXT("60 s 안에 저장이 안 끝남"));
+				R.bStop = true;
+				return true;
+			};
+		};
+		S.Add(WaitReady(2.0));
+		S.Add([St, Ses, SW](FBayUIScriptRun& R)
+		{
+			UBaySession* Se = Ses(R);
+			if (!SW(R) || !UISub(R) || !UISub(R)->HasRoot() || !Se) { R.Check(TEXT("SaveWaitSetup"), false, TEXT("-sandwaves · UI 루트 없음")); R.bStop = true; return true; }
+			St->Serial0 = Se->GetSaveSerial();
+			const bool bAny = BaySaveFiles::HasAny();
+			const bool bStarted = Se->SaveNow();
+			R.Check(TEXT("SaveWaitSetup"), !bAny && bStarted, FString::Printf(TEXT("저장 있음 %d · 시작 %d"), bAny, bStarted));
+			if (!bStarted) { R.bStop = true; }
+			return true;
+		});
+		S.Add(WaitSave(TEXT("SaveWaitFirst")));
+		S.Add([St, Ses](FBayUIScriptRun& R)
+		{
+			UBaySession* Se = Ses(R);
+			St->IdA = Se->GetCurrentBeachId();
+			const TArray<FBaySaveHeader> L = BaySaveFiles::List();
+			R.Check(TEXT("SaveWaitFirst"), Se->GetLastSaveOk() && L.Num() == 1 && L[0].Id == St->IdA && L[0].bLoadable, FString::Printf(TEXT("성공 %d · 목록 %d · id %s"), Se->GetLastSaveOk(), L.Num(), *St->IdA));
+			return true;
+		});
+		// ① 저장 중 불러오기
+		S.Add([St, Old, Ses](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 10) { return false; }
+			UBaySession* Se = Ses(R);
+			Old->Mark(R);
+			St->Serial0 = Se->GetSaveSerial(); St->bChangedWhileSaving = false; St->bShot = false;
+			const bool bSave = Se->SaveNow();
+			FText E;
+			const bool bLoad = Se->LoadBeach(St->IdA, E);
+			R.Check(TEXT("LoadDuringSaveAccepted"), bSave && bLoad && Se->IsSaving(), FString::Printf(TEXT("저장 시작 %d · 불러오기 %d '%s' · 저장 중 %d"), bSave, bLoad, *E.ToString(), Se->IsSaving()));
+			return true;
+		});
+		S.Add(WaitSave(TEXT("LoadWaitsForSave")));
+		S.Add(UntilNewWorld(TEXT("LoadWaitsForSave"), Old, [SW](FBayUIScriptRun& R) { return UISub(R) && UISub(R)->GetSimSource() && Hud(R) && SW(R); }));
+		S.Add([St, Ses, SW](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 3) { return false; }
+			UBaySession* Se = Ses(R);
+			const FBayLoadInfo& I = SW(R)->GetLoadInfo();
+			R.Check(TEXT("LoadWaitsForSave"), !St->bChangedWhileSaving && Se->GetLastSaveOk() && I.bApplied && I.Id == St->IdA && Se->GetCurrentBeachId() == St->IdA,
+				FString::Printf(TEXT("저장 중 맵 바뀜 %d · 저장 성공 %d '%s' · 적용 %d (id %s) · 지금 id %s %s"), St->bChangedWhileSaving, Se->GetLastSaveOk(), *Se->GetLastSaveNote().ToString(), I.bApplied, *I.Id, *Se->GetCurrentBeachId(), *I.Err));
+			return true;
+		});
+		// ② 저장 중 새 해변
+		S.Add([St, Old, Ses](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 30) { return false; }
+			UBaySession* Se = Ses(R);
+			Old->Mark(R);
+			St->Serial0 = Se->GetSaveSerial(); St->bChangedWhileSaving = false;
+			const bool bSave = Se->SaveNow();
+			Se->StartNewBeach(TEXT("기다린 해변"));
+			R.Check(TEXT("NewBeachDuringSave"), bSave && Se->IsSaving() && Se->GetCurrentBeachId() == St->IdA, FString::Printf(TEXT("저장 시작 %d · 저장 중 %d · 지금 id %s (그대로 %s)"), bSave, Se->IsSaving(), *Se->GetCurrentBeachId(), *St->IdA));
+			return true;
+		});
+		S.Add(WaitSave(TEXT("NewBeachWaitsForSave")));
+		S.Add(UntilNewWorld(TEXT("NewBeachWaitsForSave"), Old, [SW](FBayUIScriptRun& R) { return UISub(R) && UISub(R)->GetSimSource() && Hud(R) && SW(R); }));
+		S.Add([St, Ses, SW](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 3) { return false; }
+			UBaySession* Se = Ses(R);
+			const TArray<FBaySaveHeader> L = BaySaveFiles::List();
+			R.Check(TEXT("NewBeachWaitsForSave"), !St->bChangedWhileSaving && Se->GetLastSaveOk() && Se->GetCurrentName() == TEXT("기다린 해변") && Se->GetCurrentBeachId() != St->IdA && !SW(R)->GetLoadInfo().bApplied && L.Num() == 1,
+				FString::Printf(TEXT("저장 중 맵 바뀜 %d · 저장 성공 %d · 이름 '%s' · id %s · 적용 %d · 목록 %d"), St->bChangedWhileSaving, Se->GetLastSaveOk(), *Se->GetCurrentName(), *Se->GetCurrentBeachId(), SW(R)->GetLoadInfo().bApplied, L.Num()));
+			return true;
+		});
+		// ③ 세션을 거치지 않은 맵 바뀜 — 뜨기 콜백이 실패로 끝남
+		S.Add([St, Old, Ses](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 30) { return false; }
+			UBaySession* Se = Ses(R);
+			IBaySimSource* Src = UISub(R)->GetSimSource();
+			Old->Mark(R);
+			St->Serial0 = Se->GetSaveSerial(); St->CbCalls = 0; St->bCbNull = false;
+			const bool bSave = Se->SaveNow();
+			Src->BeginCaptureState([St](TSharedPtr<FBayBeachState> P) { ++St->CbCalls; St->bCbNull = !P.IsValid(); });
+			UGameplayStatics::OpenLevel(R.World, FName(*UWorld::RemovePIEPrefix(R.World->GetOutermost()->GetName())));
+			R.Check(TEXT("MapChangeDuringCaptureStarts"), bSave && Se->IsSaving(), FString::Printf(TEXT("저장 시작 %d"), bSave));
+			return true;
+		});
+		S.Add(UntilNewWorld(TEXT("CaptureFailsOnMapChange"), Old, [SW](FBayUIScriptRun& R) { return UISub(R) && UISub(R)->GetSimSource() && Hud(R) && SW(R); }));
+		S.Add([St, Ses](FBayUIScriptRun& R)
+		{
+			UBaySession* Se = Ses(R);
+			if (Se->IsSaving() && R.StepTime() < 5.0) { return false; }
+			R.Check(TEXT("CaptureFailsOnMapChange"), St->CbCalls == 1 && St->bCbNull && !Se->IsSaving() && Se->GetSaveSerial() != St->Serial0 && !Se->GetLastSaveOk(),
+				FString::Printf(TEXT("콜백 %d 번 (null %d) · 저장 중 %d · 끝남 %d · 성공 %d '%s'"), St->CbCalls, St->bCbNull, Se->IsSaving(), Se->GetSaveSerial() != St->Serial0, Se->GetLastSaveOk(), *Se->GetLastSaveNote().ToString()));
+			return true;
+		});
+		S.Add(Wait(3));
+	}
+
+	// ---- 시나리오: hostsave — ui-02 t6 (R7-4). `-sandwaves -nest -mphost`. 가짜 손님 둘 (relay 없음, -nettest 와 같은 시험 고리) + 매 프레임 손님 명령 도착 (HostOnStamps 와 같은 Apply 길 — SandWaves 틱 사이에)
+	//   ① 손님이 있는 채 간격 자동 저장이 끝남 ② 손님 나감 → 저장이 끝남 ③ 멈춤 중 손님 나감 (명령은 계속 옴) → 저장이 끝남
+	//   (③ 은 고치기 전 FAIL: 멈춘 동안 온 명령이 격자에 쌓인 스탬프로 남아 RequestState 가 거부 — SandWaves::ApplyRemote 가 다음 도는 Tick 까지 잡아 둠)
+	void BuildHostSave(TArray<FBayUIStep>& S)
+	{
+		struct FState { int32 Starts0 = 0, Serial0 = 0, NInject = 0; FTSTicker::FDelegateHandle Inject; };
+		TSharedRef<FState> St = MakeShared<FState>();
+		auto Ses = [](FBayUIScriptRun& R) { return UBaySession::Get(R.World); };
+		auto Mark = [St, Ses](FBayUIScriptRun& R) { St->Starts0 = Ses(R)->GetAutosaveStarts(); St->Serial0 = Ses(R)->GetSaveSerial(); };
+		auto WaitAuto = [St, Ses](const TCHAR* Name, EBayAutosaveReason Want, const TCHAR* Shot)
+		{
+			return [St, Ses, Name, Want, Shot](FBayUIScriptRun& R)
+			{
+				UBaySession* Se = Ses(R);
+				const bool bDone = Se->GetAutosaveStarts() > St->Starts0 && Se->GetSaveSerial() != St->Serial0 && !Se->IsSaving();
+				if (!bDone && R.StepTime() < 20.0) { return false; }
+				FSandNetSession* N = FSandNetSession::Get();
+				R.Check(Name, bDone && Se->GetLastSaveOk() && Se->GetLastAutosaveReason() == Want,
+					FString::Printf(TEXT("끝 %d · 시작 %d → %d · 성공 %d '%s' · 이유 %d (기대 %d) · 손님 %d · 손님 명령 %d 개 · 걸림 %.0f ms"), bDone, St->Starts0, Se->GetAutosaveStarts(), Se->GetLastSaveOk(), *Se->GetLastSaveNote().ToString(),
+						(int32)Se->GetLastAutosaveReason(), (int32)Want, N ? N->NumClients() : -1, St->NInject, Se->GetLastSaveSec() * 1e3));
+				if (Shot) { R.Shot(Shot); }
+				return true;
+			};
+		};
+		S.Add(WaitReady(2.0));
+		S.Add([St, Ses, Mark](FBayUIScriptRun& R)
+		{
+			FSandNetSession* N = FSandNetSession::Get();
+			UBaySession* Se = Ses(R);
+			if (!R.World->GetSubsystem<USandWavesSubsystem>() || !Se || !N || N->Mode() != ESandNetMode::Host) { R.Check(TEXT("HostSaveSetup"), false, TEXT("-sandwaves -mphost 아님")); R.bStop = true; return true; }
+			if (IConsoleVariable* Cv = IConsoleManager::Get().FindConsoleVariable(TEXT("Bay.AutosaveSeconds"))) { Cv->Set(3.f, ECVF_SetByConsole); }
+			UBayGameUserSettings* GS = UBayGameUserSettings::Get();
+			if (GS && !GS->GetAutosave()) { GS->SetAutosave(true); R.Cleanup.Add([]() { if (UBayGameUserSettings* G = UBayGameUserSettings::Get()) { G->SetAutosave(false); G->SaveSettings(); } }); }
+			// 매 프레임 손님 명령 하나 (작은 파기) — 실제로는 월드 틱의 RPC 가 SandWaves 틱 사이에 넣는다. 이 틱커도 SandWaves 틱 사이
+			St->Inject = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([St](float) { if (FSandNetSession* M = FSandNetSession::Get()) { M->TestReceiveStamp(1e-6f); ++St->NInject; } return true; }));
+			R.Cleanup.Add([St]()
+			{
+				FTSTicker::GetCoreTicker().RemoveTicker(St->Inject);
+				if (IConsoleVariable* C = IConsoleManager::Get().FindConsoleVariable(TEXT("Bay.AutosaveSeconds"))) { C->Set(0.f, ECVF_SetByConsole); }
+			});
+			N->TestAddFakeClient();
+			N->TestAddFakeClient();
+			Mark(R);
+			R.Check(TEXT("HostSaveSetup"), N->NumClients() == 2 && (!GS || GS->GetAutosave()), FString::Printf(TEXT("손님 %d · 자동 저장 %d"), N->NumClients(), GS && GS->GetAutosave()));
+			return true;
+		});
+		S.Add(WaitAuto(TEXT("HostIntervalSaveWithGuest"), EBayAutosaveReason::Interval, TEXT("host_autosave")));
+		S.Add([St, Mark](FBayUIScriptRun& R)
+		{
+			if (IConsoleVariable* Cv = IConsoleManager::Get().FindConsoleVariable(TEXT("Bay.AutosaveSeconds"))) { Cv->Set(600.f, ECVF_SetByConsole); }   // 이제 간격은 안 옴
+			Mark(R);
+			FSandNetSession::Get()->TestRemoveFakeClients();   // 둘 나감 → 저장 한 번
+			return true;
+		});
+		S.Add(WaitAuto(TEXT("HostGuestLeaveSave"), EBayAutosaveReason::GuestLeft, nullptr));
+		// ③ 멈춤 중 (메뉴) — 시뮬이 안 돌아 Advance 가 없음. 손님 명령은 계속 옴
+		S.Add([](FBayUIScriptRun& R) { if (R.StepFrame == 0) { FSandNetSession::Get()->TestAddFakeClient(); FSandNetSession::Get()->TestAddFakeClient(); } return R.StepFrame >= 5; });
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("HostPauseOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr && R.World->GetSubsystem<USandWavesSubsystem>()->IsSimPaused(); }, 30));
+		S.Add([Mark](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 10) { return false; }   // 멈춘 동안 명령이 쌓이게
+			Mark(R);
+			FSandNetSession::Get()->TestRemoveFakeClients();
+			return true;
+		});
+		S.Add(WaitAuto(TEXT("HostPausedGuestLeaveSave"), EBayAutosaveReason::GuestLeft, nullptr));
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("HostPauseCloses"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Game; }, 30));
+		S.Add([St](FBayUIScriptRun& R)   // 멈춘 동안 온 명령도 빠지지 않고 적용됨 — 파냄 누계 = 받은 명령 합 (마지막 몇 프레임 차이만)
+		{
+			if (R.StepFrame < 10) { return false; }
+			double D, P; float W;
+			R.World->GetSubsystem<USandWavesSubsystem>()->GetToolTotals(D, P, W);
+			const double Want = St->NInject * 1e-6;
+			R.Check(TEXT("HostStampsNotLost"), FMath::Abs(D - Want) <= 3.5e-6 + 1e-4 * Want, FString::Printf(TEXT("파냄 %.4f mL · 받은 명령 %d 개 = %.4f mL"), D * 1e6, St->NInject, Want * 1e6));
+			return true;
+		});
 	}
 
 	struct FBayUIScenario { const TCHAR* Name; void (*Build)(TArray<FBayUIStep>&); };
@@ -1880,6 +2099,8 @@ namespace
 		{ TEXT("undo"), &BuildUndo },
 		{ TEXT("save"), &BuildSave },
 		{ TEXT("autosave"), &BuildAutosave },
+		{ TEXT("savewait"), &BuildSaveWait },   // ui-02 t6
+		{ TEXT("hostsave"), &BuildHostSave },
 	};
 }
 

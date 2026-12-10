@@ -51,7 +51,7 @@ void UBayUISubsystem::OnPostLoadMap(UWorld* World)
 	Root = CreateWidget<UBayUIRoot>(PC, UBayUIRoot::StaticClass(), TEXT("BayUIRoot"));
 	Root->AddToPlayerScreen(0);   // 슬레이트가 여기서 만들어진다 → 층이 생김
 	// t6: 시뮬 (해변) 이 있으면 HUD, 없으면 타이틀 (플래그 없는 실행 · 타이틀로). 시뮬은 BeginPlay 에서 등록 — PostLoadMapWithWorld 는 그 뒤
-	if (SimSource)
+	if (GetSimSource())
 	{
 		Push(EBayUILayer::Game, UBayHud::StaticClass());
 		UE_LOG(LogBayUI, Display, TEXT("ui-01a: UI 루트 · HUD 붙임 (%s)"), *World->GetMapName());
@@ -111,10 +111,11 @@ void UBayUISubsystem::UpdateBlocking()
 	UWorld* World = Root->GetWorld();
 	ABayPlayerController* PC = World ? Cast<ABayPlayerController>(GetGameInstance()->GetFirstLocalPlayerController(World)) : nullptr;
 	const bool bBlock = GetActiveWidget(EBayUILayer::Menu) || GetActiveWidget(EBayUILayer::Modal);
-	if (bBlock != bBlocking || (SimSource && SimSource->IsSimPaused() != bBlock))
+	IBaySimSource* Src = GetSimSource();
+	if (bBlock != bBlocking || (Src && Src->IsSimPaused() != bBlock))
 	{
 		bBlocking = bBlock;
-		if (SimSource) { SimSource->SetSimPaused(bBlock); }
+		if (Src) { Src->SetSimPaused(bBlock); }
 		if (PC) { PC->SetGameInputEnabled(!bBlock); }
 	}
 	// 원형 메뉴 · 메뉴가 닫혀 Game 층만 남음 → 놀이 입력 설정으로. HUD 는 포커스를 안 잡아 CommonUI 의 활성 루트가 못 되므로

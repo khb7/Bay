@@ -9,7 +9,10 @@
 #include "BaySaveFiles.h"
 #include "BayBeachState.h"
 #include "BayAutosave.h"
+#include "BayUISubsystem.h"
 #include "../Play/SandWaves.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -663,6 +666,65 @@ namespace BayUITest
 		Report(TEXT("AutosaveClock"), Why.IsEmpty(), Why);
 	}
 
+	/** ui-02 t6 (R7-2): 실패한 자동 저장은 60 s 뒤 다시 (한 간격 뒤가 아님) · 손님 퇴장 저장이면 그 요청을 남김 · 성공 · 끔 · 새 해변이 비움 */
+	void AutosaveRetry()
+	{
+		FString Why;
+		auto Expect = [&Why](const TCHAR* What, EBayAutosaveReason Got, EBayAutosaveReason Want) { if (Got != Want) { Why += FString::Printf(TEXT("[%s %d (기대 %d)] "), What, (int32)Got, (int32)Want); } };
+		FBayAutosaveClock C;
+		FBayAutosaveInput In; In.IntervalSec = 600.0;
+		Expect(TEXT("간격"), C.Tick(600.0, In), EBayAutosaveReason::Interval);
+		C.OnFailed(EBayAutosaveReason::Interval);
+		if (!C.IsRetryPending()) { Why += TEXT("간격 실패 뒤 다시 할 차례 없음 "); }
+		Expect(TEXT("실패 뒤 59.9 s"), C.Tick(59.9, In), EBayAutosaveReason::None);
+		Expect(TEXT("실패 뒤 60 s"), C.Tick(0.1, In), EBayAutosaveReason::Interval);
+		if (C.IsRetryPending()) { Why += TEXT("다시 한 뒤에도 차례 남음 "); }
+		Expect(TEXT("다시 한 뒤 1 s"), C.Tick(1.0, In), EBayAutosaveReason::None);
+		// 손님 퇴장 저장 실패 → 요청이 남고 60 s 뒤 손님 퇴장으로 다시 (그 사이 다른 손님이 나가도 기다림)
+		C.RequestGuestLeft();
+		Expect(TEXT("손님 나감"), C.Tick(0.016, In), EBayAutosaveReason::GuestLeft);
+		C.OnFailed(EBayAutosaveReason::GuestLeft);
+		if (C.GetPendingGuestLeft() < 1) { Why += FString::Printf(TEXT("손님 퇴장 요청 안 남음 (%d) "), C.GetPendingGuestLeft()); }
+		Expect(TEXT("손님 실패 뒤 30 s"), C.Tick(30.0, In), EBayAutosaveReason::None);
+		C.RequestGuestLeft();
+		Expect(TEXT("또 나감 (기다리는 중)"), C.Tick(29.9, In), EBayAutosaveReason::None);
+		In.bToolHeld = true;
+		Expect(TEXT("60 s · 누르는 중"), C.Tick(0.2, In), EBayAutosaveReason::None);
+		In.bToolHeld = false;
+		Expect(TEXT("뗌"), C.Tick(0.016, In), EBayAutosaveReason::GuestLeft);
+		if (C.GetPendingGuestLeft() != 0 || C.IsRetryPending()) { Why += FString::Printf(TEXT("다시 한 뒤 요청 %d · 차례 %d "), C.GetPendingGuestLeft(), C.IsRetryPending()); }
+		// 기다리는 동안 다른 저장 성공 → 다시 안 함
+		Expect(TEXT("간격 2"), C.Tick(600.0, In), EBayAutosaveReason::Interval);
+		C.OnFailed(EBayAutosaveReason::Interval);
+		C.OnSaved();
+		Expect(TEXT("성공 뒤 60 s"), C.Tick(60.0, In), EBayAutosaveReason::None);
+		// 끔 · 새 해변은 비움
+		Expect(TEXT("간격 3"), C.Tick(600.0, In), EBayAutosaveReason::Interval);
+		C.OnFailed(EBayAutosaveReason::GuestLeft);
+		C.Reset();
+		if (C.IsRetryPending() || C.GetPendingGuestLeft() != 0) { Why += TEXT("Reset 이 안 비움 "); }
+		Expect(TEXT("Reset 뒤 60 s"), C.Tick(60.0, In), EBayAutosaveReason::None);
+		if (C.GetNumFired() != 6) { Why += FString::Printf(TEXT("저장 %d 번 (기대 6) "), C.GetNumFired()); }
+		Report(TEXT("AutosaveRetry"), Why.IsEmpty(), Why);
+	}
+
+	/** ui-02 t6 (ui-01a 이월 M6): UI 서브시스템은 시뮬 소스를 약하게 든다 — 소스 UObject 가 버려지면 GetSimSource 가 null (저장 콜백 · 맵 바뀜 뒤 끊긴 포인터 없음) */
+	void SimSourceWeak()
+	{
+		FString Why;
+		UGameInstance* GI = NewObject<UGameInstance>(GetTransientPackage());
+		UBayUISubsystem* UI = NewObject<UBayUISubsystem>(GI);
+		UWorld* W = UWorld::CreateWorld(EWorldType::None, false);
+		USandWavesSubsystem* SW = NewObject<USandWavesSubsystem>(W);
+		UI->SetSimSource(SW);
+		if (UI->GetSimSource() != SW) { Why += TEXT("등록한 소스가 안 나옴 "); }
+		SW->MarkAsGarbage();
+		if (UI->GetSimSource() != nullptr) { Why += TEXT("버린 소스가 그대로 나옴 (날 포인터) "); }
+		UI->SetSimSource(nullptr);
+		W->DestroyWorld(false);
+		Report(TEXT("SimSourceWeak"), Why.IsEmpty(), Why);
+	}
+
 	void SaveFiles()
 	{
 		TestDir = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UITestSaves"), FGuid::NewGuid().ToString()));
@@ -702,6 +764,8 @@ int32 RunBayUITest(const FString& Params)
 	BayUITest::BeachNameCap();   // ui-02 t5 (R6)
 	BayUITest::AutosaveSettings();   // ui-02 t5
 	BayUITest::AutosaveClock();
+	BayUITest::AutosaveRetry();   // ui-02 t6
+	BayUITest::SimSourceWeak();
 	if (FParse::Param(*Params, TEXT("uitestfail"))) { BayUITest::Report(TEXT("ForcedFail"), false, TEXT("-uitestfail (종료 코드 시험)")); }
 	UE_LOG(LogBayUITest, Display, TEXT("UITEST 끝: 실패 %d"), BayUITest::NFail);
 	return BayUITest::NFail > 0 ? 1 : 0;

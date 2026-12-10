@@ -49,6 +49,7 @@ void UBaySession::StartDefaultBeach()
 
 void UBaySession::StartNewBeach(const FString& Name)
 {
+	if (bSaving) { DeferUntilSaved([this, Name]() { StartNewBeach(Name); }, TEXT("새 해변")); return; }   // ui-02 t6: 쓰는 도중 맵을 바꾸지 않음 (ReturnToTitle 과 같이)
 	PendingArgs = DefaultBeachArgs;
 	bDecided = true;
 	PendingLoadId.Reset();
@@ -67,6 +68,15 @@ bool UBaySession::LoadBeach(const FString& Id, FText& OutErr)
 	FText Why;
 	if (!BaySaveFiles::CheckLoadable(H, Why)) { OutErr = Why; return false; }
 	if (!BayWantsSandWaves(*H.Args)) { OutErr = LOCTEXT("LoadNoBeach", "해변 인자가 없는 파일"); return false; }
+	if (bSaving)   // ui-02 t6: 저장이 끝난 뒤 다시 검사하고 연다 (그 사이 파일이 바뀌었을 수 있음 — 같은 id 를 쓰는 중이면 새 파일로)
+	{
+		DeferUntilSaved([this, Id]()
+		{
+			FText E;
+			if (!LoadBeach(Id, E)) { UE_LOG(LogBaySession, Warning, TEXT("ui-02 저장 뒤 불러오기 실패 (id %s): %s"), *Id, *E.ToString()); }
+		}, TEXT("불러오기"));
+		return true;
+	}
 	PendingLoadId = Id;
 	PendingArgs = H.Args;   // 파일의 (정규화한) 장면 인자로 장면을 만든다
 	bDecided = true;
@@ -85,15 +95,17 @@ void UBaySession::OnLoadFailed(const FString& Id, const FString& Why)
 
 void UBaySession::ReturnToTitle()
 {
-	if (bSaving)
-	{
-		bReturnAfterSave = true;   // 저장이 끝난 뒤 (파일 쓰기 도중 맵을 바꾸지 않음)
-		return;
-	}
+	if (bSaving) { DeferUntilSaved([this]() { ReturnToTitle(); }, TEXT("타이틀로")); return; }   // 저장이 끝난 뒤 (파일 쓰기 도중 맵을 바꾸지 않음)
 	PendingArgs.Reset();
 	bDecided = true;
 	CurrentBeachId.Reset(); CurrentName.Reset(); PendingLoadId.Reset();
 	ReopenMap();
+}
+
+void UBaySession::DeferUntilSaved(TFunction<void()> Fn, const TCHAR* What)
+{
+	UE_LOG(LogBaySession, Display, TEXT("ui-02 저장 중 — %s 는 저장이 끝난 뒤"), What);
+	AfterSave = MoveTemp(Fn);   // 마지막에 고른 것
 }
 
 void UBaySession::ReopenMap()
@@ -214,14 +226,18 @@ void UBaySession::FinishSave(bool bOk, const FText& Err)
 	bLastSaveOk = bOk;
 	if (bAutoInFlight) { LastSaveNote = bOk ? LOCTEXT("AutosaveDone", "자동 저장함") : FText::Format(LOCTEXT("AutosaveFailed", "자동 저장 실패 — {0}"), Err); }   // 실패는 HUD 에 4 s (파일은 Write 가 지킴 — 좋은 .bay · .bak 그대로)
 	else { LastSaveNote = bOk ? LOCTEXT("SaveDone", "저장함") : FText::Format(LOCTEXT("SaveFailed", "저장 실패 — {0}"), Err); }
-	if (!bOk && bAutoInFlight) { UE_LOG(LogBaySession, Warning, TEXT("ui-02 자동 저장 실패: %s"), *Err.ToString()); }
+	if (!bOk && bAutoInFlight)
+	{
+		UE_LOG(LogBaySession, Warning, TEXT("ui-02 자동 저장 실패: %s — %.0f s 뒤 다시"), *Err.ToString(), FBayAutosaveClock::RetrySec);
+		Autosave.OnFailed(LastAutosaveReason);   // ui-02 t6 (R7): 한 간격이 아니라 60 s 뒤 (손님 퇴장 요청은 남김)
+	}
 	bAutoInFlight = false;
 	if (bOk) { Autosave.OnSaved(); }   // 저장 하나 (자동 · 수동) 끝 — 간격을 처음부터
 	LastSaveSec = FPlatformTime::Seconds() - SaveStart;
 	TArray<TFunction<void(bool, const FText&)>> Cbs = MoveTemp(SaveDone);
 	SaveDone.Reset();
 	for (TFunction<void(bool, const FText&)>& F : Cbs) { if (F) { F(bOk, Err); } }
-	if (bReturnAfterSave) { bReturnAfterSave = false; ReturnToTitle(); }
+	if (AfterSave) { TFunction<void()> F = MoveTemp(AfterSave); AfterSave = nullptr; F(); }   // ui-02 t6: 타이틀로 · 불러오기 · 새 해변 (Done 콜백 뒤 — 콜백이 새 저장을 시작했으면 다시 미뤄짐)
 }
 
 // ---- ui-02 t5 자동 저장 ----
@@ -270,6 +286,7 @@ bool UBaySession::TickAutosave(float Dt)
 		++SaveSerial; bLastSaveOk = false;
 		LastSaveNote = LOCTEXT("AutosaveNoStart", "자동 저장 실패 — 시작하지 못함");
 		UE_LOG(LogBaySession, Warning, TEXT("ui-02 자동 저장: 시작하지 못함"));
+		Autosave.OnFailed(R);
 	}
 	return true;
 }

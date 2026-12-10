@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "Containers/Ticker.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "UObject/WeakInterfacePtr.h"
 #include "BayUIRoot.h"
 #include "BaySimSource.h"
 #include "BayUISubsystem.generated.h"
@@ -24,9 +25,9 @@ public:
 
 	/** 층에 위젯을 올린다 (그 층 맨 위로 · 활성). 루트가 없으면 null */
 	UCommonActivatableWidget* Push(EBayUILayer L, TSubclassOf<UCommonActivatableWidget> C);
-	/** SandWaves OnWorldBeginPlay 끝에서 등록 · Deinitialize 에서 nullptr */
-	void SetSimSource(IBaySimSource* S) { SimSource = S; }
-	IBaySimSource* GetSimSource() const { return SimSource; }
+	/** SandWaves OnWorldBeginPlay 끝에서 등록 · Deinitialize 에서 nullptr. 약한 포인터 (ui-02 t6 M6) — 소스 UObject 가 사라지면 null */
+	void SetSimSource(IBaySimSource* S) { SimSource = S ? TWeakInterfacePtr<IBaySimSource>(S) : nullptr; }
+	IBaySimSource* GetSimSource() const { return SimSource.Get(); }
 	/** 활성 위젯이 있는 가장 높은 층 (없으면 Game) — 시험용 */
 	EBayUILayer TopActiveLayer() const;
 	UCommonActivatableWidget* GetActiveWidget(EBayUILayer L) const;
@@ -52,7 +53,7 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UBayUIRoot> Root = nullptr;
-	IBaySimSource* SimSource = nullptr;
+	TWeakInterfacePtr<IBaySimSource> SimSource;
 	FDelegateHandle MapHandle, PreMapHandle;
 	FTSTicker::FDelegateHandle TickHandle;
 	bool bBlocking = false;

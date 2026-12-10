@@ -69,7 +69,7 @@ void UBayNewBeach::BuildTree()
 		St.SetPadding(FMargin(10.f, 6.f));
 		NameBox->SetWidgetStyle(St);
 	}
-	NameBox->OnTextChanged.AddDynamic(this, &UBayNewBeach::OnNameChanged);
+	NameBox->OnTextCommitted.AddDynamic(this, &UBayNewBeach::OnNameCommitted);   // ui-02 t6 (R7-3): 확정 때 자름 — 치는 중 SetText 는 한글 조합을 깸
 	Row(LOCTEXT("NewBeachName", "이름"), NameBox);
 	// 없는 기능은 보이되 꺼짐 (설계 §2)
 	Region = MakeButton(LOCTEXT("NewBeachRegionNone", "기본 해변 (준비 중)"), FBayStyle::FontBody, nullptr, false);
@@ -92,15 +92,24 @@ void UBayNewBeach::BuildTree()
 	WidgetTree->RootWidget = MakeMenuFrame(V, 520.f);
 }
 
-void UBayNewBeach::OnNameChanged(const FText& Text)
+void UBayNewBeach::OnNameCommitted(const FText& Text, ETextCommit::Type Method)
 {
 	const FString S = Text.ToString();
-	if (NameBox && S.Len() > BayMaxBeachName)
-	{
-		int32 N = BayMaxBeachName;
-		if (S[N - 1] >= 0xD800 && S[N - 1] <= 0xDBFF) { --N; }
-		NameBox->SetText(FText::FromString(S.Left(N)));   // 다시 OnTextChanged — 이번엔 상한 안
-	}
+	if (!NameBox) { return; }
+	const FString C = BayClampBeachName(S);   // 64 글자 · 앞뒤 공백 · 서로게이트 (StartNewBeach 와 같은 함수)
+	if (C != S) { NameBox->SetText(FText::FromString(C)); }   // 확정 뒤 — 조합 중인 글자가 없음
+}
+
+void UBayNewBeach::TestSetName(const FString& S)
+{
+	if (!NameBox) { return; }
+	NameBox->SetText(FText::FromString(S));
+	NameBox->OnTextChanged.Broadcast(NameBox->GetText());   // 치는 것과 같은 알림 (Slate 가 글을 바꿀 때 HandleOnTextChanged → 이것)
+}
+
+void UBayNewBeach::TestCommitName()
+{
+	if (NameBox) { NameBox->OnTextCommitted.Broadcast(NameBox->GetText(), ETextCommit::OnEnter); }   // Enter 와 같은 알림
 }
 
 void UBayNewBeach::NativeOnActivated()

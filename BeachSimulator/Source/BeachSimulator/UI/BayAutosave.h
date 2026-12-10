@@ -29,18 +29,26 @@ public:
 	EBayAutosaveReason Tick(double Dt, const FBayAutosaveInput& In);
 	/** 손님 하나 나감 (방장 FSandNetSession::OnClientLeft) — 다음 Tick 에 저장 (누르는 중이면 뗀 뒤) */
 	void RequestGuestLeft() { ++GuestLeft; }
-	/** 저장 하나가 끝남 (자동 · 수동) — 간격을 처음부터. 손님 퇴장 요청은 둔다 (뜬 뒤에 나갔을 수 있음) */
-	void OnSaved() { Elapsed = 0.0; }
+	/** 저장 하나가 끝남 (자동 · 수동) — 간격을 처음부터 · 실패 뒤 다시 할 차례도 비움 (지금 상태가 저장됨). 손님 퇴장 요청은 둔다 (뜬 뒤에 나갔을 수 있음) */
+	void OnSaved() { Elapsed = 0.0; bRetry = bRetryGuest = false; RetryIn = 0.0; }
+	/** ui-02 t6 (R7): 자동 저장 R 이 실패 — RetrySec 뒤 다시 (한 간격 뒤가 아님). 손님 퇴장 저장이면 그 요청을 남긴다 */
+	void OnFailed(EBayAutosaveReason R);
+	bool IsRetryPending() const { return bRetry; }
+	double GetRetryIn() const { return RetryIn; }
+	static constexpr double RetrySec = 60.0;
 	/** 새 해변 · 맵 — 다 비움 */
-	void Reset() { Elapsed = 0.0; GuestLeft = 0; }
+	void Reset() { Elapsed = 0.0; GuestLeft = 0; bRetry = bRetryGuest = false; RetryIn = 0.0; }
 	double GetElapsed() const { return Elapsed; }
-	int32 GetPendingGuestLeft() const { return GuestLeft; }
+	int32 GetPendingGuestLeft() const { return GuestLeft + (bRetryGuest ? 1 : 0); }
 	int32 GetNumFired() const { return NumFired; }
 
 private:
 	double Elapsed = 0.0;
 	int32 GuestLeft = 0;
 	int32 NumFired = 0;
+	bool bRetry = false;     // ui-02 t6: 실패한 자동 저장을 다시 할 차례 (RetryIn 이 0 이 되면)
+	bool bRetryGuest = false;   // 실패한 것이 손님 퇴장 저장 — 요청이 남아 있음
+	double RetryIn = 0.0;
 };
 
 /** 자동 저장 간격 (s): 시험 콘솔값 (> 0) 이 있으면 그 값, 아니면 설정 분 × 60 */

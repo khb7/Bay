@@ -38,6 +38,8 @@ public:
 	/** -nettest 전용: relay 없는 가짜 손님 하나 더하기 (OnClientJoined 알림) · 다 빼기 (ui-02 t5: 뺀 손님마다 OnClientLeft) */
 	void TestAddFakeClient();
 	void TestRemoveFakeClients();
+	/** ui-02 t6 시험 전용: 손님 명령 하나가 도착한 것처럼 (HostOnStamps 와 같은 Apply 길) — 안쪽 격자 가운데 파기 Volume (m³) */
+	void TestReceiveStamp(float Volume);
 	/** Grid->Advance 뒤 매 프레임 — 5 Hz 리드백 → 인코드 → (Loop: 크기만 셈 · Host: 조각 송신) · 명령 묶음 송신 */
 	void Tick(float SimTime, float Dt);
 	/** 로컬 도구 명령 (이미 로컬에 적용됨). 보낼 게 있으면 true. Loop 는 false */

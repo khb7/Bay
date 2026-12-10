@@ -20,6 +20,9 @@ public:
 	UBayButton* GetRegion() const { return Region; }
 	UBayButton* GetCondition() const { return Condition; }
 	FString GetName() const;
+	/** ui-02 t6 시험: 이름 상자에 글을 넣음 (치는 것처럼 OnTextChanged) · 확정 (Enter · 포커스 잃음) */
+	void TestSetName(const FString& S);
+	void TestCommitName();
 
 protected:
 	virtual void BuildTree() override;
@@ -28,8 +31,8 @@ protected:
 	virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
 
 private:
-	/** ui-02 t5 (R6): 이름 상자 글자 상한 (BayMaxBeachName) — 넘으면 잘라 다시 넣음 */
-	UFUNCTION() void OnNameChanged(const FText& Text);
+	/** 이름 상자 글자 상한 (BayMaxBeachName) — ui-02 t6 (R7-3): 확정 (Enter · 포커스 잃음) 때 잘라 다시 넣음. [시작] 은 StartNewBeach 가 자름 */
+	UFUNCTION() void OnNameCommitted(const FText& Text, ETextCommit::Type Method);
 
 	UPROPERTY() TObjectPtr<UEditableTextBox> NameBox = nullptr;
 	UPROPERTY() TObjectPtr<UBayButton> Start = nullptr;

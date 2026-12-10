@@ -25,9 +25,10 @@ public:
 
 	/** StartNewBeach(자동 이름) */
 	void StartDefaultBeach();
-	/** ui-02 t4: 새 해변 — 새 id (파일은 첫 저장 때) · 이름 → PendingArgs = DefaultBeachArgs → 같은 맵 OpenLevel */
+	/** ui-02 t4: 새 해변 — 새 id (파일은 첫 저장 때) · 이름 → PendingArgs = DefaultBeachArgs → 같은 맵 OpenLevel. 저장 중이면 저장이 끝난 뒤 (ui-02 t6) */
 	void StartNewBeach(const FString& Name);
-	/** ui-02 t4: 저장한 해변 불러오기 — 머리 · 지문 검사 → PendingLoadId · PendingArgs = 파일 인자 → 같은 맵. 안 되면 false + 이유 (해변 그대로) */
+	/** ui-02 t4: 저장한 해변 불러오기 — 머리 · 지문 검사 → PendingLoadId · PendingArgs = 파일 인자 → 같은 맵. 안 되면 false + 이유 (해변 그대로).
+	 *  저장 중이면 검사만 하고 true — 저장이 끝난 뒤 다시 검사해 연다 (ui-02 t6: 쓰는 도중 맵을 바꾸지 않음) */
 	bool LoadBeach(const FString& Id, FText& OutErr);
 	/** PendingArgs 비움 → 같은 맵 OpenLevel (지금 해변 잊음). 저장 중이면 저장이 끝난 뒤 */
 	void ReturnToTitle();
@@ -83,12 +84,15 @@ private:
 	bool TickSave(float Dt);
 	void TryWrite();
 	void FinishSave(bool bOk, const FText& Note);
+	/** ui-02 t6: 저장 중에 고른 맵 바꾸기 (타이틀로 · 불러오기 · 새 해변) — 저장이 끝나면 (성공 · 실패) 마지막 것 하나 */
+	void DeferUntilSaved(TFunction<void()> Fn, const TCHAR* What);
 
 	FString PendingArgs;
 	bool bDecided = false;
 	FString CurrentBeachId, CurrentName, PendingLoadId;
 	// 저장 진행
-	bool bSaving = false, bReturnAfterSave = false, bStateDone = false;
+	bool bSaving = false, bStateDone = false;
+	TFunction<void()> AfterSave;   // ui-02 t6: 저장이 끝난 뒤 할 맵 바꾸기 (예전 bReturnAfterSave)
 	TSharedPtr<FBayBeachState> SaveState;
 	TSharedPtr<FBayThumbShot, ESPMode::ThreadSafe> Thumb;
 	TArray<TFunction<void(bool, const FText&)>> SaveDone;

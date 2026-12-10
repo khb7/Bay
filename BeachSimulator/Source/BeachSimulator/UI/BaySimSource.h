@@ -1,7 +1,10 @@
 // ui-01a t3 — UI 가 시뮬에서 읽는 값 (HUD) · 멈춤. SandWaves 가 구현하고 UBayUISubsystem 에 등록한다 (OnWorldBeginPlay 끝 · Deinitialize 에서 해제)
+//   ui-02 t6 (ui-01a 이월 M6): UInterface — 등록처가 TWeakInterfacePtr 로 들고 있어 월드가 먼저 사라져도 (저장 콜백 · 맵 바뀜) 끊긴 포인터를 안 줌
 #pragma once
 
 #include "CoreMinimal.h"
+#include "UObject/Interface.h"
+#include "BaySimSource.generated.h"
 
 struct FBayBeachState;
 
@@ -15,10 +18,17 @@ struct FBayHudData
 	int32 UndoNoteSerial = 0;  // 바뀌면 새 알림
 };
 
+UINTERFACE(meta = (CannotImplementInterfaceInBlueprint))
+class UBaySimSource : public UInterface
+{
+	GENERATED_BODY()
+};
+
 class IBaySimSource
 {
+	GENERATED_BODY()
+
 public:
-	virtual ~IBaySimSource() = default;
 	virtual void GetHudData(FBayHudData& Out) const = 0;
 	virtual void SetSimPaused(bool b) = 0;
 	virtual bool IsSimPaused() const = 0;

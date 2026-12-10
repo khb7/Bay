@@ -131,6 +131,15 @@ void FSandNetSession::TestAddFakeClient()
 	OnClientJoined.Broadcast();
 }
 
+void FSandNetSession::TestReceiveStamp(float Volume)
+{
+	FSandResolvedStamp S;
+	S.Kind = ESandTool::Dig;
+	S.X = 0.5f * Dx * (NXc - 1); S.Y = 0.5f * Dy * (NYc - 1);
+	S.Radius = 0.15f; S.Volume = -FMath::Abs(Volume);
+	if (Apply) { Apply(S); }
+}
+
 void FSandNetSession::TestRemoveFakeClients()
 {
 	const int32 N = Clients.RemoveAll([](const FClient& C) { return !C.Relay.IsValid(); });

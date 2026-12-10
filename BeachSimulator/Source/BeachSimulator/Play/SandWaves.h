@@ -184,6 +184,10 @@ private:
 	FString BeachArgs;   // 이 해변의 실행 인자 (BayBeachCmd) — 상태 묶음 · 적용 검사
 	FBayStateRequest StateReq;
 	TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> StateWaiting, StateInFlight;
+	void FailStateJobs();        // ui-02 t6: Deinitialize — 기다리던 · 받던 뜨기 콜백을 nullptr 로
+	void ApplyRemote(const struct FSandResolvedStamp& S);   // ui-02 t6: 손님 · 방장 명령 (넷) — HeldRemote 에 (다음 도는 Tick 의 Advance 직전에 적용)
+	void FlushHeldRemote();      // Tick: 시뮬이 도는 프레임 처음
+	TArray<FSandResolvedStamp> HeldRemote;
 	void AfterStateReplaced();   // 복원 · 적용 뒤 격자 시각에 묶인 CPU 값 (시각 · 수면 요청 · 진단 · 누르던 도구)
 	// ui-02 t3 되돌리기 고리 (UI/BayUndo.h): 슬롯 = 두 격자 같은 번호 + UndoRing.Cpu
 	void InitUndo();             // OnWorldBeginPlay 끝 — UI 가 뜨고 손님 · 입자가 아닐 때만 슬롯 잡음 (측정 · 스크린샷 실행은 0)
