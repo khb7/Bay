@@ -119,3 +119,52 @@
 
 - 회귀 (87155e9 최종 바이너리): `-uitest` 실패 0 · `-savetest` 10 PASS 실패 0 · `-nettest` 23 PASS 실패 0 · `-uiscript` (`-sandwaves -nest`) device 3/3 · press 3/3 · tools 4/4 · hud 5/5 · wheel 5/5 · pause 17/17 · persist 5/5 · flagtitle 2/2 · state 8/8 · undo 7/7 · save 12/12 · autosave 7/7 · title (플래그 없음, `-uishot`) 10/10.
 - 측정 경로 불변: `-gridwaves -nest -outly=340 -outdy=1 -morph -sus -wavesecs=60` 8 개 `cmp` 같음 · `-tidetest` `tide_tide.csv` 같음 (6.55 / 4.19 m/h · 1.3 mm) · `-wavetooltest` 첫 번에 `T6 도구: 파냄 22.6 L · 쌓음 8.4 L · 손 14.2 L · 부은 물 24.1 L` (기준과 같음).
+
+## t6 정리 · R7 이월 · 요약 (2026-12-10)
+
+### 고친 것 (84c424f)
+
+- **M6 (ui-01a 이월)**: `IBaySimSource` 를 `UINTERFACE` (`UBaySimSource`, 블루프린트 구현 없음) 로 바꾸고 등록처 `UBayUISubsystem` 이 `TWeakInterfacePtr` 로 든다. 등록처 밖 사용 (HUD · 컨트롤러 · 세션 · 시험) 은 모두 그 자리에서 `GetSimSource()` 를 불러 쓰고 들고 있지 않는다 — 들고 있는 곳은 이 하나. 소스 UObject 가 버려지면 null (`-uitest` SimSourceWeak).
+- **R7-1 저장 중 맵 바꾸기**: `LoadBeach` · `StartNewBeach` 도 `ReturnToTitle` 처럼 저장이 끝난 뒤 (`AfterSave` — 마지막에 고른 것 하나, 성공 · 실패 모두). `LoadBeach` 는 지금 검사하고 true 를 돌려준 뒤, 끝나면 다시 검사해 연다 (같은 id 를 쓰는 중이었으면 새 파일로). 세션을 거치지 않고 맵이 바뀌면 (`OpenLevel` 직접 — 접속 끊김 같은 경우) SandWaves `Deinitialize` 가 기다리던 · 받던 상태 뜨기 콜백을 `nullptr` 로 끝낸다 (`FailStateJobs`) → 세션은 "저장 실패 — 해변 상태를 뜨지 못함" 으로 바로 끝 (예전: 60 s 시간 초과까지 '저장 중').
+- **R7-2 자동 저장 실패 → 60 s 뒤 다시** (`FBayAutosaveClock::OnFailed`, `RetrySec = 60`). 기다리는 60 s 는 벽 시계 (멈춤 중에도 셈 — 저장은 멈춤 중에도 된다) 이고 그동안 간격 · 새 손님 퇴장 모두 기다림. 손님 퇴장 저장이 실패하면 요청이 남아 다시 할 때도 이유 = 손님 퇴장. 다른 저장 (자동 · 수동) 성공 · 끔 · 새 해변은 다시 할 차례를 비움.
+- **R7-3 이름 상자**: `OnTextChanged` 안의 `SetText` (한글 조합 중 글자를 깸) → `OnTextCommitted` (Enter · 포커스 잃음) 에서 `BayClampBeachName`. [시작] 은 예전처럼 `StartNewBeach` 가 자름. 엔진 `UEditableTextBox` 에 최대 길이 속성은 없음.
+- **R7-4 방장 + 손님 자동 저장 끝까지**: 아래 시험이 실제로 막힌 경우를 찾음 — **멈춤 중 (메뉴) 손님 퇴장 저장이 안 끝남**. 넷 명령 (방장: 손님 RPC · 손님: 방장 중계) 은 월드 틱 = SandWaves Tick 사이에 와서 바로 격자에 들어가 쌓인 스탬프가 됐고, 시뮬이 돌 때는 다음 Advance 가 넣어 버려 그 직후의 뜨기가 통과하지만, 멈춘 동안은 (멈추는 그 프레임에 온 것 포함) Advance 가 없어 `CanRequestState` 가 멈춤이 끝날 때까지 거짓 → 60 s 시간 초과로 실패. 고침: SandWaves 가 넷 명령을 `HeldRemote` 에 잡아 두고 시뮬이 도는 다음 Tick 처음 (로컬 도구 · Advance 앞) 에 넣는다 — 격자가 받는 때는 예전과 같은 다음 Advance, 순서도 같음 (통계 파냄 · 쌓음 · 물만 그 프레임으로 늦음). 멈춘 동안 온 명령도 빠지지 않음 (HostStampsNotLost).
+
+### 시험 (빨강 → 초록, 같은 빌드에서 고친 것만 뺀 빨강)
+
+| 시험 | 빨강 | 초록 |
+|---|---|---|
+| `-uitest` AutosaveRetry | FAIL — 실패 뒤 다시 할 차례 없음 · 손님 퇴장 요청 안 남음 · 새 손님 퇴장이 기다리지 않음 | PASS |
+| `-uitest` SimSourceWeak | FAIL — 버린 소스가 그대로 나옴 (날 포인터) | PASS |
+| `-uiscript=savewait` (새) | 3/4 — LoadWaitsForSave FAIL (저장 중 맵이 바뀌어 60 s 안에 저장이 안 끝남) | 8/8 — 저장 중 불러오기 · 새 해변 → 저장 끝난 뒤 맵 바뀜 · 저장 성공 · 적용 / 이름 맞음, OpenLevel 직접 → 콜백 1 번 (null) · 세션 저장 실패로 바로 끝 |
+| `-uiscript=hostsave` (새, `-mphost`) | 4/5 — HostPausedGuestLeaveSave FAIL (20 s 안에 안 끝남) | 5/5 — 손님 2 + 매 프레임 손님 명령: 간격 저장 391 ms · 손님 퇴장 446 ms · 멈춤 중 손님 퇴장 368 ms · 파냄 누계 = 받은 명령 합 |
+| `-uiscript=save` NameCapOnCommit | FAIL — 치는 중 64 글자로 잘림 | PASS — 치는 중 200 그대로 · 확정 뒤 64 |
+| `-uiscript=autosave` AutosaveRetryArmed | (새 항목) | PASS — 쓰기 실패 뒤 다시 할 차례 60.0 s |
+
+- hostsave 의 손님은 `-nettest` 와 같은 시험 고리 (`TestAddFakeClient` — relay 없음) 이고 명령은 `FSandNetSession::TestReceiveStamp` (HostOnStamps 와 같은 Apply 길) 로 넣는다. **남은 위험**: 실제 두 프로세스 (relay · RPC · 대역) 로는 안 돌림 — 명령이 SandWaves Tick 사이에 온다는 점은 같지만, 실제 손님은 bed 조각 · 확인 (`HostTick` 송신) 도 돌아 저장 중 프레임 시간이 더 들 수 있음 (저장 자체는 막히지 않음).
+
+### 최종 회귀 (84c424f 바이너리 — 이 뒤 커밋은 문서만)
+
+- `-uitest` 실패 0 (26 PASS) · `-savetest` 실패 0 (10 PASS) · `-nettest` 실패 0 (23 PASS).
+- `-uiscript` (`-sandwaves -nest`): device 3/3 · press 3/3 · tools 4/4 · hud 5/5 · wheel 5/5 · pause 17/17 · persist 5/5 · flagtitle 2/2 · state 8/8 · undo 7/7 · save 13/13 · savewait 8/8 · autosave 8/8 (`-ExecCmds="Bay.AutosaveSeconds 5"`) · hostsave 5/5 (`-mphost` 더함) · title (플래그 없음, `-uishot`) 10/10.
+- 측정 경로 불변: `-gridwaves -nest -outly=340 -outdy=1 -morph -sus -wavesecs=60` 8 개 `cmp` 같음 (기준 = t1 의 4a49b55 빌드 출력) · `-tidetest` `tide_tide.csv` 같음 (6.55 / 4.19 m/h · 수위 1.3 mm) · `-wavetooltest` 첫 번에 `T6 도구: 파냄 22.6 L · 쌓음 8.4 L · 손 14.2 L · 부은 물 24.1 L` · `-sandplay -sandplayshot` 스스로 끝남, UI 로그 (`LogBayUI` · UI 루트) 0 줄, T5 줄 정상.
+
+## ui-02 요약
+
+| 항목 | 값 |
+|---|---|
+| 한 칸 (슬롯) | 안쪽 672×256 63.68 MB (게임 61.1 MB) · 바깥 835×51 16.11 MB — 그중 BSort 42.0 / 10.4 MB |
+| 되돌리기 VRAM | 11 칸 (10 단계 + 빈 칸) = **848.8 MB** (전용 7949 MB 카드). 예산 `r.SandGrid.SnapMB` · 전용 1/8 — 4 GB 카드는 7 단계. 저장 중 얼린 사본 +77 MB 더 |
+| BSort | **넣음** — 게으른 재정렬이라 BCorner 의 함수가 아님 (바뀐 칸 72,792 개 모두 다시 만든 값과 비트 다름) |
+| 저장 파일 | 기본 해변 약 84 MB (안쪽 66.8 + 바깥 16.9 MB + 머리 · 썸네일 PNG ~67 KB), `Saved/SaveGames/Beaches/<id>.bay` (+ `.bak`) |
+| 저장 끊김 | 수동 저장 (클릭 프레임 포함) 최대 7.4 ms (≤ 50) · 자동 저장 중 최대 7.9 ms vs 저장 없는 최대 6.6 ms (≤ +5) · 상태 받기 ~290 ms (8 MB 조각) · 파일 쓰기 일꾼 스레드 |
+| 자동 저장 | 기본 10 분 (2–60) · 손님 퇴장 한 번 · 누르는 중 미룸 · 멈춤 중 안 셈 · 실패하면 60 s 뒤 다시 |
+
+### 남은 것 (미결)
+
+- 실제 두 프로세스 멀티 (relay · RPC) 로 손님 퇴장 자동 저장을 돌려 보지 않음 — 가짜 손님 + 시험 명령 주입으로만 (위 R7-4).
+- 안쪽 격자 시각 float 누적 (+0.49 s / 1200 s, t2 발견) — M5 판단.
+- 썸네일은 그 프레임 게임 화면 (UMG 전) — HDR 출력이면 색이 틀릴 수 있음, 화면 후처리를 게임 뷰에 넣으면 썸네일에도 들어감.
+- 저장 중 +77 MB (얼린 사본) 는 되돌리기 VRAM 예산에 안 셈. 바깥 격자 없는 장면의 지문 캐시는 바깥 0 으로 미리 채움.
+- `SandGridGpu.cpp` RequestState/PollState 렌더 람다를 고쳐 씀 (t5) — master (M5) 병합 때 충돌 가능. SandWaves 에는 t6 에서 넷 명령 콜백 한 줄 · `Deinitialize` 한 줄 · Tick 한 줄 더함.
+- 작은 것 (리뷰에서 미룸): 빈 획 (손 빈 쌓기) 도 되돌리기 한 단계 · 손님 있는 동안 HUD 에 되돌리기 꺼짐 표시가 늘 있지는 않음 (시도할 때만) · 패드 X 되돌리기는 uiscript 로 안 누름 · 시험 고리 (`TestAddFakeClient` · `TestReceiveStamp`) 가 출시 빌드 클래스에 있음 · `.bay` → `.bak` 이동 전 몸 CRC 는 안 봄 · 빈 `Saved/UITestSaves` 남음 · title 시험의 `UWorld*` 주소 비교 흔들림 (t3, 원인 미확정 — 이후 재현 없음).
