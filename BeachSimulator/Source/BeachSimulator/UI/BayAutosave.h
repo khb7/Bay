@@ -1,5 +1,5 @@
 // ui-02 t5 — 자동 저장 판단 (설계 §3.1: 일정 간격 · 손님이 나갈 때 · 방장만). 월드 · 파일 없이 -uitest · -nettest 가 시험한다.
-//   UBaySession 이 매 틱 입력을 채워 Tick 을 부르고, 저장할 때라고 하면 SaveNow(…, bAllowWithGuests = true) 를 부른다.
+//   UBaySession 이 매 틱 입력을 채워 Tick 을 부르고, 저장할 때라고 하면 SaveNow 를 부른다.
 //   - 간격은 실제 플레이 시간 (벽 시계) — 메뉴가 시뮬을 멈춘 동안은 안 셈
 //   - 도구를 누르는 중이면 미룸 → 뗀 프레임에 저장 (설계 Review Focus 3)
 //   - 손님이 나가면 한 번 (멈춤 중이어도 — 저장은 멈춤 중에도 된다)
@@ -19,7 +19,7 @@ struct FBayAutosaveInput
 	double IntervalSec = 600.0;  // 설정 간격 (Bay.AutosaveSeconds > 0 이면 그 값)
 	bool bSimRunning = true;     // 메뉴가 시뮬을 멈추지 않음
 	bool bToolHeld = false;      // 도구 누르는 중
-	bool bCanSave = true;        // UBaySession::CanSaveNow(…, bAllowWithGuests = true) — 저장 중이 아님 · 방장 · 혼자
+	bool bCanSave = true;        // UBaySession::CanSaveNow — 저장 중이 아님 · 방장 · 혼자
 };
 
 class FBayAutosaveClock

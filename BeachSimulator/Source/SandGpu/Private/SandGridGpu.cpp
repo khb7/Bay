@@ -463,6 +463,8 @@ struct FSandGridGpu::FState
 	int32 RbHead = 0, RbCount = 0;   // 가장 오래된 진행 중 칸 · 진행 중 개수 (렌더 스레드만)
 	std::atomic<float> AMaxSeen{ 0.f }, GpuMsSeen{ 0.f }, SimTimeSeen{ 0.f };   // 게임 스레드가 읽음
 	// ui-02 t1 상태 묶음 (ui-02-impl.md Global Constraints 표) — 버퍼 표는 SnapList 한곳, 슬롯 · 내려받기 · 올리기가 같은 표를 돈다
+	//   ⚠ 병합 점검 (ui-02-log.md "M5 병합 점검표"): 위에 새 지속 버퍼 (프레임을 넘어 값을 들고 가는 것) 또는 격자 CPU 상태를 더하면
+	//   → SnapList 에 한 줄 (CPU 상태면 SnapCpuIO · GStCpuNames · GStNumCpu) + GStVersion 올림 → -savetest · -uiscript=undo,save 로 확인
 	enum class ESnapN : uint8 { Cell, Cell64, Corner, Corner2, NestY, Time };
 	enum class ESnapIf : uint8 { Always, Disp, Tke, Sus, Nest, Ground, WetDry };
 	struct FSnapDesc { const TCHAR* Name; TRefCountPtr<FRDGPooledBuffer> FState::* Ptr; uint32 Stride; ESnapN Count; ESnapIf Cond; };
@@ -552,7 +554,17 @@ FSandGridGpu::FSandGridGpu() : State(new FState) {}
 FSandGridGpu::~FSandGridGpu()
 {
 	FState* S = State;
-	ENQUEUE_RENDER_COMMAND(SandGridFree)([S](FRHICommandListImmediate&) { delete S; });
+	ENQUEUE_RENDER_COMMAND(SandGridFree)([S](FRHICommandListImmediate& RHICmdList)
+	{
+		// ui-02 최종 리뷰 M1: 장면 hook 이 아직 못 가져간 async 작업 (장면을 안 그린 프레임 뒤 맵 바뀜) 은 S 를 날 포인터로 쥔다 — 지우기 전에 돌린다 (SandGridRunLate 와 같은 길)
+		if (!GSandJobs.IsEmpty() || !GSandPost.IsEmpty())
+		{
+			FRDGBuilder G(RHICmdList, RDG_EVENT_NAME("SandGridRunBeforeFree"));
+			RunSandJobs(G, MAX_uint64); RunSandPost(G);
+			G.Execute();
+		}
+		delete S;
+	});
 	FlushRenderingCommands();
 }
 
@@ -1810,6 +1822,7 @@ void FSandGridGpu::Download(TArray<float>& OutW, TArray<float>& OutHU, TArray<fl
 void FSandGridGpu::FState::SnapList(const FSandGridGpuInit& P, TArray<FSnapEntry>& Out)
 {
 	using S = FSandGridGpu::FState;
+	// ⚠ 손으로 쓴 표 — FState 에 새 지속 버퍼가 생기면 여기 (조건 포함) + GStVersion 올림. 빠지면 저장 · 되돌리기가 그 버퍼를 조용히 놓친다 (병합 점검표 ui-02-log.md)
 	static const FSnapDesc T[] =
 	{
 		{ TEXT("U0"),        &S::U0,        16, ESnapN::Cell,    ESnapIf::Always },
@@ -1886,9 +1899,11 @@ namespace
 	}
 
 	// CPU 상태 (Global Constraints): SeaLevel · BoundaryDepth · FricX · GwFixL/R · TideBaseSea/Depth · LastAMax
+	//   ⚠ 새 CPU 상태 (Run 이 다음 프레임에 읽는 격자 멤버) → 여기 F[] · GStCpuNames · GStNumCpu (· FState::FSnapCpu::V) 를 같이 + GStVersion 올림. StateLayoutHash 가 이름 표를 본다
+	const TCHAR* const GStCpuNames[GStNumCpu] = { TEXT("SeaLevel"), TEXT("BoundaryDepth"), TEXT("FricX"), TEXT("GwFixL"), TEXT("GwFixR"), TEXT("TideBaseSea"), TEXT("TideBaseDepth"), TEXT("LastAMax") };
 	void SnapCpuIO(FSandGridGpuInit& P, float& TbS, float& TbD, float& LastA, float* V, bool bSet)
 	{
-		float* F[GStNumCpu] = { &P.SeaLevel, &P.BoundaryDepth, &P.FricX, &P.GwFixL, &P.GwFixR, &TbS, &TbD, &LastA };
+		float* F[GStNumCpu] = { &P.SeaLevel, &P.BoundaryDepth, &P.FricX, &P.GwFixL, &P.GwFixR, &TbS, &TbD, &LastA };   // 순서 = GStCpuNames
 		for (int32 k = 0; k < GStNumCpu; ++k) { if (bSet) { *F[k] = V[k]; } else { V[k] = *F[k]; } }
 	}
 
@@ -2214,5 +2229,9 @@ uint32 FSandGridGpu::StateLayoutHash()
 	TArray<FState::FSnapEntry> L; FState::SnapList(P, L);
 	uint32 H = FCrc::MemCrc32(&GStVersion, sizeof(GStVersion));
 	for (const FState::FSnapEntry& E : L) { H = FCrc::StrCrc32(E.D->Name, H); H = FCrc::MemCrc32(&E.Bytes, sizeof(E.Bytes), H); }
+	// 최종 리뷰 I3: CPU 상태 표 (개수 · 이름) 도 — CPU 칸이 바뀐 빌드의 저장 파일도 거른다
+	static_assert(sizeof(FState::FSnapCpu::V) / sizeof(float) == GStNumCpu, "FSnapCpu::V 크기 = GStNumCpu");
+	H = FCrc::MemCrc32(&GStNumCpu, sizeof(GStNumCpu), H);
+	for (const TCHAR* N : GStCpuNames) { H = FCrc::StrCrc32(N, H); }
 	return H;
 }

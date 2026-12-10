@@ -168,3 +168,37 @@
 - 저장 중 +77 MB (얼린 사본) 는 되돌리기 VRAM 예산에 안 셈. 바깥 격자 없는 장면의 지문 캐시는 바깥 0 으로 미리 채움.
 - `SandGridGpu.cpp` RequestState/PollState 렌더 람다를 고쳐 씀 (t5) — master (M5) 병합 때 충돌 가능. SandWaves 에는 t6 에서 넷 명령 콜백 한 줄 · `Deinitialize` 한 줄 · Tick 한 줄 더함.
 - 작은 것 (리뷰에서 미룸): 빈 획 (손 빈 쌓기) 도 되돌리기 한 단계 · 손님 있는 동안 HUD 에 되돌리기 꺼짐 표시가 늘 있지는 않음 (시도할 때만) · 패드 X 되돌리기는 uiscript 로 안 누름 · 시험 고리 (`TestAddFakeClient` · `TestReceiveStamp`) 가 출시 빌드 클래스에 있음 · `.bay` → `.bak` 이동 전 몸 CRC 는 안 봄 · 빈 `Saved/UITestSaves` 남음 · title 시험의 `UWorld*` 주소 비교 흔들림 (t3, 원인 미확정 — 이후 재현 없음).
+
+## 최종 리뷰 수정 (2026-12-10)
+
+- **I1 방장 수동 저장**: `UBaySession::CanSaveNow` 에서 `BayNetAllowsApply` 를 뺌 (`bAllowWithGuests` 인자도 없앰) — 설계 §3.1 "방장이 저장" 대로 손님이 있어도 수동 저장 · 저장하고 나가기 됨. 손님 · 입자 · UI 없는 실행은 `CanSave` 가 그대로 막고, 불러오기 · 적용 · 되돌리기만 혼자일 때 (`BayNetAllowsApply`).
+- **I2 저장하고 나가기**: 확인창이 떠 있는 사이 저장할 수 없게 되면 저장 없이 나가지 않고 "저장할 수 없음 — {이유} · 저장 안 하고 나갈까요?" 로 다시 묻는다.
+- **I3 상태 표 해시**: `StateLayoutHash` 가 CPU 상태 개수 (`GStNumCpu`) 와 이름 표 (`GStCpuNames`) 도 본다 (`static_assert` 로 `FSnapCpu::V` 크기 맞춤). 해시가 바뀌어 이 빌드 전에 쓴 `.bay` 는 목록에서 걸러짐 (ui-02 는 아직 출시 전).
+- **M1**: `FSandGridGpu` 소멸자의 렌더 명령이 `delete` 전에 남은 `GSandJobs` · `GSandPost` 를 돌림 (`SandGridRunLate` 와 같은 길) — 장면을 안 그린 프레임 뒤 맵이 바뀌어도 날 포인터가 남지 않음.
+- **M2**: `FlushHeldRemote` 를 Tick 처음에서 `UpdateTools` 의 되돌리기 칸 뜨기 바로 뒤 (로컬 스탬프 앞) 로 옮김 — 넷 명령이 오는 프레임에 누른 획도 뜬다. 그래도 못 뜨면 경고 로그 + 알림 "이 동작은 되돌릴 수 없음".
+- **M5 (설계 §3.1 손님 손 재고)**: 결론 — **저장 안 함**. 방장 쪽에 손님별 손 재고가 없다 (`Net/` 에 손님별 상태 없음, 넷 명령 `FSandResolvedStamp` 는 손님이 정한 양만 실어 옴). 방장 저장에는 방장 손 재고 (`HandM3`) 만.
+
+### M5 병합 점검표 (master 를 받을 때 반드시)
+
+- `FSandGridGpu::FState` 에 새 지속 버퍼 (프레임을 넘어 값을 들고 가는 것) → `SnapList` 에 한 줄 (조건 포함) + `GStVersion` 올림.
+- 새 격자 CPU 상태 (Run 이 다음 프레임에 읽는 멤버) → `SnapCpuIO` · `GStCpuNames` · `GStNumCpu` · `FSnapCpu::V` + `GStVersion` 올림.
+- 병합 뒤 `-savetest` · `-uiscript=undo,save` (`-sandwaves -nest`) 필수 — 둘 다 통과해야 병합 끝.
+
+### 시험 (`-uiscript=hostsave`, `-sandwaves -nest -mphost`)
+
+| 항목 | 빨강 (M2 고침만 뺀 빌드) | 초록 |
+|---|---|---|
+| HostManualSaveWithGuest (I1, 새) | — | PASS — 손님 2 · 저장 됨 · 적용 안 됨 |
+| HostPauseSaveEnabled (I1, 새) | — | PASS — 손님 2 · 메뉴 "저장" 켜짐 |
+| SaveExitBlockedAsks · SaveExitBlockedNo (I2, 새) | — | PASS — 다시 물음 · 월드 그대로 · 아니오 → 메뉴 그대로 |
+| HostUndoWithHeldRemote (M2, 새) | FAIL — 깊이 0 → 0 (+ 새 경고 "뜨지 못함") | PASS — 깊이 0 → 1, 그동안 넷 명령 13 개 |
+
+I2 의 빨강은 돌리지 않음 (예전 코드는 `SaveNow` 가 false 면 바로 `ReturnToTitle` — 월드가 바뀌어 FAIL 할 자리). I3 는 시험 없음 (`static_assert` 만).
+
+### 최종 회귀 (이 수정 바이너리)
+
+- `-uitest` 실패 0 (26 PASS) · `-savetest` 실패 0 · `-nettest` 실패 0.
+- `-uiscript`: save 13/13 · undo 7/7 · pause 17/17 · hostsave 10/10 · autosave 8/8 · title (플래그 없음, `-uishot`) 10/10.
+  - 첫 묶음 실행에서 hostsave 9/10 (HostUndoWithHeldRemote) · autosave 6/8 (AutosaveHeldWaits · AutosaveDefersWhileHeld) 이 **누름 자체가 안 들어감** (autosave "누름 0", hostsave 는 뜨기 경고도 없음 = 누름을 못 봄) 으로 FAIL — 같은 바이너리로 다시 돌려 hostsave 10/10 두 번 · autosave 8/8. 주입 마우스 입력 흔들림 (창 포커스 추정), 코드 원인 아님으로 판단.
+- 측정 경로 불변: `-gridwaves -nest -outly=340 -outdy=1 -morph -sus -wavesecs=60` 8 개 `cmp` 같음 · `-wavetooltest` 첫 번에 `T6 도구: 파냄 22.6 L · 쌓음 8.4 L · 손 14.2 L · 부은 물 24.1 L`.
+- 그 뒤 LOCTEXT 키 하나만 바꿈 (`UndoCaptureFail` 겹침 → `UndoStrokeCaptureFail`) — 다시 빌드한 최종 바이너리로 hostsave 10/10 · undo 7/7.

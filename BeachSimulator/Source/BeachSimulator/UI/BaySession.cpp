@@ -120,18 +120,18 @@ void UBaySession::ReopenMap()
 
 // ---- ui-02 t4 저장 ----
 
-bool UBaySession::CanSaveNow(FText& OutWhy, bool bAllowWithGuests) const
+bool UBaySession::CanSaveNow(FText& OutWhy) const
 {
 	if (bSaving) { OutWhy = LOCTEXT("SaveBusy", "저장 중"); return false; }
+	if (bTestSaveBlocked) { OutWhy = LOCTEXT("SaveTestBlocked", "시험: 저장 막음"); return false; }
 	const UBayUISubsystem* UI = GetGameInstance() ? GetGameInstance()->GetSubsystem<UBayUISubsystem>() : nullptr;
 	const IBaySimSource* Src = UI ? UI->GetSimSource() : nullptr;
 	if (!Src) { OutWhy = LOCTEXT("SaveNoSim", "해변이 없음"); return false; }
-	if (!Src->CanSave(OutWhy)) { return false; }   // UI 없는 실행 · 입자 · 손님
-	if (!bAllowWithGuests && !BayNetAllowsApply(FSandNetSession::Get(), OutWhy)) { return false; }   // R4: 손님 있는 방장은 수동 저장 · 불러오기 안 함
+	if (!Src->CanSave(OutWhy)) { return false; }   // UI 없는 실행 · 입자 · 손님. 손님 있는 방장은 저장함 (설계 §3.1 · 최종 리뷰 I1) — 막는 건 불러오기 · 적용 · 되돌리기 (BayNetAllowsApply)
 	return true;
 }
 
-bool UBaySession::SaveNow(TFunction<void(bool, const FText&)> Done, bool bAllowWithGuests)
+bool UBaySession::SaveNow(TFunction<void(bool, const FText&)> Done)
 {
 	if (bSaving)
 	{
@@ -139,7 +139,7 @@ bool UBaySession::SaveNow(TFunction<void(bool, const FText&)> Done, bool bAllowW
 		return true;
 	}
 	FText Why;
-	if (!CanSaveNow(Why, bAllowWithGuests)) { UE_LOG(LogBaySession, Display, TEXT("ui-02 저장 안 함: %s"), *Why.ToString()); return false; }
+	if (!CanSaveNow(Why)) { UE_LOG(LogBaySession, Display, TEXT("ui-02 저장 안 함: %s"), *Why.ToString()); return false; }
 	UBayUISubsystem* UI = GetGameInstance()->GetSubsystem<UBayUISubsystem>();
 	IBaySimSource* Src = UI->GetSimSource();
 	if (CurrentBeachId.IsEmpty())   // 플래그 실행 · 불러오기 실패 뒤 — 새 파일
@@ -271,7 +271,7 @@ bool UBaySession::TickAutosave(float Dt)
 	In.bSimRunning = !Src->IsSimPaused();
 	In.bToolHeld = Src->IsToolHeld();
 	FText Why;
-	In.bCanSave = CanSaveNow(Why, true);   // 방장은 손님이 있어도 (설계 §3.1 손님 퇴장 저장) — 손님 · 입자 · UI 없는 실행 · 저장 중이면 아님
+	In.bCanSave = CanSaveNow(Why);   // 방장은 손님이 있어도 (설계 §3.1 손님 퇴장 저장) — 손님 · 입자 · UI 없는 실행 · 저장 중이면 아님
 	if (In.bSimRunning) { PlaySec += Wall; }
 	const EBayAutosaveReason R = Autosave.Tick(Wall, In);
 	if (R == EBayAutosaveReason::None) { return true; }
@@ -279,7 +279,7 @@ bool UBaySession::TickAutosave(float Dt)
 	LastAutosavePlaySec = PlaySec;
 	++AutosaveStarts;
 	UE_LOG(LogBaySession, Display, TEXT("ui-02 자동 저장 시작 (%s · 플레이 %.2f s · 간격 %.0f s)"), R == EBayAutosaveReason::GuestLeft ? TEXT("손님 나감") : TEXT("간격"), PlaySec, In.IntervalSec);
-	if (SaveNow(nullptr, true)) { bAutoInFlight = true; }
+	if (SaveNow(nullptr)) { bAutoInFlight = true; }
 	else
 	{
 		// CanSaveNow 를 막 통과했으니 드묾 — 그래도 보이게 (HUD 알림)

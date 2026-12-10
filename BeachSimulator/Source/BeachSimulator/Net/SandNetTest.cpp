@@ -413,7 +413,7 @@ namespace SandNetTest
 
 	void ClientLeaveSaves()
 	{
-		// ui-02 t5 (설계 §3.1): 가짜 방장 세션 — 손님 나감 → 저장 요청 1 회 → 자동 저장 시계가 다음 Tick 에 저장 (손님 있는 방장도 — bAllowWithGuests).
+		// ui-02 t5 (설계 §3.1): 가짜 방장 세션 — 손님 나감 → 저장 요청 1 회 → 자동 저장 시계가 다음 Tick 에 저장 (손님 있는 방장도).
 		//   누르는 중이면 뗀 뒤 · 멈춤 중이어도 · 두 번째 Tick 은 없음. 손님 모드 세션은 연결 안 됨 (손님은 저장 안 함)
 		FSandGridGpu G; G.Init(DryGrid(64, 32, 0.05f, false));
 		UWorld* W = UWorld::CreateWorld(EWorldType::None, false);

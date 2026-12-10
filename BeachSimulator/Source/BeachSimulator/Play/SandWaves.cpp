@@ -908,6 +908,7 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 		if (PC->DeprojectMousePositionToWorld(O, Dir) && FVector2D(Dir.X, Dir.Y).Size() > 1e-3) { ShovelDir = FVector2f((float)Dir.X, (float)Dir.Y).GetSafeNormal(); }
 	}
 	UndoStrokeEdge(Tool >= 0, bHit && Tool >= 0);   // ui-02 t3: 누르기 시작 프레임에 되돌리기 칸 뜨기 — 이 프레임 스탬프를 넣기 (아래) 전
+	FlushHeldRemote();   // ui-02 t6: 지난 Tick 뒤 (멈춘 동안 포함) 온 넷 명령 — 이 프레임 Advance 가 넣음 (로컬 도구 앞). 최종 리뷰 M2: 뜨기 뒤 (쌓인 스탬프가 있으면 CaptureSlot 이 거부)
 	if (bHit && Tool == 0)
 	{
 		// 파기 = 삽질. 누른 순간 한 번, 누르고 있으면 주기마다 한 번 (Shift ×3 빠르게). 한 번에 날 모양 한 덩어리를 뜬다
@@ -1398,8 +1399,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	const bool bRun = !bSimPaused;
 	if (bRun)
 	{
-		FlushHeldRemote();   // ui-02 t6: 지난 Tick 뒤 (멈춘 동안 포함) 온 넷 명령 — 이 프레임 Advance 가 넣음 (예전에 격자에 쌓여 있던 것과 같은 순서 · 로컬 도구 앞)
-		Sky.Tick(*World, Dt);
+		Sky.Tick(*World, Dt);   // ui-02: 넷 명령 (FlushHeldRemote) 은 UpdateTools 안 — 되돌리기 칸 뜨기 뒤 · 로컬 스탬프 앞
 		UpdateTools(PC, PC->IsInputKeyDown(EKeys::LeftShift) ? 3.f : 1.f);
 		if (UEnvironmentClock* Env = World->GetSubsystem<UEnvironmentClock>())
 		{
@@ -2045,7 +2045,7 @@ void USandWavesSubsystem::ApplyRemote(const FSandResolvedStamp& S)
 {
 	// ui-02 t6 (R7-4): 넷 명령 (방장: 손님 RPC · 손님: 방장 중계) 은 월드 틱 — SandWaves Tick 사이에 온다. 바로 격자에 넣으면 쌓인 스탬프가 되어
 	//   시뮬이 안 도는 동안 (멈춤 메뉴 · 멈추는 그 프레임에 온 것) 상태 뜨기 (RequestState) 가 거부돼 자동 저장이 안 끝남 (hostsave 시험).
-	//   격자가 받는 때는 어차피 다음 Advance 라 결과는 같다 — 시뮬이 도는 다음 Tick 의 처음 (FlushHeldRemote) 까지 잡아 둔다 (통계도 그때)
+	//   격자가 받는 때는 어차피 다음 Advance 라 결과는 같다 — 시뮬이 도는 다음 Tick 의 UpdateTools (되돌리기 칸 뜨기 뒤 · 로컬 스탬프 앞, FlushHeldRemote) 까지 잡아 둔다 (통계도 그때)
 	HeldRemote.Add(S);
 }
 
@@ -2147,7 +2147,10 @@ void USandWavesSubsystem::UndoStrokeEdge(bool bHeld, bool bWillStamp)
 	FText Why;
 	if (!BayUndoAllowed(UndoGate(), Why)) { return; }
 	const int32 Slot = UndoRing.PeekPush();
-	if (Slot >= 0 && CaptureUndoSlot(Slot)) { UndoRing.CommitPush(Slot); }
+	if (Slot >= 0 && CaptureUndoSlot(Slot)) { UndoRing.CommitPush(Slot); return; }
+	// 최종 리뷰 M2: 뜨지 못한 획은 조용히 빠지지 않게 (누른 동안 다시 뜨면 획 중간 상태라 이 획은 되돌리기 없음)
+	UE_LOG(LogSandWaves, Warning, TEXT("ui-02 되돌리기: 누르기 시작에 칸 %d 를 뜨지 못함 — 이 동작은 되돌릴 수 없음"), Slot);
+	UndoNote(LOCTEXT("UndoStrokeCaptureFail", "이 동작은 되돌릴 수 없음"));
 }
 
 bool USandWavesSubsystem::CaptureUndoSlot(int32 Slot)

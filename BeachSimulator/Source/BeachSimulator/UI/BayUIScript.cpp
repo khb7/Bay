@@ -24,6 +24,7 @@
 #include "BayBeachList.h"
 #include "BayNewBeach.h"
 #include "BaySaveFiles.h"
+#include "BayUndo.h"
 #include "Engine/Texture2D.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
@@ -2004,6 +2005,7 @@ namespace
 
 	// ---- 시나리오: hostsave — ui-02 t6 (R7-4). `-sandwaves -nest -mphost`. 가짜 손님 둘 (relay 없음, -nettest 와 같은 시험 고리) + 매 프레임 손님 명령 도착 (HostOnStamps 와 같은 Apply 길 — SandWaves 틱 사이에)
 	//   ① 손님이 있는 채 간격 자동 저장이 끝남 ② 손님 나감 → 저장이 끝남 ③ 멈춤 중 손님 나감 (명령은 계속 옴) → 저장이 끝남
+	//   최종 리뷰: 손님 있는 방장 수동 저장 · 메뉴 저장 단추 켜짐 (I1) ④ 저장하고 나가기 중 저장 못 하게 됨 → 다시 물음 (I2) ⑤ 넷 명령이 오는 중 누른 획도 되돌리기 (M2)
 	//   (③ 은 고치기 전 FAIL: 멈춘 동안 온 명령이 격자에 쌓인 스탬프로 남아 RequestState 가 거부 — SandWaves::ApplyRemote 가 다음 도는 Tick 까지 잡아 둠)
 	void BuildHostSave(TArray<FBayUIStep>& S)
 	{
@@ -2046,6 +2048,10 @@ namespace
 			N->TestAddFakeClient();
 			Mark(R);
 			R.Check(TEXT("HostSaveSetup"), N->NumClients() == 2 && (!GS || GS->GetAutosave()), FString::Printf(TEXT("손님 %d · 자동 저장 %d"), N->NumClients(), GS && GS->GetAutosave()));
+			// 최종 리뷰 I1 (설계 §3.1 방장이 저장): 손님 있는 방장도 수동 저장 · 저장하고 나가기 됨. 불러오기 · 적용 · 되돌리기는 여전히 안 됨
+			FText Why, WhyApply;
+			const bool bCan = Se->CanSaveNow(Why), bApply = BayNetAllowsApply(N, WhyApply);
+			R.Check(TEXT("HostManualSaveWithGuest"), bCan && !bApply, FString::Printf(TEXT("손님 %d · 저장 %d '%s' · 적용 %d '%s'"), N->NumClients(), bCan, *Why.ToString(), bApply, *WhyApply.ToString()));
 			return true;
 		});
 		S.Add(WaitAuto(TEXT("HostIntervalSaveWithGuest"), EBayAutosaveReason::Interval, TEXT("host_autosave")));
@@ -2064,6 +2070,12 @@ namespace
 		S.Add([Mark](FBayUIScriptRun& R)
 		{
 			if (R.StepFrame < 10) { return false; }   // 멈춘 동안 명령이 쌓이게
+			// 최종 리뷰 I1: 손님 둘이 있는 방장의 일시정지 메뉴 "저장" 단추가 켜짐
+			const UBayPauseMenu* P = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu);
+			const UBayButton* B = P ? P->GetItem(EBayPauseItem::Save) : nullptr;
+			const UBaySession* Se = UBaySession::Get(R.World);
+			R.Check(TEXT("HostPauseSaveEnabled"), B && B->GetIsEnabled() && FSandNetSession::Get()->NumClients() == 2 && Se && !Se->IsSaving(),
+				FString::Printf(TEXT("단추 %d · 켜짐 %d · 손님 %d · 저장 중 %d"), B != nullptr, B && B->GetIsEnabled(), FSandNetSession::Get()->NumClients(), Se && Se->IsSaving()));
 			Mark(R);
 			FSandNetSession::Get()->TestRemoveFakeClients();
 			return true;
@@ -2078,6 +2090,72 @@ namespace
 			R.World->GetSubsystem<USandWavesSubsystem>()->GetToolTotals(D, P, W);
 			const double Want = St->NInject * 1e-6;
 			R.Check(TEXT("HostStampsNotLost"), FMath::Abs(D - Want) <= 3.5e-6 + 1e-4 * Want, FString::Printf(TEXT("파냄 %.4f mL · 받은 명령 %d 개 = %.4f mL"), D * 1e6, St->NInject, Want * 1e6));
+			return true;
+		});
+		// ④ 최종 리뷰 I2: "저장하고 나가기" 를 고른 사이 저장할 수 없게 됨 → 저장 없이 나가지 않고 다시 묻는다 (아니오 → 그대로)
+		TSharedRef<FBayWorldMark> Old = MakeShared<FBayWorldMark>();
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("SaveExitBlockedAsks"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr; }, 30));
+		S.Add(Click(TEXT("SaveExitBlockedAsks"), [](FBayUIScriptRun& R) -> UWidget* { const UBayPauseMenu* P = ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu); return P ? P->GetItem(EBayPauseItem::Title) : nullptr; }));
+		S.Add(Until(TEXT("SaveExitBlockedAsks"), [](FBayUIScriptRun& R) { const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal); return C && C->GetAlt() && C->GetAlt()->IsVisible(); }, 30));
+		S.Add([St, Ses, Old](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 3) { return false; }
+			const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal);
+			UBaySession* Se = Ses(R);
+			const bool bYesOn = C && C->GetYes() && C->GetYes()->GetIsEnabled();
+			if (!bYesOn) { R.Check(TEXT("SaveExitBlockedAsks"), false, TEXT("저장하고 나가기 단추가 꺼짐 (저장할 수 있어야 함)")); R.bStop = true; return true; }
+			St->Serial0 = Se->GetSaveSerial();
+			Old->Mark(R);
+			Se->SetTestSaveBlocked(true);   // 확인창이 떠 있는 사이 저장할 수 없게 됨
+			R.Cleanup.Add([WSe = TWeakObjectPtr<UBaySession>(Se)]() { if (UBaySession* X = WSe.Get()) { X->SetTestSaveBlocked(false); } });
+			return true;
+		});
+		S.Add(Click(TEXT("SaveExitBlockedAsks"), [](FBayUIScriptRun& R) -> UWidget* { const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal); return C ? C->GetYes() : nullptr; }));
+		S.Add(Until(TEXT("SaveExitBlockedAsks"), [](FBayUIScriptRun& R) { const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal); return C && C->GetMessage().ToString().StartsWith(TEXT("저장할 수 없음")); }, 30));
+		S.Add([St, Ses, Old](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 3) { return false; }
+			const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal);
+			UBaySession* Se = Ses(R);
+			const FString M = C ? C->GetMessage().ToString() : FString();
+			R.Check(TEXT("SaveExitBlockedAsks"), M == TEXT("저장할 수 없음 — 시험: 저장 막음 · 저장 안 하고 나갈까요?") && !Old->IsNew(R) && !Se->HasDecided() && !Se->IsSaving() && Se->GetSaveSerial() == St->Serial0,
+				FString::Printf(TEXT("글 '%s' · 월드 바뀜 %d · 타이틀로 정함 %d · 저장 중 %d · 저장 끝남 %d"), *M, Old->IsNew(R), Se->HasDecided(), Se->IsSaving(), Se->GetSaveSerial() != St->Serial0));
+			R.Shot(TEXT("save_exit_blocked"));
+			return true;
+		});
+		S.Add(Click(TEXT("SaveExitBlockedNo"), [](FBayUIScriptRun& R) -> UWidget* { const UBayConfirm* C = ActiveOn<UBayConfirm>(R, EBayUILayer::Modal); return C ? C->GetNo() : nullptr; }));
+		S.Add([Ses, Old](FBayUIScriptRun& R)
+		{
+			if (R.StepFrame < 10) { return false; }
+			UBaySession* Se = Ses(R);
+			Se->SetTestSaveBlocked(false);
+			R.Check(TEXT("SaveExitBlockedNo"), !ActiveOn<UBayConfirm>(R, EBayUILayer::Modal) && ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) && !Old->IsNew(R) && !Se->HasDecided(),
+				FString::Printf(TEXT("확인창 %d · 메뉴 %d · 월드 바뀜 %d · 타이틀로 정함 %d"), ActiveOn<UBayConfirm>(R, EBayUILayer::Modal) != nullptr, ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr, Old->IsNew(R), Se->HasDecided()));
+			return true;
+		});
+		S.Add(Tap(EKeys::Escape));
+		S.Add(Until(TEXT("SaveExitBlockedNo"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Game; }, 30));
+		// ⑤ 최종 리뷰 M2: 혼자 된 방장 — 넷 명령이 매 프레임 오는 중에 삽을 누른 획도 되돌리기 칸이 뜬다
+		//   (고치기 전: Tick 처음의 FlushHeldRemote 가 격자에 스탬프를 쌓아 같은 프레임 CaptureSlot 이 거부 → 이 획은 조용히 되돌리기 없음)
+		struct FUndoSt { int32 Depth0 = -1; int32 Inject0 = 0; FVector2D Px; };
+		TSharedRef<FUndoSt> Us = MakeShared<FUndoSt>();
+		S.Add([Us](FBayUIScriptRun& R) { Us->Px = FVector2D(FMath::RoundToDouble(ViewSize(R).X * 0.5), FMath::RoundToDouble(ViewSize(R).Y * 0.5)); BayUIInject::MouseMove(Us->Px); return R.StepFrame >= 3; });
+		AddSelect(S, EKeys::One, EBayTool::Shovel);
+		S.Add([St, Us](FBayUIScriptRun& R)
+		{
+			USandWavesSubsystem* W = R.World->GetSubsystem<USandWavesSubsystem>();
+			if (R.StepFrame == 0) { Us->Depth0 = W->UndoDepth(); Us->Inject0 = St->NInject; BayUIInject::MouseButton(EKeys::LeftMouseButton, true, Us->Px); }
+			if (R.StepFrame == 4) { BayUIInject::MouseButton(EKeys::LeftMouseButton, false, Us->Px); }
+			return R.StepFrame >= 12;
+		});
+		S.Add([St, Us](FBayUIScriptRun& R)
+		{
+			USandWavesSubsystem* W = R.World->GetSubsystem<USandWavesSubsystem>();
+			FText Why;
+			const bool bAllowed = W->CanUndo(Why);   // 혼자 · 뗌 · 깊이 > 0
+			R.Check(TEXT("HostUndoWithHeldRemote"), bAllowed && W->UndoDepth() == Us->Depth0 + 1 && St->NInject > Us->Inject0 && FSandNetSession::Get()->NumClients() == 0,
+				FString::Printf(TEXT("되돌리기 됨 %d '%s' · 깊이 %d → %d · 그동안 넷 명령 %d 개 · 손님 %d"), bAllowed, *Why.ToString(), Us->Depth0, W->UndoDepth(), St->NInject - Us->Inject0, FSandNetSession::Get()->NumClients()));
 			return true;
 		});
 	}

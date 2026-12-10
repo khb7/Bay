@@ -104,7 +104,16 @@ void UBayPauseMenu::BuildTree()
 					UBaySession* S = WSes.Get();
 					if (!S || C == EBayConfirmChoice::No) { return; }
 					if (C == EBayConfirmChoice::Alt) { S->ReturnToTitle(); return; }   // 다음 틱에 같은 맵을 다시 엶 → 시뮬 없음 → 타이틀 (저장 중이면 끝난 뒤)
-					const bool bStarted = S->SaveNow([WSes](bool bOk, const FText& Err)
+					FText Why2;
+					if (!S->IsSaving() && !S->CanSaveNow(Why2))
+					{
+						// 최종 리뷰 I2: 확인창이 떠 있는 사이 저장할 수 없게 됨 — 고른 건 "저장하고" 나가기라 저장 없이 나가지 않고 다시 묻는다
+						UBayUISubsystem* Sub2 = S->GetGameInstance()->GetSubsystem<UBayUISubsystem>();
+						if (!Sub2) { return; }
+						Sub2->Confirm(FText::Format(LOCTEXT("PauseCantSaveLeave", "저장할 수 없음 — {0} · 저장 안 하고 나갈까요?"), Why2), [WSes](bool bYes) { if (bYes && WSes.IsValid()) { WSes->ReturnToTitle(); } });
+						return;
+					}
+					S->SaveNow([WSes](bool bOk, const FText& Err)
 					{
 						UBaySession* S2 = WSes.Get();
 						if (!S2) { return; }
@@ -112,8 +121,7 @@ void UBayPauseMenu::BuildTree()
 						UBayUISubsystem* Sub2 = S2->GetGameInstance()->GetSubsystem<UBayUISubsystem>();
 						if (!Sub2) { return; }
 						Sub2->Confirm(FText::Format(LOCTEXT("PauseSaveFailLeave", "저장 실패 — {0} · 저장 안 하고 나갈까요?"), Err), [WSes](bool bYes) { if (bYes && WSes.IsValid()) { WSes->ReturnToTitle(); } });
-					});
-					if (!bStarted) { S->ReturnToTitle(); }   // 그 사이 저장할 수 없게 됨 (손님 들어옴 등) — 고른 건 나가기
+					});   // 위에서 CanSaveNow (또는 저장 중 — 그 저장에 붙음) 를 봤으니 늘 시작함
 				});
 			};
 		}

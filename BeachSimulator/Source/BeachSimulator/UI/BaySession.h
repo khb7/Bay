@@ -2,7 +2,7 @@
 //   (`-sandwaves -nest`) 을 명령줄 대신 데이터로 넘기고 같은 맵을 다시 연다. USandWavesSubsystem 이 ShouldCreateSubsystem · OnWorldBeginPlay 에서 읽는다
 //   (LoadMap 은 SetGameInstance 를 InitWorld 앞에서 함 → 월드 서브시스템을 만들 때 Outer 월드의 GameInstance 로 세션을 찾을 수 있다)
 //   ui-02 t4: 지금 해변 (id · 이름) · 불러오기 (PendingLoadId → 맵 다시 엶 → SandWaves 가 파일을 읽어 첫 Tick 전에 적용) · 저장 (SaveNow — 자동 저장도 이걸 부른다)
-//   ui-02 t5: 자동 저장 (UI/BayAutosave 판단 — 간격 · 손님 퇴장 · 누르는 중 미룸). 방장은 손님이 있어도 (bAllowWithGuests), 손님 · 입자 · UI 없는 실행은 안 함 (CanSave)
+//   ui-02 t5: 자동 저장 (UI/BayAutosave 판단 — 간격 · 손님 퇴장 · 누르는 중 미룸). 방장은 손님이 있어도, 손님 · 입자 · UI 없는 실행은 안 함 (CanSave)
 #pragma once
 
 #include "CoreMinimal.h"
@@ -47,11 +47,11 @@ public:
 	/** 불러오기 실패 (파일 · 적용) — 지금 해변 id 를 잊는다 (기본 장면이 그 파일을 덮지 않게) */
 	void OnLoadFailed(const FString& Id, const FString& Why);
 
-	// ui-02 t4 저장 (설계 §3.1: 방장만 — 손님 · 손님 있는 방장은 안 됨, 방장 자동 저장은 Task 5)
-	/** 지금 저장할 수 있나 — 아니면 이유. bAllowWithGuests: 방장 자동 저장 (Task 5) 이 손님 있어도 저장할 때 */
-	bool CanSaveNow(FText& OutWhy, bool bAllowWithGuests = false) const;
+	// ui-02 t4 저장 (설계 §3.1: 방장이 저장 — 손님이 있어도 (최종 리뷰 I1). 손님은 안 됨. 불러오기 · 적용 · 되돌리기만 혼자일 때 (BayNetAllowsApply))
+	/** 지금 저장할 수 있나 — 아니면 이유 (저장 중 · 해변 없음 · CanSave: UI 없는 실행 · 입자 · 손님) */
+	bool CanSaveNow(FText& OutWhy) const;
 	/** 지금 해변 저장: 상태 뜨기 (비동기) + 썸네일 → 일꾼 스레드에서 파일 쓰기 → 게임 스레드에서 Done(성공, 이유). 시작 못 하면 false (Done 안 부름) */
-	bool SaveNow(TFunction<void(bool bOk, const FText& Err)> Done = nullptr, bool bAllowWithGuests = false);
+	bool SaveNow(TFunction<void(bool bOk, const FText& Err)> Done = nullptr);
 	bool IsSaving() const { return bSaving; }
 	/** 마지막 저장 결과 (HUD 알림) — 끝날 때마다 Serial 하나 더 */
 	int32 GetSaveSerial() const { return SaveSerial; }
@@ -73,6 +73,8 @@ public:
 	double GetLastAutosavePlaySec() const { return LastAutosavePlaySec; }
 	EBayAutosaveReason GetLastAutosaveReason() const { return LastAutosaveReason; }
 	int32 GetAutosaveStarts() const { return AutosaveStarts; }
+	/** 시험용 (최종 리뷰 I2): 켜면 CanSaveNow 가 "시험: 저장 막음" 으로 거부 — 확인창이 떠 있는 사이 저장할 수 없게 되는 경우 */
+	void SetTestSaveBlocked(bool b) { bTestSaveBlocked = b; }
 
 	static constexpr const TCHAR* DefaultBeachArgs = TEXT("-sandwaves -nest");   // 설계 §6: README 게임 실행 기본값을 데이터로
 	static UBaySession* Get(const UObject* WorldContext);
@@ -92,6 +94,7 @@ private:
 	FString CurrentBeachId, CurrentName, PendingLoadId;
 	// 저장 진행
 	bool bSaving = false, bStateDone = false;
+	bool bTestSaveBlocked = false;
 	TFunction<void()> AfterSave;   // ui-02 t6: 저장이 끝난 뒤 할 맵 바꾸기 (예전 bReturnAfterSave)
 	TSharedPtr<FBayBeachState> SaveState;
 	TSharedPtr<FBayThumbShot, ESPMode::ThreadSafe> Thumb;
