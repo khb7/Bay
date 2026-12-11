@@ -1,6 +1,6 @@
 #include "BaySaveFiles.h"
 #include "BayBeachState.h"
-#include "../Play/SandWaves.h"   // BuildWaveScene (지문의 격자 크기)
+#include "../Play/WaveScene.h"   // BuildWaveScene (지문의 격자 크기)
 #include "SandGridGpu.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"

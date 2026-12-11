@@ -4,7 +4,7 @@
 #include "SandGridGpu.h"
 #include "RenderingThread.h"
 #include "HAL/IConsoleManager.h"
-#include "../Play/SandWaves.h"
+#include "../Play/WaveScene.h"
 #include "../Play/EnvironmentClock.h"
 #include "../UI/BayBeachState.h"
 #include "Serialization/MemoryWriter.h"

@@ -1,4 +1,4 @@
-#include "SandPlay.h"
+﻿#include "SandPlay.h"
 
 #include "Camera/CameraActor.h"
 #include "Components/LightComponent.h"
@@ -114,7 +114,7 @@ void USandPlaySubsystem::OnWorldBeginPlay(UWorld& World)
 	const FVector Target = Box.GetCenter() + Offset;
 	const FVector Eye = Target + FVector(-0.75, -0.55, 0.6).GetSafeNormal() * (Box.GetExtent().Size2D() * 2.2);
 	const FRotator Rot = (Target - Eye).Rotation();
-	Yaw = (float)Rot.Yaw; Pitch = (float)Rot.Pitch;
+	FreeCam.SetRotation(Rot);
 	Cam = World.SpawnActor<ACameraActor>(Eye, Rot);
 	if (APlayerController* PC = UGameplayStatics::GetPlayerController(&World, 0))
 	{
@@ -198,33 +198,6 @@ bool USandPlaySubsystem::Pick(const FVector& WorldOrigin, const FVector& WorldDi
 	return false;
 }
 
-void USandPlaySubsystem::UpdateCamera(APlayerController* PC, float Dt)
-{
-	// 가운데 버튼 끌기 = 둘러보기, WASD QE = 이동
-	float Mx = 0.f, My = 0.f;
-	PC->GetMousePosition(Mx, My);
-	const FVector2D Mouse(Mx, My);
-	const bool bMid = PC->IsInputKeyDown(EKeys::MiddleMouseButton);
-	if (bMid && bLooking)
-	{
-		const FVector2D Dm = Mouse - LastMouse;
-		Yaw += 0.25f * (float)Dm.X;
-		Pitch = FMath::Clamp(Pitch - 0.25f * (float)Dm.Y, -89.f, 89.f);
-	}
-	bLooking = bMid;
-	LastMouse = Mouse;
-	const FRotator Rot(Pitch, Yaw, 0.f);
-	FVector Move = FVector::ZeroVector;
-	if (PC->IsInputKeyDown(EKeys::W)) { Move += Rot.Vector(); }
-	if (PC->IsInputKeyDown(EKeys::S)) { Move -= Rot.Vector(); }
-	if (PC->IsInputKeyDown(EKeys::D)) { Move += FRotationMatrix(Rot).GetUnitAxis(EAxis::Y); }
-	if (PC->IsInputKeyDown(EKeys::A)) { Move -= FRotationMatrix(Rot).GetUnitAxis(EAxis::Y); }
-	if (PC->IsInputKeyDown(EKeys::E)) { Move += FVector::UpVector; }
-	if (PC->IsInputKeyDown(EKeys::Q)) { Move -= FVector::UpVector; }
-	const float Speed = PC->IsInputKeyDown(EKeys::LeftShift) ? 300.f : 100.f;
-	Cam->SetActorLocationAndRotation(Cam->GetActorLocation() + Move.GetSafeNormal() * Speed * Dt, Rot);
-}
-
 void USandPlaySubsystem::ApplyStroke(int32 Tool, const FVector3f& At)
 {
 	// 연속 브러시 — 같은 도구로 끄는 중이면 지난 커서 → 지금 커서 사이를 반지름 0.4 배 간격으로 채운다 (빨리 끌어도 점선이 안 되게).
@@ -277,7 +250,7 @@ bool USandPlaySubsystem::Tick(float DeltaTime)
 	if (!Sim.IsValid() || !PC || !Cam) { return true; }
 	const bool bAuto = !ShotPath.IsEmpty();
 	const float Dt = FMath::Min(DeltaTime, 1.f / 30.f);
-	if (!bAuto) { UpdateCamera(PC, Dt); }
+	if (!bAuto) { FreeCam.UpdateFromKeys(PC, Cam, Dt); }   // 가운데 버튼 끌기 = 둘러보기, WASD QE = 이동
 
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp)) { BrushR = FMath::Min(40.f, BrushR * 1.15f); }
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown)) { BrushR = FMath::Max(3.f, BrushR / 1.15f); }

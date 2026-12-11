@@ -1,0 +1,39 @@
+# solid-01 — SOLID 점검 (2026-12-12)
+
+대상: 게임 코드 (`Play` · `UI` · `Net` · `Mesh` · `Grid` · `SandGpu`). `Spike` (실험) · `*Test.cpp` · `BayUIScript.cpp` (시험 스크립트) 는 뺌.
+
+## 찾은 것
+
+| # | 원칙 | 위치 | 내용 | 이번 처리 |
+|---|---|---|---|---|
+| 1 | SRP | `Play/SandWaves.cpp` (2274 줄) | 한 파일에 ① 장면 만들기 (스펙트럼 · 해변 단면 · 경계) ② 게임 서브시스템 ③ 화면 없는 측정 (dam-break · 조석 · 파도 측정, 약 520 줄) | ① → `WaveScene.{h,cpp}`, ③ → `WaveMeasure.cpp`. SandWaves.cpp 1417 줄 |
+| 2 | DIP | `UI/BaySaveFiles.cpp` · `Grid/SandSaveTest.cpp` → `Play/SandWaves.h` | `BuildWaveScene` 하나 쓰려고 게임 서브시스템 헤더 (UCLASS · 넷 · UI 헤더 묶음) 를 끌어옴 | `WaveScene.h` 만 포함 (CoreMinimal + SandGridGpu.h) |
+| 3 | SRP · 중복 | `USandWavesSubsystem::UpdateCamera` · `USandPlaySubsystem::UpdateCamera` | 같은 자유 카메라 코드 두 벌 (속도만 다름) | `Play/FreeCamera.{h,cpp}` `FFreeCamera` 로 합침. 속도는 값 (Waves 200/600 · Play 100/300) |
+| 4 | SRP | `USandWavesSubsystem` (멤버 약 100 개) | 격자 · 도구 (삽 · 손 재고) · 입자 모래 · 되돌리기 · 저장/불러오기 뜨기 · 넷 · 진단 (거품 · A/B cvar · wake · 세굴) · 자동 스크린샷이 한 클래스 | **안 함** — 아래 후속 |
+| 5 | ISP | `UI/BaySimSource.h` `IBaySimSource` | HUD (GetHudData) · 멈춤 · 저장 · 되돌리기 · 도구 누름이 한 인터페이스. 쓰는 쪽은 각자 일부만 (HUD · 세션 · 컨트롤러) | **안 함** — 구현체가 하나라 이득이 작음. 4 를 할 때 같이 |
+
+괜찮은 것: `IBaySimSource` 는 소비자 (UI) 쪽에 있고 `TWeakInterfacePtr` 로 등록 — 의존 방향은 맞음 (DIP). `FBayUndoRing` · `FBayAutosaveClock` · `BayBeachState` 자유 함수는 이미 판단과 실행이 갈려 있음.
+
+## 검증
+
+- 빌드: 성공 (경고 1 개 `SandGridTest.cpp:779` C4305 — 기존, 손 안 댐)
+- 바이트 비교: 기준 (HEAD `40e07c6` 바이너리) · 새 빌드로 같은 측정
+  `-run=SpikeSweep -gridwaves -nest -outly=340 -outdy=1 -morph -sus -wavesecs=60` + `-dambreak` → `Saved/MeshRuns` 출력 9 개 모두 같음
+- `-uitest`: 26 PASS · 0 FAIL
+- `-uiscript=` (새 빌드, 키 되돌린 뒤): persist 5/5 · state 8/8 · undo 7/7 · hud 8/8 · save 13/13 · device 3/3 · tools 4/4
+
+## 곁에서 찾은 것 — 주 동작이 G 로 남음 (ui-03 미결의 원인)
+
+`-uiscript=pause` 의 8 번 단계는 다음 실행 `-uiscript=persist` 가 저장 유지를 보도록 **주 동작을 G 로 바꿔 둔 채** 끝나고, `persist` 가 기본값으로 되돌린다.
+ui-03 때 `pause` 만 돌리고 `persist` 를 안 돌려 `Saved/SaveGames/EnhancedInputUserSettings.sav` 에 G 가 남았다 →
+주입한 좌클릭이 주 동작이 아님 (ui-03 미결 "device · tools 클릭 주입 안 먹음", 이번 undo 1/7 · save 11/13 · hud HudToolHint 'G 붓기'). HEAD 빌드에서도 같은 실패라 이번 변경과 무관.
+`persist` 를 돌려 기본값으로 되돌림 → 위 시험 모두 통과 (ui-03 미결 해소). 앞으로 `pause` 를 돌리면 바로 `persist` 를 이어 돌릴 것.
+
+## 후속 (4 · 5)
+
+`USandWavesSubsystem` 을 나눌 순서 (결합 적은 것부터):
+1. 진단 (거품 · A/B cvar · wake · 세굴 · 프레임 통계 · 자동 스크린샷) → `FWaveDiagnostics`
+2. 도구 (삽 · 손 재고 · 스탬프 정하기/적용) → `FSandToolController`
+3. 되돌리기 (`InitUndo` … `TickUndo`) · 상태 뜨기 (`TickStateJobs`) → 각자 클래스
+4. 그때 `IBaySimSource` 를 HUD · 저장 · 되돌리기 셋으로
+각 단계마다 위 바이트 비교 + uiscript 로 확인.

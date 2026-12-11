@@ -1,12 +1,5 @@
-// M3 T3 — 파도 화면 (m3-plan.md). `-game -sandwaves` 로 띄우면 경사 해변 격자 (GPU 얕은 물) 에 이봉 스펙트럼 파도가 들어온다.
-//   해변 = Dean 평형 단면 h = A·x^(2/3) (A 0.1, 모래 0.2mm) + 물 위 1:15 (papers D-M3-6)
-//   바다 쪽 경계 = 리만 불변량 입사 · 반사 흡수 (D-M3-5), 경계 유의파고 = 쇄파대 포화 H_rms 0.42·h (Thornton & Guza 1982)
-//   스펙트럼 = 풍파 JONSWAP γ 3.3 + 너울 γ 20 (G-6c), 32 성분, 주파수를 칸 안에서 무작위 (반복 방지)
-//   가운데 끌기 둘러보기 · WASD QE 이동 · -sandwavesshot= (자동: 스크린샷 몇 장 후 종료)
-//   -swellfrac= (0.6) -swelltp= (12) -windtp= (5) -wavehs= (경계 포화값) -wavecells= (512) -manning= (0.025) -groundoff (지하수 · 침투 끔, m3-plan c6) -gwk= (5e-4)
-//   -waveh0= (먼바다 H0 1m) -igcoef= (경계 IG 유의파고 / H0, 0.25) -igoff -beachslope= (15 → 1:15) -waveseed=
-//   -nest (바깥 25cm 격자 → 안쪽 경계, m3-plan c4) -nestdepth= (3.3) -nestdx= (0.25)
-//   -wavedir= (평균 방향 10°) -swellspread= (15°) -windspread= (40°) — 방향 분산 (G-6c), 해안선 방향은 주기 경계
+﻿// M3 T3 — 파도 화면 (m3-plan.md). `-game -sandwaves` 로 띄우면 경사 해변 격자 (GPU 얕은 물) 에 이봉 스펙트럼 파도가 들어온다.
+//   장면 (해변 단면 · 경계 · 스펙트럼) 과 명령줄 옵션은 WaveScene.h, 화면 없는 측정은 WaveMeasure.cpp
 
 #pragma once
 
@@ -14,35 +7,14 @@
 #include "Containers/Ticker.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "SandGridGpu.h"   // TUniquePtr 소멸에 완전한 형 (generated.cpp 에서도)
+#include "WaveScene.h"     // FSwashZone 멤버
+#include "FreeCamera.h"
 #include "BeachSky.h"
 #include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
 #include "../UI/BaySimSource.h"
 #include "../UI/BayBeachState.h"
 #include "../UI/BayUndo.h"
 #include "SandWaves.generated.h"
-
-/** 파도 장면 (화면 · 측정 커맨드릿이 같이 쓴다) — 명령줄 옵션은 위 주석 */
-struct FWaveScene
-{
-	FSandGridGpuInit G;
-	FSandGridGpuInit GO;            // -nest 바깥 격자 (m3-plan c4)
-	bool bNest = false;
-	TArray<float> BCorner, BCellV;
-	int32 NX = 0, NY = 0;
-	float Dx = 0.05f, Dy = 0.05f, H0 = 0.f, Hs = 0.f;   // Dy: 안쪽 해안 방향 칸 (`-indy=`, papers D-M7-54)
-	double Xs = 0.0, Slope = 0.0, DeepH0 = 1.0, Tp = 12.0;
-	FString Info;
-};
-void BuildWaveScene(const TCHAR* Cmd, FWaveScene& Out);
-
-// swash 구역 경계 (papers D-M3-14 · m3-plan c7): 최근 Mem 초 안에 한 번이라도 마른 칸이 있는 열 중 가장 바다 쪽 — 되밀림 한계.
-// 그 땅 쪽은 swash 마찰 (n 0.025), 바다 쪽은 쇄파대 마찰 (Strickler 낟알 n)
-struct FSwashZone
-{
-	TArray<float> LastDry;
-	float Mem = 120.f;
-	float Update(const TArray<float>& W, const TArray<float>& BCellV, int32 NX, int32 NY, float Dx, float T);
-};
 
 /** ui-02 t4 불러오기 기록 (시험 · 로그) */
 struct FBayLoadInfo
@@ -92,7 +64,6 @@ public:
 
 private:
 	bool Tick(float DeltaTime);
-	void UpdateCamera(class APlayerController* PC, float Dt);
 	void UpdateSwash();
 	void InitSand(const TCHAR* Cmd);
 	void UpdateSand();
@@ -157,9 +128,7 @@ private:
 	float SandNextLog = 0.f, SandGpuSum = 0.f; int32 SandGpuN = 0;
 	bool bSandTest = false, bSandPitDone = false, bSandNoMesh = false, bProfiled = false, bSandMeshAlways = false;
 	double SecWall0 = 0.0; int32 LastGraveCount = -1, MeshQuietFrames = 0, MeshBuilds = 0, MeshFrames = 0;
-	float Yaw = 0.f, Pitch = -20.f;
-	FVector2D LastMouse = FVector2D::ZeroVector;
-	bool bLooking = false;
+	FFreeCamera FreeCam;   // 둘러보기 · 이동 (Play/FreeCamera.h)
 
 	FString ShotPath;
 	int32 Frames = 0, WallN = 0;
