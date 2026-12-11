@@ -71,6 +71,7 @@ UBayInputSet* UBayInputSet::Create(UObject* Outer)
 	S->Undo = MakeAction(S, TEXT("IA_Undo"), EInputActionValueType::Boolean, true);
 	S->Redo = MakeAction(S, TEXT("IA_Redo"), EInputActionValueType::Boolean, true);
 	S->UndoChord = MakeAction(S, TEXT("IA_UndoChord"), EInputActionValueType::Boolean);
+	S->HideHud = MakeAction(S, TEXT("IA_HideHud"), EInputActionValueType::Boolean, true);
 
 	UInputMappingContext* G = S->Game = NewObject<UInputMappingContext>(S, TEXT("IMC_Game"));
 	// Move: (앞, 오른쪽, 위)
@@ -105,6 +106,9 @@ UBayInputSet* UBayInputSet::Create(UObject* Outer)
 	Map(G, S->Undo, EKeys::Z, TEXT("Undo"), false, -1, false, false, S->UndoChord);
 	Map(G, S->Undo, EKeys::Gamepad_FaceButton_Left, TEXT("Undo_Pad"));
 	Map(G, S->Redo, EKeys::Y, TEXT("Redo"), false, -1, false, false, S->UndoChord);
+	// ui-03: HUD 숨기기 — F1 (Minecraft 관례) · 패드 보기 (비어 있던 버튼). ui-references §7-2
+	Map(G, S->HideHud, EKeys::F1, TEXT("HideHud"));
+	Map(G, S->HideHud, EKeys::Gamepad_Special_Left, TEXT("HideHud_Pad"));
 
 	// System (멈춤) 은 재지정 안 함 — 메뉴 닫기 (CommonUI Back) 가 같은 Esc · 메뉴 버튼 자리에 기대고, 잃으면 메뉴를 못 염
 	UInputMappingContext* Sys = S->System = NewObject<UInputMappingContext>(S, TEXT("IMC_System"));
@@ -137,6 +141,7 @@ FText BayGlyph(FName Action, EBayDevice D)
 		{ TEXT("Move"), { LOCTEXT("GlyphMoveMK", "WASD · QE"), LOCTEXT("GlyphMovePad", "왼 스틱 · 십자 위아래") } },
 		{ TEXT("Undo"), { LOCTEXT("GlyphUndoMK", "Ctrl+Z"), LOCTEXT("GlyphUndoPad", "X") } },
 		{ TEXT("Redo"), { LOCTEXT("GlyphRedoMK", "Ctrl+Y"), FText::GetEmpty() } },
+		{ TEXT("HideHud"), { LOCTEXT("GlyphHideHudMK", "F1"), LOCTEXT("GlyphHideHudPad", "보기") } },
 	};
 	for (const FRow& R : Rows)
 	{
@@ -174,6 +179,7 @@ TConstArrayView<FBayRemapRow> BayRemapRows()
 		{ LOCTEXT("RemapWheel", "원형 메뉴"), TEXT("ToolWheel"), TEXT("ToolWheel_Pad") },
 		{ LOCTEXT("RemapUndo", "되돌리기 (Ctrl+)"), TEXT("Undo"), TEXT("Undo_Pad") },
 		{ LOCTEXT("RemapRedo", "다시하기 (Ctrl+)"), TEXT("Redo"), NAME_None },
+		{ LOCTEXT("RemapHideHud", "HUD 숨기기"), TEXT("HideHud"), TEXT("HideHud_Pad") },
 	};
 	return Rows;
 }

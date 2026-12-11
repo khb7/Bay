@@ -96,6 +96,7 @@ UnrealEditor.exe BeachSimulator/BeachSimulator.uproject -game
 | 일시정지 · 설정 | Esc | Menu |
 | 되돌리기 (최대 10 단계) | Ctrl+Z | X |
 | 다시하기 | Ctrl+Y | — |
+| HUD 숨기기 · 보이기 | F1 | 보기 |
 
 되돌리기 · 다시하기는 혼자 놀 때만 됩니다 (손님이 있거나, 손님으로 접속했거나, 입자 모드 `-wavesand` 이거나, 도구를 누르는 중이면 꺼지고 화면 위에 이유가 잠깐 뜹니다).
 

@@ -152,6 +152,8 @@ namespace BayUITest
 			// ui-02 t3: 되돌리기 Ctrl+Z · 패드 X, 다시하기 Ctrl+Y (Ctrl = System 의 화음 액션)
 			{ true, EKeys::Z, TEXT("IA_Undo") }, { true, EKeys::Gamepad_FaceButton_Left, TEXT("IA_Undo") }, { true, EKeys::Y, TEXT("IA_Redo") },
 			{ false, EKeys::LeftControl, TEXT("IA_UndoChord") }, { false, EKeys::RightControl, TEXT("IA_UndoChord") },
+			// ui-03: HUD 숨기기 F1 · 패드 보기
+			{ true, EKeys::F1, TEXT("IA_HideHud") }, { true, EKeys::Gamepad_Special_Left, TEXT("IA_HideHud") },
 		};
 		UBayInputSet* Set = UBayInputSet::Create(GetTransientPackage());
 		if (!Set || !Set->Game || !Set->System) { Report(TEXT("KeyMap"), false, TEXT("컨텍스트 없음")); return; }

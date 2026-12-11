@@ -29,6 +29,8 @@ public:
 	EBayTool GetShownTool() const { return ShownTool; }
 	const FText& GetHintText(EBayAction A) const { return HintText[(int32)A]; }
 	bool IsSlotMuted(EBayTool T) const;
+	/** ui-03: 늘 보이는 부분 (시계 · 도구 칸 · 힌트 · 브러시 · 처음 안내) 이 숨겨져 있나. 알림 (되돌리기 · 저장) 은 숨김과 무관 */
+	bool IsHudHidden() const { return bShownHidden; }
 	int32 GetShownSec() const { return ShownSec; }
 	int32 GetClockFontSize() const;
 	/** t6 처음 안내 (카메라 조작 한 줄) 가 보이나 · 그 글자 */
@@ -55,6 +57,7 @@ private:
 	void SetCameraHint(bool bShow);
 	UFUNCTION() void OnInputSettingsChanged(UEnhancedInputUserSettings* Settings) { RefreshTools(); }
 	ABayPlayerController* BayPC() const;
+	bool PCHidden() const;
 
 	UPROPERTY() TObjectPtr<UBorder> SlotBox[(int32)EBayTool::Count];
 	UPROPERTY() TObjectPtr<UImage> SlotIcon[(int32)EBayTool::Count];   // ui-03 그림 아이콘 (SVG)
@@ -79,6 +82,9 @@ private:
 	FText HintText[2];
 	int32 ShownSec = -1, ShownBrushCm = -1, ShownTide = -1;
 	float ShownFill = -1.f;
+	UPROPERTY() TArray<TObjectPtr<UWidget>> Persistent;   // ui-03: 숨기기 대상
+	bool bShownHidden = false;
+	void ApplyHidden(bool bHidden);
 	bool bCameraHint = false;   // 처음 안내를 보이는 중 (UBayGameUserSettings::bSeenCameraHint 가 거짓일 때 켜고, 처음 카메라를 움직이면 끄고 저장)
 	FText CameraHintText;
 	FDelegateHandle ToolHandle, DeviceHandle;

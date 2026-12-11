@@ -30,6 +30,9 @@ public:
 	bool ActionTriggered(const UInputAction* A) const;
 	/** 도구 원형 메뉴가 열려 있나 (Tab · Y 를 쥔 동안) */
 	bool IsWheelOpen() const { return Wheel != nullptr; }
+	/** ui-03: HUD 숨김 (F1 · 패드 보기로 토글). 저장 안 함 — 해변에 들어올 때마다 보임으로 시작 (컨트롤러가 맵마다 새로 생김) */
+	bool IsHudHidden() const { return bHudHidden; }
+	void SetHudHidden(bool b) { bHudHidden = b; }
 	uint64 GetWheelOpenFrame() const { return WheelOpenFrame; }   // 시험용
 
 	FSimpleMulticastDelegate OnToolChanged;
@@ -60,4 +63,5 @@ private:
 	bool bWasDragging = false, bGameInput = true, bInputReady = false;
 	uint64 WheelOpenFrame = 0;   // 연 프레임 (GFrameCounter) — 그 다음 프레임까지는 커서를 안 읽음 (SetMouseLocation 직후 옛 커서)
 	FDelegateHandle MethodHandle;
+	bool bHudHidden = false;   // ui-03
 };

@@ -23,3 +23,22 @@
 - 시안과 다른 점: 칸 왼쪽 위 숫자 (1 – 6) 없음 · 비활성 칸에 회색조 없음 (색이 조금 남음) · 선택 칸 빛 번짐 없음.
 - 원형 메뉴 (`BayToolWheel`) 는 아직 글자.
 - 조각칼 등 그림 다듬기.
+
+## t2 — HUD 숨기기 (2026-12-11)
+
+### 정한 것 (근거 `ui-references.md` §7-2, 설계 `ui-01-design.md` §5.3)
+- 키: F1 · 패드 보기 (`Gamepad_Special_Left`, 비어 있던 버튼). 설정 → 조작에 "HUD 숨기기" 줄 (재지정 가능).
+- 숨기는 것: 늘 보이는 판 — 시계 · 도구 칸 + 힌트 · 브러시 · 처음 안내. 알림 (되돌리기 · 저장) 은 숨김 중에도 잠깐 뜸.
+- 저장 안 함: 상태는 컨트롤러에 (`ABayPlayerController::bHudHidden`), 맵마다 새로 → 해변에 들어올 때마다 보임.
+- 엔진 디버그 키 F1 (`viewmode wireframe`, 개발 빌드) 이 겹쳐 `DefaultInput.ini` `[/Script/Engine.PlayerInput]` 에서 뺌. 처음엔 `[InputSettings]` 섹션에 넣어 안 먹었음.
+
+### 시험
+| 실행 | 결과 |
+|---|---|
+| `-run=SpikeSweep -uitest` | 실패 0 (KeyMap 표에 F1 · 보기 → `IA_HideHud` 더함) |
+| `-uiscript=hud` | 8/8 — 새 3 개: HudHideF1 (숨김 + 보기 모드 Lit 그대로) · HudHiddenToast (숨긴 채 Ctrl+Z → "되돌리기 안 됨 — 되돌릴 것 없음" 뜸) · HudShowPad (보기로 다시 보임). 스크린샷 `Docs/design/ui-icons/test-hud-hide.png` (위: 평소 · 가운데: 숨김 · 아래: 숨김 중 알림) |
+| `-uiscript=wheel` · `pause` | 5/5 · 17/17 |
+| `-uiscript=device` · `tools` | 2/3 · 1/4 — **이번 변경과 무관**: `17eaa8a` (ui-03 전) 로 되돌려 빌드해도 같은 실패 (`InputDeviceMouse`: 주입한 좌클릭이 주 동작 0.00). 아래 미결 |
+
+### 미결
+- **`device` · `tools` 시나리오의 마우스 클릭 주입이 안 먹음** — ui-02 끝 (device 3/3 · tools 4/4) 이후 생김. `17eaa8a` 에서도 재현 → 코드 변경보다 실행 환경 (창 포커스 · 화면 배율 · 엔진 갱신 등) 쪽으로 보임. 원인 확인 안 함.

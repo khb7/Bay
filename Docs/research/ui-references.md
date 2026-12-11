@@ -91,6 +91,20 @@
 - 없는 것: CSS `filter: grayscale` · `box-shadow` 에 해당하는 Slate 기능 → 비활성 칸은 투명도만, 선택 칸은 밝은 테두리만.
 - PNG 로 미리 굽는 대안은 필요 없어짐.
 
+### 7-2. HUD 숨기기 — 비슷한 게임 (2026-12-11 조사, ui-03)
+
+| 사례 | 키 · 방식 | 우리에게 |
+|---|---|---|
+| **Tiny Glade** △ (Steam 토론 · 가이드, 커뮤니티) | 사진 모드에서 H 로 UI 숨김. 키는 설정에서 재지정 가능. 한 기사는 F11 이라 적음 (구버전일 수 있음). 자동 타임랩스 중엔 숨기기 키가 안 먹음 | 키 재지정 가능하게 |
+| **Minecraft Java** △ (minecraft.wiki HUD) | F1 토글. 일부 화면 겹침 (overlay) 은 F1 에서도 안 숨겨짐 | F1 = 가장 널리 알려진 관례. "알림 일부는 남김" 의 선례 |
+| **Satisfactory** △ (공식 wiki Controls · 공식 Q&A) | 건축 모드 T = Toggle HUD. Q&A 에 "숨긴 HUD 가 건축 모드를 나와도 계속 숨겨져 있다" 보고 | 숨김 상태가 남아 헷갈림 → **저장하지 않고 들어올 때마다 보임** |
+| **FFXIV** △ (Destructoid · Dot Esports) | Scroll Lock, 패드 LB + 보기 · L1 + 터치패드, 재지정 가능 | 패드는 보기 (Select 계열) 버튼 |
+| **XAG 117** △ (Microsoft) | 움직이거나 저절로 바뀌는 내용을 멈추거나 숨기는 방법을 둘 것 | HUD 숨기기가 이 항목에도 맞음 |
+
+결정 (ui-01-design §5.3): **F1 · 패드 보기**, 재지정 가능. 늘 보이는 판만 숨기고 행동 응답 알림 (되돌리기 · 저장) 은 잠깐 뜸 (완전히 깨끗한 화면은 사진 모드). 숨김 상태 저장 안 함. 엔진 기본 디버그 키 F1 (와이어프레임, 개발 빌드) 은 `DefaultInput.ini` `[/Script/Engine.PlayerInput]` 에서 뺌.
+
+링크: [Tiny Glade Steam 토론](https://steamcommunity.com/app/2198150/discussions/0/597396334368045914/) · [Tiny Glade 조작 가이드](https://steamcommunity.com/sharedfiles/filedetails/?id=3345762737) · [Tiny Glade Steam Deck](https://steamcommunity.com/app/2198150/discussions/0/4844274259591455633/) · [Switchblade Gaming](https://www.switchbladegaming.com/cozy-games/tiny-glade-tips-and-tricks/) · [Minecraft HUD](https://minecraft.wiki/w/Heads-up_display) · [Satisfactory Controls](https://satisfactory.wiki.gg/wiki/Controls) · [Satisfactory Q&A](https://questions.satisfactorygame.com/post/69ba0d47f991d027c570444f) · [FFXIV](https://dotesports.com/mmo/news/ff14-how-to-hide-the-ui) · [XAG 117](https://learn.microsoft.com/en-us/gaming/accessibility/xbox-accessibility-guidelines/117). Townscaper · Dorfromantik 은 찾지 못함.
+
 ### 7-1. 시뮬 · 서바이벌 게임 아이콘 방식 (2026-12-09 추가 조사)
 
 | 사례 | 방식 | 우리에게 |

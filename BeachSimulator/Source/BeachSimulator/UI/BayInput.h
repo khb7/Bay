@@ -77,6 +77,8 @@ public:
 	UPROPERTY() TObjectPtr<UInputAction> Undo = nullptr;
 	UPROPERTY() TObjectPtr<UInputAction> Redo = nullptr;
 	UPROPERTY() TObjectPtr<UInputAction> UndoChord = nullptr;
+	// ui-03: HUD 숨기기 토글 (F1 · 패드 보기) — 누를 때 한 번
+	UPROPERTY() TObjectPtr<UInputAction> HideHud = nullptr;
 
 	UPROPERTY() TObjectPtr<UInputMappingContext> Game = nullptr;
 	UPROPERTY() TObjectPtr<UInputMappingContext> System = nullptr;

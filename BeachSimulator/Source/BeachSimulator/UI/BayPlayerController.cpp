@@ -94,6 +94,8 @@ void ABayPlayerController::PlayerTick(float DeltaTime)
 			if (ActionTriggered(InputSet->Redo)) { Src->Redo(); }
 		}
 	}
+	// ui-03: HUD 숨기기 — 원형 메뉴가 열려 있어도 받음 (메뉴 위에서는 Game 컨텍스트가 빠져 안 걸림)
+	if (InputSet && bGameInput && ActionTriggered(InputSet->HideHud)) { bHudHidden = !bHudHidden; }
 }
 
 void ABayPlayerController::OpenPause()

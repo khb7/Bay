@@ -97,7 +97,9 @@ void UBayHud::BuildTree()
 		Tide = Text(FBayStyle::FontSmall, FBayStyle::InkMuted);
 		V->AddChildToVerticalBox(Clock);
 		V->AddChildToVerticalBox(Tide);
-		Place(Panel(V, PanelPad), HAlign_Left, VAlign_Top);
+		UBorder* P = Panel(V, PanelPad);
+		Persistent.Add(P);
+		Place(P, HAlign_Left, VAlign_Top);
 	}
 	// 아래 가운데: 힌트 줄 위 · 도구 6 칸
 	{
@@ -130,6 +132,7 @@ void UBayHud::BuildTree()
 		}
 		UVerticalBoxSlot* TS = V->AddChildToVerticalBox(Tools);
 		TS->SetHorizontalAlignment(HAlign_Center);
+		Persistent.Add(V);
 		Place(V, HAlign_Center, VAlign_Bottom);
 	}
 	// 오른쪽 아래: 브러시 · 손 막대
@@ -158,7 +161,9 @@ void UBayHud::BuildTree()
 		UHorizontalBoxSlot* BS = HandRow->AddChildToHorizontalBox(BarSize);
 		BS->SetVerticalAlignment(VAlign_Center);
 		V->AddChildToVerticalBox(HandRow);
-		Place(Panel(V, PanelPad), HAlign_Right, VAlign_Bottom);
+		UBorder* P = Panel(V, PanelPad);
+		Persistent.Add(P);
+		Place(P, HAlign_Right, VAlign_Bottom);
 	}
 	// 위 가운데: 처음 안내 (카메라 조작 한 줄) — 보일지는 NativeConstruct 에서
 	{
@@ -196,6 +201,12 @@ ABayPlayerController* UBayHud::BayPC() const
 	return Cast<ABayPlayerController>(GetOwningPlayer());
 }
 
+bool UBayHud::PCHidden() const
+{
+	const ABayPlayerController* PC = BayPC();
+	return PC && PC->IsHudHidden();
+}
+
 void UBayHud::NativeConstruct()
 {
 	Super::NativeConstruct();
@@ -208,6 +219,7 @@ void UBayHud::NativeConstruct()
 	}
 	ShownSec = ShownBrushCm = ShownTide = -1;
 	ShownFill = -1.f;
+	ApplyHidden(PCHidden());
 	const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
 	SetCameraHint(GS && !GS->bSeenCameraHint);
 	RefreshTools();
@@ -249,7 +261,15 @@ FText UBayHud::GetUndoToast() const
 void UBayHud::SetCameraHint(bool bShow)
 {
 	bCameraHint = bShow;
-	if (CameraHintBox) { CameraHintBox->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed); }
+	if (CameraHintBox) { CameraHintBox->SetVisibility(bShow && !bShownHidden ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed); }
+}
+
+void UBayHud::ApplyHidden(bool bHidden)
+{
+	// ui-03: 늘 보이는 판만 접는다 — 알림 (되돌리기 · 저장) 은 플레이어 행동의 응답이라 숨김 중에도 잠깐 뜸 (완전히 깨끗한 화면은 사진 모드)
+	bShownHidden = bHidden;
+	for (UWidget* W : Persistent) { if (W) { W->SetVisibility(bHidden ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible); } }
+	SetCameraHint(bCameraHint);
 }
 
 bool UBayHud::IsSlotMuted(EBayTool T) const
@@ -295,6 +315,7 @@ void UBayHud::RefreshTools()
 void UBayHud::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (PCHidden() != bShownHidden) { ApplyHidden(!bShownHidden); }   // ui-03
 	if (!BoundUS.IsValid())
 	{
 		const ABayPlayerController* PC = BayPC();

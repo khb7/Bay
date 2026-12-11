@@ -343,6 +343,8 @@ namespace
 		return H ? FString::Printf(TEXT("HUD 칸 %d · 힌트 '%s' / '%s'"), (int32)H->GetShownTool(), *H->GetHintText(EBayAction::Primary).ToString(), *H->GetHintText(EBayAction::Secondary).ToString()) : FString(TEXT("HUD 없음"));
 	}
 
+	FBayUIStep CtrlTap(FKey Key);   // undo 시나리오 쪽
+
 	void BuildHud(TArray<FBayUIStep>& S)
 	{
 		if (!BayShouldShowUI(false, FCommandLine::Get()))
@@ -410,6 +412,45 @@ namespace
 			if ((!H || H->GetShownSec() < 2) && R.StepTime() < 10.0) { return false; }
 			const bool bOk = H && SW && FMath::Abs(H->GetShownSec() - FMath::FloorToInt(D.SimTime)) <= 1 && H->GetShownSec() >= 2 && D.BrushRadiusM > 0.f;   // 위젯 틱과 한 프레임 어긋날 수 있음
 			R.Check(TEXT("HudSimSource"), bOk, FString::Printf(TEXT("HUD 초 %d · 시뮬 %.2f s · 브러시 %.2f m"), H ? H->GetShownSec() : -1, D.SimTime, D.BrushRadiusM));
+			return true;
+		});
+		// ui-03: HUD 숨기기 — F1 로 숨김 → 숨긴 채 Ctrl+Z (되돌릴 것 없음) 알림은 뜸 → 패드 보기로 다시 보임
+		auto TapKey = [](FKey Key) -> FBayUIStep
+		{
+			return [Key](FBayUIScriptRun& R)
+			{
+				if (R.StepFrame == 0) { BayUIInject::Key(Key, true); return false; }
+				if (R.StepFrame == 1) { BayUIInject::Key(Key, false); return false; }
+				return R.StepFrame >= 3;
+			};
+		};
+		auto Shown = [](const UBayHud* H) { return FString::Printf(TEXT("숨김 %d · 컨트롤러 %d · 알림 '%s'"), H ? H->IsHudHidden() : -1, H && H->GetOwningPlayer<ABayPlayerController>() ? H->GetOwningPlayer<ABayPlayerController>()->IsHudHidden() : -1, H ? *H->GetUndoToast().ToString() : TEXT("")); };
+		S.Add(TapKey(EKeys::F1));
+		S.Add([Shown](FBayUIScriptRun& R)
+		{
+			const UBayHud* H = Hud(R);
+			// 엔진 디버그 키 (F1 와이어프레임) 는 DefaultInput.ini 에서 뺐다 — 보기 모드가 그대로여야
+			const int32 VM = GEngine && GEngine->GameViewport ? GEngine->GameViewport->ViewModeIndex : -1;
+			R.Check(TEXT("HudHideF1"), H && H->IsHudHidden() && VM == VMI_Lit, Shown(H) + FString::Printf(TEXT(" · 보기 모드 %d (Lit %d)"), VM, (int32)VMI_Lit));
+			R.Shot(TEXT("hud_hidden"));
+			return true;
+		});
+		S.Add(Wait(3));
+		S.Add(CtrlTap(EKeys::Z));
+		S.Add([Shown](FBayUIScriptRun& R)
+		{
+			const UBayHud* H = Hud(R);
+			const bool bOk = H && H->IsHudHidden() && !H->GetUndoToast().IsEmpty();
+			if (!bOk && R.StepFrame < 30) { return false; }
+			R.Check(TEXT("HudHiddenToast"), bOk, Shown(H));
+			R.Shot(TEXT("hud_hidden_toast"));
+			return true;
+		});
+		S.Add(TapKey(EKeys::Gamepad_Special_Left));
+		S.Add([Shown](FBayUIScriptRun& R)
+		{
+			const UBayHud* H = Hud(R);
+			R.Check(TEXT("HudShowPad"), H && !H->IsHudHidden(), Shown(H));
 			return true;
 		});
 	}
