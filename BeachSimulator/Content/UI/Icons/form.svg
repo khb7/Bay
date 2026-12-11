@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+<defs>
+ <linearGradient id="liquid" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0" stop-color="#e9e4c8" stop-opacity=".9"/><stop offset="1" stop-color="#cfc59a"/></linearGradient>
+ <linearGradient id="pBlueV" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0" stop-color="#5d9cf5"/><stop offset="1" stop-color="#1f4f9c"/></linearGradient>
+</defs>
+ <g stroke="#0b1a33" stroke-opacity=".55" stroke-width=".8" stroke-linejoin="round">
+ <path d="M6 20 l18 9 v9 l-18 -9z" fill="url(#pBlueV)"/>
+ <path d="M42 20 l-18 9 v9 l18 -9z" fill="#1d4a92"/>
+ <path d="M6 20 l18 -9 l18 9 l-18 9z M11 20.3 l13 6.5 l13 -6.5 l-13 -6.5z" fill="#7fb6ff" fill-rule="evenodd"/>
+ <path d="M11 20.3 l13 -6.5 l13 6.5 l-13 6.5z" fill="url(#liquid)"/>
+ </g>
+ <path d="M11 20.3 l13 -6.5 l13 6.5" stroke="#5a3e1a" stroke-opacity=".35" stroke-width="1.2" fill="none"/>
+ <path d="M8 20 l16 -8" stroke="#fff" stroke-opacity=".7" stroke-width="1.1" stroke-linecap="round"/>
+ <path d="M8.5 23.5 v4.5" stroke="#fff" stroke-opacity=".45" stroke-width="1.2" stroke-linecap="round"/>
+</svg>

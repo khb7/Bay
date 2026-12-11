@@ -7,10 +7,12 @@
 #include "BayUISubsystem.h"
 #include "CommonInputModeTypes.h"
 #include "Blueprint/WidgetTree.h"
+#include "Brushes/SlateImageBrush.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/Border.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/Image.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "Components/ProgressBar.h"
@@ -28,6 +30,18 @@ namespace
 	FSlateRoundedBoxBrush PanelBrush(bool bCurrent)
 	{
 		return bCurrent ? FSlateRoundedBoxBrush(FBayStyle::Paper, 6.f, FBayStyle::Accent, 2.f) : FSlateRoundedBoxBrush(FBayStyle::Paper, 6.f, FBayStyle::Paper, 2.f);
+	}
+
+	// ui-03: 도구 칸 — 그림 아이콘 (Content/UI/Icons/<이름>.svg, 시안 Docs/design/ui-icons/mock-v2.html). 크기는 1080 기준 (800 에서 칸 56 · 그림 48 px)
+	const TCHAR* const SlotIconFile[(int32)EBayTool::Count] = { TEXT("shovel"), TEXT("form"), TEXT("hand"), TEXT("carver"), TEXT("water"), TEXT("finish") };
+	constexpr float SlotSize = 76.f, SlotIconSize = 64.f;
+	const FLinearColor SlotFill = FLinearColor::FromSRGBColor(FColor(14, 34, 48, 158)), SlotEdge = FLinearColor::FromSRGBColor(FColor(150, 205, 230, 71));
+	const FLinearColor SlotFillCur = FLinearColor::FromSRGBColor(FColor(20, 52, 70, 199)), SlotEdgeCur = FLinearColor::FromSRGBColor(FColor(170, 230, 255, 242));
+	const FLinearColor SlotIconMuted(1.f, 1.f, 1.f, 0.38f);   // 아직 없는 도구 — 흐리게
+
+	FSlateRoundedBoxBrush SlotBrush(bool bCurrent)
+	{
+		return bCurrent ? FSlateRoundedBoxBrush(SlotFillCur, 12.f, SlotEdgeCur, 2.f) : FSlateRoundedBoxBrush(SlotFill, 12.f, SlotEdge, 2.f);
 	}
 
 	bool SlotHasAvailable(EBayTool T)
@@ -101,12 +115,15 @@ void UBayHud::BuildTree()
 		UHorizontalBox* Tools = WidgetTree->ConstructWidget<UHorizontalBox>();
 		for (int32 k = 0; k < (int32)EBayTool::Count; ++k)
 		{
-			SlotText[k] = Text(FBayStyle::FontBody, FBayStyle::Ink);
-			SlotText[k]->SetText(BayToolSlot((EBayTool)k).Name);
+			SlotIcon[k] = WidgetTree->ConstructWidget<UImage>();
+			SlotIcon[k]->SetBrush(FSlateVectorImageBrush(FPaths::ProjectContentDir() / TEXT("UI/Icons") / SlotIconFile[k] + TEXT(".svg"), FVector2D(SlotIconSize)));
 			USizeBox* Size = WidgetTree->ConstructWidget<USizeBox>();
-			Size->SetMinDesiredWidth(84.f);
-			SlotBox[k] = Panel(SlotText[k], PanelPad);
+			Size->SetWidthOverride(SlotSize);
+			Size->SetHeightOverride(SlotSize);
+			SlotBox[k] = Panel(SlotIcon[k], FMargin(0.f));
+			SlotBox[k]->SetBrush(SlotBrush(false));
 			SlotBox[k]->SetHorizontalAlignment(HAlign_Center);
+			SlotBox[k]->SetVerticalAlignment(VAlign_Center);
 			Size->SetContent(SlotBox[k]);
 			UHorizontalBoxSlot* S = Tools->AddChildToHorizontalBox(Size);
 			S->SetPadding(FMargin(k == 0 ? 0.f : FBayStyle::Gap, 0.f, 0.f, 0.f));
@@ -247,8 +264,8 @@ void UBayHud::RefreshTools()
 	{
 		if (!SlotBox[k]) { continue; }
 		const bool bCur = (int32)ShownTool == k, bAvail = SlotHasAvailable((EBayTool)k);
-		SlotBox[k]->SetBrush(PanelBrush(bCur));
-		SlotText[k]->SetColorAndOpacity(FSlateColor(!bAvail ? FBayStyle::InkMuted : bCur ? FBayStyle::Accent : FBayStyle::Ink));
+		SlotBox[k]->SetBrush(SlotBrush(bCur));
+		SlotIcon[k]->SetColorAndOpacity(bAvail ? FLinearColor::White : SlotIconMuted);
 	}
 	// 재지정 (설정 화면 · 기본값 되돌리기) 때 힌트 글자를 다시 씀 — MapPlayerKey · ResetKeyProfileIdToDefault 가 바로 알림.
 	//   입력 설정은 컨트롤러 입력 준비 뒤에 생기므로 처음 잡히는 때 묶는다

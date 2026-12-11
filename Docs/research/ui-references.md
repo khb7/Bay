@@ -81,6 +81,16 @@
 
 링크: game-icons.net/about.html · lucide.dev/icons/shovel · github.com/lucide-icons/lucide · pcgamer.com/software/ai/steam-updates-ai-disclosure-form-… · dev.epicgames.com/documentation/unreal-engine/API/Runtime/SlateCore/FSlateVectorImageBrush · …/FSlateSVGRasterizer
 
+### 7-0. 엔진 SVG 시험 결과 (2026-12-11, UE 5.8 · `-game` 과 Shipping 패키지, 1280×800)
+
+- **그려진다 — `-game` 과 Shipping 패키지가 같은 그림.** `FSlateVectorImageBrush` (파일 경로) → `UImage`. 색 틀어짐 없음 (시안 HTML 의 크롬 렌더와 눈으로 비교). 기록은 `Docs/design/ui-03-log.md`.
+- **그라디언트 지원 (linearGradient). 단 좌표는 `%` 로 써야 함** — 엔진 파서 nanosvg 는 `x2="1"` 을 비율이 아니라 1 px 로 읽어 (`nsvg__convertToPixels`: 단위 없는 값은 그대로) 단색처럼 나온다. `x2="100%"` 는 됨.
+- **`<symbol>` · `<use>` 는 못 읽음** (nanosvg 요소 목록에 없음) → 아이콘마다 독립 파일, 그라디언트도 파일 안에.
+- 되는 것: `path` · `rect` · `circle` · `ellipse` · `g` · `transform="rotate(a cx cy)"` · `fill-rule="evenodd"` · `stroke-opacity` · `stop-opacity` · `opacity`.
+- **패키지에 싣기**: SVG 는 쿠킹 대상이 아님 → `DefaultGame.ini` `+DirectoriesToAlwaysStageAsUFS=(Path="UI/Icons")`. pak 안에서 읽힘.
+- 없는 것: CSS `filter: grayscale` · `box-shadow` 에 해당하는 Slate 기능 → 비활성 칸은 투명도만, 선택 칸은 밝은 테두리만.
+- PNG 로 미리 굽는 대안은 필요 없어짐.
+
 ### 7-1. 시뮬 · 서바이벌 게임 아이콘 방식 (2026-12-09 추가 조사)
 
 | 사례 | 방식 | 우리에게 |

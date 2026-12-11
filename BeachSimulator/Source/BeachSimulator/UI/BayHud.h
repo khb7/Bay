@@ -12,6 +12,7 @@
 
 class ABayPlayerController;
 class UBorder;
+class UImage;
 class UProgressBar;
 class UTextBlock;
 class UEnhancedInputUserSettings;
@@ -56,7 +57,7 @@ private:
 	ABayPlayerController* BayPC() const;
 
 	UPROPERTY() TObjectPtr<UBorder> SlotBox[(int32)EBayTool::Count];
-	UPROPERTY() TObjectPtr<UBayText> SlotText[(int32)EBayTool::Count];
+	UPROPERTY() TObjectPtr<UImage> SlotIcon[(int32)EBayTool::Count];   // ui-03 그림 아이콘 (SVG)
 	UPROPERTY() TObjectPtr<UBayText> Hint[2];
 	UPROPERTY() TObjectPtr<UBayText> Clock = nullptr;
 	UPROPERTY() TObjectPtr<UBayText> Tide = nullptr;
