@@ -1,4 +1,4 @@
-#include "SandGridGpu.h"
+﻿#include "SandGridGpu.h"
 #include "SandGpuSolver.h"
 #include <atomic>
 #include <algorithm>
@@ -460,6 +460,7 @@ struct FSandGridGpu::FState
 	static constexpr int32 NumRb = 3;
 	TUniquePtr<FRHIGPUBufferReadback> Rb[NumRb];
 	FRenderQueryRHIRef RbTs[NumRb][2];
+	bool RbTsUsed[NumRb] = {};   // 그 칸의 Run 이 타임스탬프를 기록했나 — 비동기 (bAsync) 는 안 씀. 안 쓴 쿼리를 읽으면 D3D12 ensure (Query->SyncPoint)
 	int32 RbHead = 0, RbCount = 0;   // 가장 오래된 진행 중 칸 · 진행 중 개수 (렌더 스레드만)
 	std::atomic<float> AMaxSeen{ 0.f }, GpuMsSeen{ 0.f }, SimTimeSeen{ 0.f };   // 게임 스레드가 읽음
 	// ui-02 t1 상태 묶음 (ui-02-impl.md Global Constraints 표) — 버퍼 표는 SnapList 한곳, 슬롯 · 내려받기 · 올리기가 같은 표를 돈다
@@ -1024,7 +1025,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			S->Rb[h]->Unlock();
 			if (S->RbGen[h] == S->StGen.load(std::memory_order_relaxed)) { S->AMaxSeen.store(Tv[3], std::memory_order_relaxed); S->SimTimeSeen.store(Tv[2], std::memory_order_relaxed); }   // ui-02 t2: 복원 전 세대는 버림
 			uint64 A = 0, Bt = 0;
-			if (RHIGetRenderQueryResult(S->RbTs[h][0].GetReference(), A, false) && RHIGetRenderQueryResult(S->RbTs[h][1].GetReference(), Bt, false)) { S->GpuMsSeen.store((float)(Bt - A) * 0.001f, std::memory_order_relaxed); }
+			if (S->RbTsUsed[h] && RHIGetRenderQueryResult(S->RbTs[h][0].GetReference(), A, false) && RHIGetRenderQueryResult(S->RbTs[h][1].GetReference(), Bt, false)) { S->GpuMsSeen.store((float)(Bt - A) * 0.001f, std::memory_order_relaxed); }
 			S->RbHead = (h + 1) % FState::NumRb; --S->RbCount;
 		}
 		if (S->bRbBedBusy && S->RbBed->IsReady())
@@ -1595,7 +1596,7 @@ void FSandGridGpu::Run(bool bFixed, float DtOrFrame, int32 NumSub)
 			Build(GraphBuilder);
 			GraphBuilder.Execute();
 		}
-		if (Wr >= 0) { S->RbGen[Wr] = Gen; ++S->RbCount; }
+		if (Wr >= 0) { S->RbGen[Wr] = Gen; S->RbTsUsed[Wr] = !bAsync; ++S->RbCount; }
 		if (!bAsync) { FRDGBuilder::TickPoolElements(); RHICmdList.EndFrame(); }
 	});
 }

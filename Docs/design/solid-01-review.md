@@ -67,4 +67,8 @@ ui-03 때 `pause` 만 돌리고 `persist` 를 안 돌려 `Saved/SaveGames/Enhanc
 - 커맨드릿 측정 8 개 바이트 같음 · `-nettest` 23/0 · `-uitest` 26/0
 - uiscript tools 4/4 · device 3/3 · undo 7/7 · save 13/13 · hud 8/8 · state 8/8 · title 10/10 · hostsave (`-mphost`) 10/10
 
+곁: 실행마다 뜨던 D3D12 ensure (`Query->SyncPoint`, `SandGridGpu.cpp` readback) — 크래시 리포트 폴더 (`Saved/Crashes`) 가 실행마다 하나씩 쌓였다 (12-06 부터 77 개).
+비동기 경로 (`bAsync`) 는 타임스탬프 쿼리를 기록하지 않는데 readback 이 그 쿼리 결과를 읽었음. 칸마다 `RbTsUsed` (기록했나) 를 들고 기록한 칸만 읽음.
+비동기 경로의 "격자 GPU" 는 예전에도 0.00 ms 였으므로 보이는 값은 같음. 고친 뒤: 게임 · uiscript · 커맨드릿 ensure 0, 새 크래시 폴더 0, 측정 8 개 바이트 같음, T6 누계 같음.
+
 다음: 3 단계 되돌리기 · 상태 뜨기.
