@@ -10,6 +10,7 @@
 #include "WaveScene.h"     // FSwashZone 멤버
 #include "FreeCamera.h"
 #include "WaveDiagnostics.h"
+#include "SandToolController.h"
 #include "BeachSky.h"
 #include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
 #include "../UI/BaySimSource.h"
@@ -30,7 +31,7 @@ struct FBayLoadInfo
 };
 
 UCLASS()
-class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource
+class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource, public ISandToolHost
 {
 	GENERATED_BODY()
 
@@ -39,9 +40,9 @@ public:
 	virtual void OnWorldBeginPlay(UWorld& World) override;
 	virtual void Deinitialize() override;
 	/** 도구 누계 (T6 줄과 같은 값, m³) — ui-01a -uiscript 시험이 읽음 */
-	void GetToolTotals(double& OutDug, double& OutPiled, float& OutWater) const { OutDug = DugM3; OutPiled = PiledM3; OutWater = ToolWaterM3; }
+	void GetToolTotals(double& OutDug, double& OutPiled, float& OutWater) const { OutDug = Tools.Ledger.DugM3; OutPiled = Tools.Ledger.PiledM3; OutWater = Tools.Ledger.ToolWaterM3; }
 	/** ui-02 t3 -uiscript=undo 시험용: 손 재고 (m³) · 안쪽 바닥 동기 내려받기 (꼭짓점 m) */
-	float GetHandM3() const { return HandM3; }
+	float GetHandM3() const { return Tools.Ledger.HandM3; }
 	void TestDownloadBed(TArray<float>& Out) const { if (Grid.IsValid()) { Grid->DownloadBed(Out); } }
 	// ui-01a t3 IBaySimSource — HUD 값 · 멈춤 (멈춤은 지금 깃발만, Tick 이 따르는 건 Task 5)
 	virtual void GetHudData(FBayHudData& Out) const override;
@@ -69,12 +70,13 @@ private:
 	void InitSand(const TCHAR* Cmd);
 	void UpdateSand();
 	float BedAt(const TArray<float>& Bc, float X, float Y) const;   // m, 꼭짓점 이선형
-	void UpdateTools(class APlayerController* PC, float Mul);
-	void ApplyStamp(const struct FSandToolStamp& T);
-	bool ResolveStamp(const struct FSandToolStamp& T, struct FSandResolvedStamp& Out);   // mp-01: 손 재고로 부피를 정함 (HandM3 바뀜). 적용할 게 없으면 false
-	void ApplyResolved(const struct FSandResolvedStamp& S);                              // mp-01: 정해진 부피를 격자에 + DugM3 · PiledM3 · ToolWaterM3
-	void ApplyPileParticles(const struct FSandToolStamp& T);                             // M4 T1 입자 쌓기 (멀티에선 안 씀)
-	bool PickBed(const FVector& O, const FVector& Dir, FVector2f& OutXY, float& OutZ) const;
+	// ISandToolHost — 도구 (Play/SandToolController.h) 가 바깥에 바라는 것
+	virtual void BeforeToolStamps(bool bHeld, bool bWillStamp) override;
+	virtual bool PilesAsParticles() const override { return bPileParticles; }
+	virtual bool TryPileParticles(const struct FSandToolStamp& T, FSandToolLedger& L) override;   // M4 T1 입자 쌓기 (멀티에선 안 씀)
+	virtual bool IsNetworked() const override { return Net.IsValid(); }
+	virtual void SubmitStamp(const struct FSandResolvedStamp& R) override { Net->SubmitStamp(R); }
+	virtual bool ShowDevHud() const override { return DevHudOn(); }
 
 	TUniquePtr<class FSandGridGpu> Grid;
 	TUniquePtr<class FSandGridGpu> GridOuter;   // -nest
@@ -103,23 +105,15 @@ private:
 	TObjectPtr<class UProceduralMeshComponent> BackMesh = nullptr;   // 후빈 고정 모래 (perf-01 v1 그림자 A/B 용)
 	int32 ShadowMaskNow = -1;
 	float SimTime = 0.f, Hs = 0.f, H0 = 0.f;
-	// T6 도구 (m3-plan): 좌 파기 · 우 쌓기 · F 물붓기 (ui-01a: ABayPlayerController 면 입력 묶음 — 도구 1–6, 물 = 5 + 좌). 손 재고 = 벌크 부피 m³
-	FVector GridBase = FVector::ZeroVector;
+		FVector GridBase = FVector::ZeroVector;
 	bool  bPileParticles = true; float PileW = 0.f;   // M4 T1 쌓기 = 입자
 	TMap<FIntPoint, float> PileStackCm;
 	TArray<FVector4f> PrevSandPos;
 	bool bWakeDiag = false; int32 WakeFrame = 0, WakeFirstWet = -1, WakeLastAsleep = -1; TArray<FVector3f> WakePrev; void WakeDiag();
 	TArray<int32> ScourCell; TArray<float> ScourColGap;   // 주저앉음 진단 — 입자별 지난 초 칸 · 칸별 기둥 간극 (cm)
 	float SandHalfCm = 25.f;   // M4 세굴 로그 — 블록 발자국 반폭   // 바로 전 위치 리드백 — 움직이는 입자 거르기
-	float BrushR = 0.2f, HandM3 = 0.f, HandCapM3 = 0.05f, Xs1 = 0.f, ToolWaterM3 = 0.f;
-	double DugM3 = 0.0, PiledM3 = 0.0;
-	FVector2f LastToolXY = FVector2f::ZeroVector;
-	int32 LastTool = -1;
-	float ScoopWait = 0.f;          // 다음 삽질까지 남은 시간 (s) — 누르고 있으면 ScoopPeriod 마다 한 번
-	FVector2f ShovelDir = FVector2f(1.f, 0.f);
-	bool bToolTest = false;
-	void Scoop(const FVector2f& XY, const FVector2f& Dir);
-	float ShovelHalfW() const { return FMath::Max(0.5f * BrushR, FMath::Max(Dx, Dy)); }   // 날 폭 최소 두 칸 (격자가 그릴 수 있게)
+	FSandToolController Tools;   // T6 도구 · 손 재고 (Play/SandToolController.h)
+	float Xs1 = 0.f;             // 시작 물가 x (m) — 입자 블록 · 도구 시험 위치
 	// M4 T1 (m4-plan): 입자 모래 — 좌표 = 격자 좌표 (cm), 지면 = 격자 바닥 버퍼
 	TUniquePtr<class FSandSpike> Sand;
 	UPROPERTY()
