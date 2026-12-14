@@ -9,7 +9,7 @@
 | 1 | SRP | `Play/SandWaves.cpp` (2274 줄) | 한 파일에 ① 장면 만들기 (스펙트럼 · 해변 단면 · 경계) ② 게임 서브시스템 ③ 화면 없는 측정 (dam-break · 조석 · 파도 측정, 약 520 줄) | ① → `WaveScene.{h,cpp}`, ③ → `WaveMeasure.cpp`. SandWaves.cpp 1417 줄 |
 | 2 | DIP | `UI/BaySaveFiles.cpp` · `Grid/SandSaveTest.cpp` → `Play/SandWaves.h` | `BuildWaveScene` 하나 쓰려고 게임 서브시스템 헤더 (UCLASS · 넷 · UI 헤더 묶음) 를 끌어옴 | `WaveScene.h` 만 포함 (CoreMinimal + SandGridGpu.h) |
 | 3 | SRP · 중복 | `USandWavesSubsystem::UpdateCamera` · `USandPlaySubsystem::UpdateCamera` | 같은 자유 카메라 코드 두 벌 (속도만 다름) | `Play/FreeCamera.{h,cpp}` `FFreeCamera` 로 합침. 속도는 값 (Waves 200/600 · Play 100/300) |
-| 4 | SRP | `USandWavesSubsystem` (멤버 약 100 개) | 격자 · 도구 (삽 · 손 재고) · 입자 모래 · 되돌리기 · 저장/불러오기 뜨기 · 넷 · 진단 (거품 · A/B cvar · wake · 세굴) · 자동 스크린샷이 한 클래스 | 1 단계 (진단) · 2 단계 (도구) · 3 단계 (되돌리기) 함 — 아래 |
+| 4 | SRP | `USandWavesSubsystem` (멤버 약 100 개) | 격자 · 도구 (삽 · 손 재고) · 입자 모래 · 되돌리기 · 저장/불러오기 뜨기 · 넷 · 진단 (거품 · A/B cvar · wake · 세굴) · 자동 스크린샷이 한 클래스 | 1 단계 (진단) · 2 단계 (도구) · 3 단계 (되돌리기) · 4 단계 (상태 · ISP) 함 — 아래 |
 | 5 | ISP | `UI/BaySimSource.h` `IBaySimSource` | HUD (GetHudData) · 멈춤 · 저장 · 되돌리기 · 도구 누름이 한 인터페이스. 쓰는 쪽은 각자 일부만 (HUD · 세션 · 컨트롤러) | **안 함** — 구현체가 하나라 이득이 작음. 4 를 할 때 같이 |
 
 괜찮은 것: `IBaySimSource` 는 소비자 (UI) 쪽에 있고 `TWeakInterfacePtr` 로 등록 — 의존 방향은 맞음 (DIP). `FBayUndoRing` · `FBayAutosaveClock` · `BayBeachState` 자유 함수는 이미 판단과 실행이 갈려 있음.
@@ -87,7 +87,6 @@ ui-03 때 `pause` 만 돌리고 `persist` 를 안 돌려 `Saved/SaveGames/Enhanc
 곁: 입자 모드 (`-wavesand`) 종료 · 맵 바꿀 때 렌더 스레드 크래시 (사용자 화면에서도 봄). `Deinitialize` 가 `Sand` 를 지운 뒤 격자 소멸자가 쌓인 async 격자 작업을 돌렸는데 그 작업이 입자 시뮬을 날 포인터로 쥐고 있었다.
 `FSandGridGpu::FlushPendingJobs` 를 `Sand.Reset()` 앞에서 부름. HEAD 2/2 크래시 → 0/3 (별도 커밋).
 
-다음: 4 단계 상태 뜨기 (`TickStateJobs` · 불러오기) · `IBaySimSource` 나누기.
 
 ## 창 없이 시험 (2026-12-15)
 
@@ -98,3 +97,23 @@ ui-03 때 `pause` 만 돌리고 `persist` 를 안 돌려 `Saved/SaveGames/Enhanc
 - pause 를 고르면 persist 를 자동으로 뒤에 붙임 (주 동작 G 되돌림).
 
 결과: uitest 26/0 · nettest 23/0 · 화면 13 개 (title · hud · wheel · device · tools · state · undo · save · savewait · autosave · hostsave · pause · persist) 모두 통과, 두 번 돌려 같음. 새 크래시 0.
+
+## 후속 4 단계 — 상태 뜨기 · 불러오기 분리, IBaySimSource 나누기 (2026-12-15)
+
+`Play/SandStateController.{h,cpp}`:
+- `FSandStateController` — 뜨기 대기열 (Waiting → InFlight) · 요청 · 받기, 적용 검사 (넷 · 환경 시계 · 격자 묶음), 불러오기 (파일 읽기 → 첫 Tick 적용), 맵 바뀔 때 실패로 끝내기. `FBayLoadInfo` 도 여기로.
+- `ISandStateHost` — 켜는 조건 (`CanSaveState`), CPU 필드 뜨기 · 검사 · 적용 (손 · 통계 · 카메라 · 물가 · 되돌리기 기록 비우기), HUD 알림, 로그용 Tick · 시각 · 요약.
+- 부르는 순서는 그대로: OnWorldBeginPlay 끝 Init → BeginPendingLoad, Tick 첫머리 ApplyPendingLoad, Advance 직후 Tick, Deinitialize Shutdown.
+
+`UI/BaySimSource.h` (ISP): 한 인터페이스에 HUD · 멈춤 · 저장 · 되돌리기가 다 있었다 → 역할 넷.
+| 역할 | 쓰는 쪽 |
+|---|---|
+| `IBaySimHud` (GetHudData) | BayHud |
+| `IBaySimPause` (Set/IsSimPaused) | BayUISubsystem (메뉴 → 멈춤) · BaySession (자동 저장 조건) |
+| `IBaySimSave` (CanSave · BeginCaptureState · ApplyState · IsToolHeld) | BaySession |
+| `IBaySimUndo` (CanUndo … UndoMaxDepth) | BayPlayerController |
+
+`IBaySimSource` 는 UInterface 로 남겨 등록 손잡이 (`TWeakInterfacePtr` — 월드가 먼저 사라져도 끊긴 포인터 안 줌) + 역할 꺼내기 (`GetHud()` 등) 만. 쓰는 쪽은 `UBayUISubsystem::GetSimHud()` · `GetSimPause()` · `GetSimSave()` · `GetSimUndo()`.
+UInterface 에 C++ 인터페이스를 부모로 다는 대신 꺼내기로 한 것은 UHT 가 I-클래스 부모를 제약하기 때문.
+
+검증: 측정 8 개 바이트 같음 · `-savetest` 10/0 · `run-tests.sh` 전부 (논리 49 · 화면 13 시나리오) 통과 · 새 크래시 0. 불러오기 적용 로그 줄 그대로.

@@ -12,26 +12,16 @@
 #include "WaveDiagnostics.h"
 #include "SandToolController.h"
 #include "SandUndoController.h"
+#include "SandStateController.h"
 #include "BeachSky.h"
 #include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
 #include "../UI/BaySimSource.h"
 #include "../UI/BayBeachState.h"
 #include "SandWaves.generated.h"
 
-/** ui-02 t4 불러오기 기록 (시험 · 로그) */
-struct FBayLoadInfo
-{
-	bool bTried = false, bApplied = false;
-	FString Id, Err;
-	double EnvBefore = -1.0;     // 적용 직전 환경 시계 — 0 이면 기본 장면이 한 번도 안 흘렀다
-	float GridBefore = -1.f;     // 적용 직전 격자 시각 (readback) — 0 이면 Advance 전
-	float SimTimeAfter = -1.f;   // 적용 직후 HUD 시각 (= 파일 격자 시각)
-	double ReadMs = 0.0;         // 파일 읽기 (OnWorldBeginPlay — 맵 불러오는 중)
-	int32 FrameApplied = -1;     // 적용한 Tick 번호 (1 = 첫 Tick)
-};
-
 UCLASS()
-class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource, public ISandToolHost, public ISandUndoHost
+class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource, public IBaySimHud, public IBaySimPause, public IBaySimSave, public IBaySimUndo,
+	public ISandToolHost, public ISandUndoHost, public ISandStateHost
 {
 	GENERATED_BODY()
 
@@ -44,15 +34,20 @@ public:
 	/** ui-02 t3 -uiscript=undo 시험용: 손 재고 (m³) · 안쪽 바닥 동기 내려받기 (꼭짓점 m) */
 	float GetHandM3() const { return Tools.Ledger.HandM3; }
 	void TestDownloadBed(TArray<float>& Out) const { if (Grid.IsValid()) { Grid->DownloadBed(Out); } }
-	// ui-01a t3 IBaySimSource — HUD 값 · 멈춤 (멈춤은 지금 깃발만, Tick 이 따르는 건 Task 5)
+	// IBaySimSource — 역할 꺼내기 (solid-01 후속 4: UI 쪽은 필요한 역할만 받음)
+	virtual IBaySimHud* GetHud() override { return this; }
+	virtual IBaySimPause* GetPause() override { return this; }
+	virtual IBaySimSave* GetSave() override { return this; }
+	virtual IBaySimUndo* GetUndo() override { return this; }
+	// IBaySimHud · IBaySimPause
 	virtual void GetHudData(FBayHudData& Out) const override;
 	virtual void SetSimPaused(bool b) override { bSimPaused = b; }
 	virtual bool IsSimPaused() const override { return bSimPaused; }
-	// ui-02 t2 IBaySimSource 저장 · 적용 (격자 · 시계 부분은 BayBeachState.cpp 자유 함수, 여기선 손 · 통계 · 카메라 · 물가)
+	// IBaySimSave (흐름은 Play/SandStateController)
 	virtual bool CanSave(FText& WhyNot) const override;
-	virtual void BeginCaptureState(TFunction<void(TSharedPtr<FBayBeachState>)> Done) override;
-	virtual bool ApplyState(const FBayBeachState& S, FText& Err) override;
-	// ui-02 t3 되돌리기 · 다시하기 (혼자일 때만). Undo · Redo 는 요청 — 다음 Tick 의 Advance 직후에 처리
+	virtual void BeginCaptureState(TFunction<void(TSharedPtr<FBayBeachState>)> Done) override { StateCtl.BeginCapture(MoveTemp(Done)); }
+	virtual bool ApplyState(const FBayBeachState& S, FText& Err) override { return StateCtl.Apply(S, Err); }
+	// IBaySimUndo — 되돌리기 · 다시하기 (혼자일 때만). Undo · Redo 는 요청 — 다음 Tick 의 Advance 직후에 처리
 	virtual bool CanUndo(FText& WhyNot) const override { return UndoCtl.CanUndo(WhyNot); }
 	virtual bool CanRedo(FText& WhyNot) const override { return UndoCtl.CanRedo(WhyNot); }
 	virtual void Undo() override { UndoCtl.RequestUndo(); }
@@ -62,7 +57,7 @@ public:
 	virtual int32 UndoMaxDepth() const override { return UndoCtl.MaxDepth(); }
 	virtual bool IsToolHeld() const override { return UndoCtl.IsToolHeld() && !bSimPaused; }   // ui-02 t5 (멈추면 도구가 안 먹으니 누른 게 아님 — 마지막 UpdateTools 값이 남아 있을 뿐)
 	/** ui-02 t4 시험용: 불러오기 기록 */
-	const FBayLoadInfo& GetLoadInfo() const { return LoadInfo; }
+	const FBayLoadInfo& GetLoadInfo() const { return StateCtl.GetLoadInfo(); }
 
 private:
 	bool Tick(float DeltaTime);
@@ -132,12 +127,6 @@ private:
 	bool bSimPaused = false;
 	bool bUIShown = false;   // BayShouldShowUI — Bay.DevHud 자동 (−1) 이면 UI 가 뜰 때 디버그 글자를 끔
 	bool DevHudOn() const;
-	// ui-02 t2 뜨기: BeginCaptureState 가 StateWaiting 에 넣고, Tick 이 Advance 직후 TickStateJobs 에서 요청 (StateInFlight) · 받기
-	void TickStateJobs();
-	FString BeachArgs;   // 이 해변의 실행 인자 (BayBeachCmd) — 상태 묶음 · 적용 검사
-	FBayStateRequest StateReq;
-	TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> StateWaiting, StateInFlight;
-	void FailStateJobs();        // ui-02 t6: Deinitialize — 기다리던 · 받던 뜨기 콜백을 nullptr 로
 	void ApplyRemote(const struct FSandResolvedStamp& S);   // ui-02 t6: 손님 · 방장 명령 (넷) — HeldRemote 에 (다음 도는 Tick 의 Advance 직전에 적용)
 	void FlushHeldRemote();      // UpdateTools: 되돌리기 칸 뜨기 뒤 · 로컬 스탬프 앞 (시뮬이 도는 프레임)
 	TArray<FSandResolvedStamp> HeldRemote;
@@ -153,11 +142,17 @@ private:
 	virtual const FSandNetSession* GetNetSession() const override { return Net.Get(); }
 	virtual void PostUndoNote(const FText& T) override { UndoNoteText = T; ++UndoNoteSerial; }   // HUD 알림 (되돌리기 · 불러오기 실패)
 	FText UndoNoteText; int32 UndoNoteSerial = 0;
-	// ui-02 t4 불러오기: OnWorldBeginPlay 끝에서 세션 PendingLoadId 파일을 읽어 두고 (맵 불러오는 중), 첫 Tick 의 Advance 전에 적용 (기본 장면은 한 프레임도 안 흐름)
-	void BeginPendingLoad();
-	void ApplyPendingLoad();
-	TSharedPtr<FBayBeachState> PendingLoad;
-	FBayLoadInfo LoadInfo;
+	// ui-02 t2 · t4 상태 뜨기 · 적용 · 불러오기 (Play/SandStateController.h)
+	FSandStateController StateCtl;
+	// ISandStateHost
+	virtual bool CanSaveState(FText& WhyNot) const override { return CanSave(WhyNot); }
+	virtual void CaptureStateCpu(FBayBeachState& S) const override;
+	virtual bool CheckStateCpu(const FBayBeachState& S, FText& Err) const override;
+	virtual void ApplyStateCpu(const FBayBeachState& S) override;
+	virtual void PostStateNote(const FText& T) override { PostUndoNote(T); }
+	virtual int32 GetTickFrame() const override { return Diag.GetFrames(); }
+	virtual float GetSimTime() const override { return SimTime; }
+	virtual FString DescribeAfterLoad() const override;
 	// ui-02 t5: OnWorldBeginPlay 끝 — 기대 지문 캐시 (이 장면의 격자 크기) 미리 채움 · 손님 퇴장 → 세션 자동 저장
 	void InitSaveHooks();
 	// mp-01 멀티 (-mploop · -mphost · -mpjoin 일 때만). 격자보다 뒤에 선언 → 먼저 사라진다

@@ -55,7 +55,8 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 {
 	Super::OnWorldBeginPlay(World);
 	if (!World.IsGameWorld()) { return; }
-	UndoCtl.BindHost(*this);   // ui-02 t3: 켜짐 판정 · 알림 (슬롯은 InitUndo)
+	UndoCtl.BindHost(*this);
+	StateCtl.BindHost(*this);   // ui-02 t2 · t4: 뜨기 · 적용 · 불러오기 (격자는 Init)   // ui-02 t3: 켜짐 판정 · 알림 (슬롯은 InitUndo)
 	const TCHAR* Cmd = BayBeachCmd(UBaySession::Get(&World), FCommandLine::Get());   // ui-01a t6: 세션이 정했으면 그 인자 (기본 해변), 아니면 명령줄. 개발 플래그 (t6profile 등) 는 계속 명령줄
 	FWaveScene Sc;
 	BuildWaveScene(Cmd, Sc);
@@ -339,10 +340,10 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 	}
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USandWavesSubsystem::Tick));
 	bUIShown = BayShouldShowUI(IsRunningCommandlet(), Cmd);
-	BeachArgs = BayNormalizeBeachArgs(Cmd);   // ui-02 t2 · t4 (R5): 장면 플래그만 — 플래그 실행의 저장도 보통 실행에서 열림
+	StateCtl.Init(&World, *Grid, GridOuter.Get(), Net.Get(), BayNormalizeBeachArgs(Cmd));   // ui-02 t2 · t4 (R5): 장면 플래그만 — 플래그 실행의 저장도 보통 실행에서 열림
 	if (UBayUISubsystem* UI = UBayUISubsystem::Get(&World)) { UI->SetSimSource(this); }   // ui-01a t3: HUD 값
 	InitUndo();   // ui-02 t3
-	BeginPendingLoad();   // ui-02 t4
+	StateCtl.BeginPendingLoad();   // ui-02 t4
 	InitSaveHooks();   // ui-02 t5
 }
 
@@ -368,7 +369,7 @@ void USandWavesSubsystem::Deinitialize()
 	if (SandComp) { SandComp->SetParticles({}); }
 	if (Grid.IsValid()) { Grid->SetStructSource(nullptr, FSandGridGpu::FStructMap()); }
 	UndoCtl.Shutdown();   // ui-02 t3: 손님 입장 연결 해제 · 되돌리기 VRAM
-	FailStateJobs();   // ui-02 t6 (R7-1): 기다리던 · 받던 상태 뜨기 → 실패 (nullptr)
+	StateCtl.Shutdown();   // ui-02 t6 (R7-1): 기다리던 · 받던 상태 뜨기 → 실패 (nullptr)
 	FlushRenderingCommands();
 	FSandGridGpu::FlushPendingJobs();   // 입자 모드: 쌓인 async 격자 작업이 입자 시뮬 (Sim) 을 날 포인터로 쥠 — Sand 를 지우기 전에 돌림 (격자 소멸자가 돌리면 지운 Sim 을 읽어 렌더 스레드 크래시)
 	Sand.Reset();
@@ -812,8 +813,8 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	Diag.BeginFrame(SimTime);   // Tick 번호 · A/B cvar · 프레임 시간 (일찍 돌아가는 프레임도)
 	UWorld* World = GetWorld();
 	APlayerController* PC = World ? UGameplayStatics::GetPlayerController(World, 0) : nullptr;
-	if (!Grid.IsValid() || !PC || !Cam) { if (Grid.IsValid()) { TickStateJobs(); } return true; }   // ui-02 t3: 컨트롤러 · 카메라가 없어도 뜨기 대기 · 받기는 돈다 (Advance 없는 프레임 — 멈춤과 같음)
-	ApplyPendingLoad();   // ui-02 t4: 불러온 해변 — 이 Tick 의 시계 · 격자 Advance 전에
+	if (!Grid.IsValid() || !PC || !Cam) { if (Grid.IsValid()) { StateCtl.Tick(); } return true; }   // ui-02 t3: 컨트롤러 · 카메라가 없어도 뜨기 대기 · 받기는 돈다 (Advance 없는 프레임 — 멈춤과 같음)
+	StateCtl.ApplyPendingLoad();   // ui-02 t4: 불러온 해변 — 이 Tick 의 시계 · 격자 Advance 전에
 	if (const int32 Sm = CVarSandWavesShadowMask.GetValueOnGameThread(); Sm != ShadowMaskNow)
 	{
 		ShadowMaskNow = Sm;
@@ -849,7 +850,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 		Grid->Advance(Dt, 64);
 	}
 	UndoCtl.Tick(SimTime);   // ui-02 t3: 되돌리기 · 다시하기 — Advance 직후 (쌓인 스탬프 없음 · 시계와 격자가 같은 순간). 아래 뜨기 앞이라 같은 프레임 뜨기는 복원 뒤 상태
-	TickStateJobs();   // ui-02 t2: 대기 중인 상태 뜨기 · 받기 — 두 격자 Advance 직후 (SetTide 와 Advance 사이 금지: CPU 상태는 요청 때 · 버퍼는 이 프레임 Run 뒤라 같은 순간). 멈춤 중에도
+	StateCtl.Tick();   // ui-02 t2: 대기 중인 상태 뜨기 · 받기 — 두 격자 Advance 직후 (SetTide 와 Advance 사이 금지: CPU 상태는 요청 때 · 버퍼는 이 프레임 Run 뒤라 같은 순간). 멈춤 중에도
 	if (Net) { Net->Tick(SimTime, Dt); }   // mp-01 ② (멈춘 동안에도 접속 · 메시지는 돈다)
 	if (bRun)
 	{
@@ -868,7 +869,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 }
 
 // ------------------------------------------------------------------------------------------------
-// ui-02 t2 — 해변 상태 저장 · 적용 (IBaySimSource). 격자 · 시계 부분은 BayBeachState.cpp 자유 함수 (커맨드릿 -savetest 와 같은 길)
+// ui-02 t2 — 해변 상태 저장 · 적용 (IBaySimSave). 순서 · 대기열 · 불러오기는 Play/SandStateController, 여기는 켜는 조건과 CPU 쪽 (손 · 통계 · 카메라 · 물가)
 #define LOCTEXT_NAMESPACE "Bay"
 
 bool USandWavesSubsystem::CanSave(FText& WhyNot) const
@@ -878,55 +879,6 @@ bool USandWavesSubsystem::CanSave(FText& WhyNot) const
 	if (Sand.IsValid()) { WhyNot = LOCTEXT("SaveParticles", "입자 모드는 저장 안 됨"); return false; }
 	if (Net && Net->Mode() == ESandNetMode::Client) { WhyNot = LOCTEXT("SaveClient", "손님은 저장 · 불러오기 안 됨"); return false; }
 	return true;
-}
-
-void USandWavesSubsystem::BeginCaptureState(TFunction<void(TSharedPtr<FBayBeachState>)> Done)
-{
-	FText Why;
-	if (!CanSave(Why)) { if (Done) { Done(nullptr); } return; }
-	StateWaiting.Add(MoveTemp(Done));   // 다음 Tick 의 Advance 직후에 요청 (진행 중인 뜨기가 있으면 그게 끝난 뒤 — 늘 부른 뒤의 상태)
-}
-
-void USandWavesSubsystem::TickStateJobs()
-{
-	if (!StateReq.IsActive() && StateWaiting.Num() > 0)
-	{
-		UEnvironmentClock* Env = GetWorld() ? GetWorld()->GetSubsystem<UEnvironmentClock>() : nullptr;
-		if (!Env)
-		{
-			TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> Cbs = MoveTemp(StateWaiting);
-			for (TFunction<void(TSharedPtr<FBayBeachState>)>& F : Cbs) { if (F) { F(nullptr); } }
-		}
-		else if (BayRequestBeachState(StateReq, BeachArgs, *Grid, GridOuter.Get(), Env->Clock()))
-		{
-			// CPU 필드도 요청 순간 (격자 CPU 상태 · 시계와 같은 순간)
-			FBayBeachState& S = *StateReq.State;
-			S.HandM3 = Tools.Ledger.HandM3; S.BrushR = Tools.BrushR; S.ToolWaterM3 = Tools.Ledger.ToolWaterM3; S.DugM3 = (float)Tools.Ledger.DugM3; S.PiledM3 = (float)Tools.Ledger.PiledM3;
-			S.CamPos = Cam ? Cam->GetActorLocation() : FVector::ZeroVector; S.Yaw = FreeCam.Yaw; S.Pitch = FreeCam.Pitch;
-			S.SwashLastDry = Swash.LastDry;
-			StateInFlight = MoveTemp(StateWaiting);
-		}
-		// 아니면 (아직 안 돈 스탬프 · 시간 맞춤 — 멈춤 중 멀티 메시지 등) 다음 Tick 에 다시
-	}
-	if (!StateReq.IsActive()) { return; }
-	const ESandStatePoll P = BayPollBeachState(StateReq, *Grid, GridOuter.Get());
-	if (P == ESandStatePoll::Pending) { return; }
-	if (P == ESandStatePoll::Failed) { UE_LOG(LogSandWaves, Warning, TEXT("ui-02: 해변 상태 뜨기 실패 (격자 readback)")); }
-	const TSharedPtr<FBayBeachState> Out = P == ESandStatePoll::Ready ? StateReq.State : nullptr;
-	StateReq = FBayStateRequest();
-	TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> Cbs = MoveTemp(StateInFlight);
-	for (TFunction<void(TSharedPtr<FBayBeachState>)>& F : Cbs) { if (F) { F(Out); } }
-}
-
-void USandWavesSubsystem::FailStateJobs()
-{
-	// ui-02 t6 (R7-1): 맵이 바뀌어 이 시뮬이 사라짐 — 기다리던 · 받던 뜨기 콜백을 실패로 끝냄 (부른 쪽 — 세션 저장 — 이 '저장 중' 으로 남지 않게)
-	StateReq = FBayStateRequest();
-	TArray<TFunction<void(TSharedPtr<FBayBeachState>)>> Cbs = MoveTemp(StateWaiting);
-	Cbs.Append(MoveTemp(StateInFlight));
-	StateWaiting.Reset(); StateInFlight.Reset();
-	if (Cbs.Num() > 0) { UE_LOG(LogSandWaves, Warning, TEXT("ui-02: 해변이 닫힘 — 상태 뜨기 %d 개 실패로 끝냄"), Cbs.Num()); }
-	for (TFunction<void(TSharedPtr<FBayBeachState>)>& F : Cbs) { if (F) { F(nullptr); } }
 }
 
 void USandWavesSubsystem::ApplyRemote(const FSandResolvedStamp& S)
@@ -945,23 +897,32 @@ void USandWavesSubsystem::FlushHeldRemote()
 	for (const FSandResolvedStamp& S : H) { Tools.ApplyResolved(S); }
 }
 
-bool USandWavesSubsystem::ApplyState(const FBayBeachState& S, FText& Err)
+void USandWavesSubsystem::CaptureStateCpu(FBayBeachState& S) const
 {
-	FText Why;
-	if (!CanSave(Why)) { Err = Why; return false; }
-	if (!BayNetAllowsApply(Net.Get(), Why)) { Err = Why; return false; }   // ui-02 t3 (R4): 손님이 있는 방장도 적용 안 함 — 손님 화면이 뛰면 안 됨
-	UEnvironmentClock* Env = GetWorld() ? GetWorld()->GetSubsystem<UEnvironmentClock>() : nullptr;
-	if (!Env) { Err = LOCTEXT("ApplyNoClock", "환경 시계 없음"); return false; }
+	S.HandM3 = Tools.Ledger.HandM3; S.BrushR = Tools.BrushR; S.ToolWaterM3 = Tools.Ledger.ToolWaterM3; S.DugM3 = (float)Tools.Ledger.DugM3; S.PiledM3 = (float)Tools.Ledger.PiledM3;
+	S.CamPos = Cam ? Cam->GetActorLocation() : FVector::ZeroVector; S.Yaw = FreeCam.Yaw; S.Pitch = FreeCam.Pitch;
+	S.SwashLastDry = Swash.LastDry;
+}
+
+bool USandWavesSubsystem::CheckStateCpu(const FBayBeachState& S, FText& Err) const
+{
 	if (S.SwashLastDry.Num() != 0 && S.SwashLastDry.Num() != NX) { Err = LOCTEXT("ApplySwash", "물가 기록 크기 다름"); return false; }
-	FString E;
-	if (!BayApplyBeachState(S, BeachArgs, *Grid, GridOuter.Get(), Env->Clock(), E)) { Err = FText::Format(LOCTEXT("ApplyFail", "이 해변 상태를 적용할 수 없음: {0}"), FText::FromString(E)); return false; }
+	return true;
+}
+
+void USandWavesSubsystem::ApplyStateCpu(const FBayBeachState& S)
+{
 	Tools.Ledger.HandM3 = S.HandM3; Tools.BrushR = S.BrushR; Tools.Ledger.ToolWaterM3 = S.ToolWaterM3; Tools.Ledger.DugM3 = S.DugM3; Tools.Ledger.PiledM3 = S.PiledM3;
 	FreeCam.Yaw = S.Yaw; FreeCam.Pitch = S.Pitch;
 	if (Cam) { Cam->SetActorLocationAndRotation(S.CamPos, FreeCam.Rotation()); }
 	Swash.LastDry = S.SwashLastDry;
 	AfterStateReplaced();
 	UndoCtl.ClearHistory();   // ui-02 t4: 적용 (불러오기) 은 되돌리기 단계가 아님 — 고리의 예전 기록은 다른 흐름
-	return true;
+}
+
+FString USandWavesSubsystem::DescribeAfterLoad() const
+{
+	return FString::Printf(TEXT("파냄 %.3f L · 손 %.3f L · 되돌리기 %d/%d"), Tools.Ledger.DugM3 * 1e3, Tools.Ledger.HandM3 * 1e3f, UndoCtl.UndoDepth(), UndoCtl.RedoDepth());
 }
 
 void USandWavesSubsystem::AfterStateReplaced()
@@ -1005,62 +966,14 @@ void USandWavesSubsystem::RestoreUndoCpu(const FBayUndoCpu& C)
 }
 
 // ------------------------------------------------------------------------------------------------
-// ui-02 t4 — 불러오기. 세션이 PendingLoadId 를 정하고 맵을 다시 열면 (장면 = 파일의 정규화한 인자) 여기서 파일을 읽어 두고 (맵 불러오는 중 — 끊김 안 보임),
-//   첫 Tick 의 시계 Advance · 격자 Advance 전에 적용한다 — 기본 장면이 한 프레임도 흐르지 않는다. 실패하면 세션이 이 해변 id 를 잊는다 (기본 장면이 파일을 덮지 않게)
-
-void USandWavesSubsystem::BeginPendingLoad()
-{
-	UBaySession* Ses = UBaySession::Get(GetWorld());
-	const FString Id = Ses ? Ses->TakePendingLoadId() : FString();
-	if (Id.IsEmpty()) { return; }
-	LoadInfo = FBayLoadInfo();
-	LoadInfo.bTried = true; LoadInfo.Id = Id;
-	const double T0 = FPlatformTime::Seconds();
-	TSharedPtr<FBayBeachState> S = MakeShared<FBayBeachState>();
-	FBaySaveHeader H;
-	FString Err;
-	const bool bOk = BaySaveFiles::Read(Id, H, *S, Err);
-	LoadInfo.ReadMs = (FPlatformTime::Seconds() - T0) * 1e3;
-	if (!bOk)
-	{
-		LoadInfo.Err = Err;
-		Ses->OnLoadFailed(Id, Err);
-		PostUndoNote(FText::Format(LOCTEXT("LoadFailNote", "불러오기 실패 — {0}"), FText::FromString(Err)));
-		return;
-	}
-	PendingLoad = S;
-	UE_LOG(LogSandWaves, Display, TEXT("ui-02 불러오기: '%s' 읽음 (%.0f ms%s · 안쪽 %.1f MB · 바깥 %.1f MB) — 첫 Tick 에 적용"), *H.Name, LoadInfo.ReadMs, H.bFromBak ? TEXT(" · .bak") : TEXT(""), S->Inner.Num() / 1048576.0, S->Outer.Num() / 1048576.0);
-}
+// ui-02 t4 · t5 — 불러오기 (흐름은 Play/SandStateController) · 저장 고리
 
 // ui-02 t5 — 저장 고리: 이 장면은 방금 BeachArgs 로 만들었으니 그 격자 크기로 기대 지문을 미리 채운다 (게임 중 목록 · 불러오기 판정이 BuildWaveScene 88 ms 를 다시 돌리지 않게)
 void USandWavesSubsystem::InitSaveHooks()
 {
-	BaySaveFiles::PrimeExpectedFingerprint(BeachArgs, NX, NY, GridOuter.IsValid() ? OutNX : 0, GridOuter.IsValid() ? OutNY : 0);
+	BaySaveFiles::PrimeExpectedFingerprint(StateCtl.GetBeachArgs(), NX, NY, GridOuter.IsValid() ? OutNX : 0, GridOuter.IsValid() ? OutNY : 0);
 	// 손님이 나가면 자동 저장 한 번 (설계 §3.1, 방장만 — BayAutosaveOnGuestLeave 가 방장 세션에만 연결). Net 은 이 서브시스템 멤버라 먼저 사라진다 — 월드는 약하게
 	if (Net) { BayAutosaveOnGuestLeave(*Net, [W = TWeakObjectPtr<UWorld>(GetWorld())]() { if (UBaySession* Ses = UBaySession::Get(W.Get())) { Ses->RequestGuestLeaveSave(); } }); }
-}
-
-void USandWavesSubsystem::ApplyPendingLoad()
-{
-	if (!PendingLoad.IsValid()) { return; }
-	const TSharedPtr<FBayBeachState> S = MoveTemp(PendingLoad);
-	PendingLoad.Reset();
-	const UEnvironmentClock* Env = GetWorld() ? GetWorld()->GetSubsystem<UEnvironmentClock>() : nullptr;
-	LoadInfo.EnvBefore = Env ? Env->Clock().SimTime : -1.0;
-	LoadInfo.GridBefore = Grid->LastSimTime();
-	FText Err;
-	if (!ApplyState(*S, Err))
-	{
-		LoadInfo.Err = Err.ToString();
-		if (UBaySession* Ses = UBaySession::Get(GetWorld())) { Ses->OnLoadFailed(LoadInfo.Id, LoadInfo.Err); }
-		PostUndoNote(FText::Format(LOCTEXT("LoadApplyFailNote", "불러오기 실패 — {0}"), Err));
-		return;
-	}
-	LoadInfo.bApplied = true;
-	LoadInfo.SimTimeAfter = SimTime;
-	LoadInfo.FrameApplied = Diag.GetFrames();
-	UE_LOG(LogSandWaves, Display, TEXT("ui-02 불러오기 적용: Tick %d · 적용 전 시계 %.3f · 격자 %.3f s → 시뮬 %.3f s · 파냄 %.3f L · 손 %.3f L · 되돌리기 %d/%d"),
-		Diag.GetFrames(), LoadInfo.EnvBefore, LoadInfo.GridBefore, SimTime, Tools.Ledger.DugM3 * 1e3, Tools.Ledger.HandM3 * 1e3f, UndoCtl.UndoDepth(), UndoCtl.RedoDepth());
 }
 
 #undef LOCTEXT_NAMESPACE

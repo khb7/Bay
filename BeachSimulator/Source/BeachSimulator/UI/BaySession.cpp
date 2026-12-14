@@ -125,7 +125,7 @@ bool UBaySession::CanSaveNow(FText& OutWhy) const
 	if (bSaving) { OutWhy = LOCTEXT("SaveBusy", "저장 중"); return false; }
 	if (bTestSaveBlocked) { OutWhy = LOCTEXT("SaveTestBlocked", "시험: 저장 막음"); return false; }
 	const UBayUISubsystem* UI = GetGameInstance() ? GetGameInstance()->GetSubsystem<UBayUISubsystem>() : nullptr;
-	const IBaySimSource* Src = UI ? UI->GetSimSource() : nullptr;
+	const IBaySimSave* Src = UI ? UI->GetSimSave() : nullptr;
 	if (!Src) { OutWhy = LOCTEXT("SaveNoSim", "해변이 없음"); return false; }
 	if (!Src->CanSave(OutWhy)) { return false; }   // UI 없는 실행 · 입자 · 손님. 손님 있는 방장은 저장함 (설계 §3.1 · 최종 리뷰 I1) — 막는 건 불러오기 · 적용 · 되돌리기 (BayNetAllowsApply)
 	return true;
@@ -141,7 +141,7 @@ bool UBaySession::SaveNow(TFunction<void(bool, const FText&)> Done)
 	FText Why;
 	if (!CanSaveNow(Why)) { UE_LOG(LogBaySession, Display, TEXT("ui-02 저장 안 함: %s"), *Why.ToString()); return false; }
 	UBayUISubsystem* UI = GetGameInstance()->GetSubsystem<UBayUISubsystem>();
-	IBaySimSource* Src = UI->GetSimSource();
+	IBaySimSave* Src = UI->GetSimSave();
 	if (CurrentBeachId.IsEmpty())   // 플래그 실행 · 불러오기 실패 뒤 — 새 파일
 	{
 		CurrentBeachId = BaySaveFiles::NewId();
@@ -262,13 +262,14 @@ bool UBaySession::TickAutosave(float Dt)
 	const double Wall = AutosaveWall > 0.0 ? FMath::Min(Now - AutosaveWall, 1.0) : 0.0;
 	AutosaveWall = Now;
 	const UBayUISubsystem* UI = GetGameInstance() ? GetGameInstance()->GetSubsystem<UBayUISubsystem>() : nullptr;
-	const IBaySimSource* Src = UI ? UI->GetSimSource() : nullptr;
-	if (!Src) { return true; }   // 타이틀 · 맵 불러오는 중
+	const IBaySimSave* Src = UI ? UI->GetSimSave() : nullptr;
+	const IBaySimPause* Pause = UI ? UI->GetSimPause() : nullptr;
+	if (!Src || !Pause) { return true; }   // 타이틀 · 맵 불러오는 중
 	const UBayGameUserSettings* GS = UBayGameUserSettings::Get();
 	FBayAutosaveInput In;
 	In.bEnabled = GS ? GS->GetAutosave() : true;
 	In.IntervalSec = BayAutosaveIntervalSec(CVarBayAutosaveSeconds.GetValueOnGameThread(), GS ? GS->GetAutosaveMinutes() : UBayGameUserSettings::AutosaveMinutesDefault);
-	In.bSimRunning = !Src->IsSimPaused();
+	In.bSimRunning = !Pause->IsSimPaused();
 	In.bToolHeld = Src->IsToolHeld();
 	FText Why;
 	In.bCanSave = CanSaveNow(Why);   // 방장은 손님이 있어도 (설계 §3.1 손님 퇴장 저장) — 손님 · 입자 · UI 없는 실행 · 저장 중이면 아님

@@ -88,7 +88,7 @@ void ABayPlayerController::PlayerTick(float DeltaTime)
 	if (InputSet && bGameInput && !Wheel)
 	{
 		const UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
-		if (IBaySimSource* Src = Sub ? Sub->GetSimSource() : nullptr)
+		if (IBaySimUndo* Src = Sub ? Sub->GetSimUndo() : nullptr)
 		{
 			if (ActionTriggered(InputSet->Undo)) { Src->Undo(); }
 			if (ActionTriggered(InputSet->Redo)) { Src->Redo(); }

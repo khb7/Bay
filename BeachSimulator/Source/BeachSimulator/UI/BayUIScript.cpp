@@ -1184,7 +1184,7 @@ namespace
 			const UBayUISubsystem* Sub = UISub(R);
 			const UBaySession* Ses = UBaySession::Get(R.World);
 			FBayHudData D;
-			if (Sub && Sub->GetSimSource()) { Sub->GetSimSource()->GetHudData(D); }
+			if (Sub && Sub->GetSimHud()) { Sub->GetSimHud()->GetHudData(D); }
 			const bool bOk = Sub && Sub->GetSimSource() && R.World->GetSubsystem<USandWavesSubsystem>() && Sub->TopActiveLayer() == EBayUILayer::Game && !ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu)
 				&& D.SimTime > 4.f && Ses && Ses->HasBeach() && Ses->GetBeachArgs() == UBaySession::DefaultBeachArgs && !Sub->IsBlocking() && Ses->GetCurrentName() == TEXT("해변 1") && !Ses->GetCurrentBeachId().IsEmpty();
 			R.Check(TEXT("StartsBeach"), bOk, FString::Printf(TEXT("%s · 시뮬 %.2f s · 세션 인자 '%s' · 막음 %d"), *TitleState(R), D.SimTime, Ses ? *Ses->GetBeachArgs() : TEXT("(없음)"), Sub && Sub->IsBlocking()));
@@ -1272,7 +1272,7 @@ namespace
 			if (R.StepTime() < 3.0) { return false; }
 			const UBayUISubsystem* Sub = UISub(R);
 			FBayHudData D;
-			if (Sub && Sub->GetSimSource()) { Sub->GetSimSource()->GetHudData(D); }
+			if (Sub && Sub->GetSimHud()) { Sub->GetSimHud()->GetHudData(D); }
 			const UBayHud* H = Hud(R);
 			R.Check(TEXT("BeachAgain"), Sub && Sub->TopActiveLayer() == EBayUILayer::Game && D.SimTime > 2.f && H && !H->IsCameraHintShown(),
 				FString::Printf(TEXT("%s · 시뮬 %.2f s · 안내 보임 %d"), *TitleState(R), D.SimTime, H && H->IsCameraHintShown()));
@@ -2023,7 +2023,7 @@ namespace
 		{
 			if (R.StepFrame < 30) { return false; }
 			UBaySession* Se = Ses(R);
-			IBaySimSource* Src = UISub(R)->GetSimSource();
+			IBaySimSave* Src = UISub(R)->GetSimSave();
 			Old->Mark(R);
 			St->Serial0 = Se->GetSaveSerial(); St->CbCalls = 0; St->bCbNull = false;
 			const bool bSave = Se->SaveNow();

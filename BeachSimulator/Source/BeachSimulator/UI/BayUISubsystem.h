@@ -28,6 +28,11 @@ public:
 	/** SandWaves OnWorldBeginPlay 끝에서 등록 · Deinitialize 에서 nullptr. 약한 포인터 (ui-02 t6 M6) — 소스 UObject 가 사라지면 null */
 	void SetSimSource(IBaySimSource* S) { SimSource = S ? TWeakInterfacePtr<IBaySimSource>(S) : nullptr; }
 	IBaySimSource* GetSimSource() const { return SimSource.Get(); }
+	// solid-01 후속 4: 쓰는 쪽은 필요한 역할만 (등록이 없으면 nullptr)
+	IBaySimHud* GetSimHud() const { IBaySimSource* S = SimSource.Get(); return S ? S->GetHud() : nullptr; }
+	IBaySimPause* GetSimPause() const { IBaySimSource* S = SimSource.Get(); return S ? S->GetPause() : nullptr; }
+	IBaySimSave* GetSimSave() const { IBaySimSource* S = SimSource.Get(); return S ? S->GetSave() : nullptr; }
+	IBaySimUndo* GetSimUndo() const { IBaySimSource* S = SimSource.Get(); return S ? S->GetUndo() : nullptr; }
 	/** 활성 위젯이 있는 가장 높은 층 (없으면 Game) — 시험용 */
 	EBayUILayer TopActiveLayer() const;
 	UCommonActivatableWidget* GetActiveWidget(EBayUILayer L) const;

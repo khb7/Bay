@@ -111,7 +111,7 @@ void UBayUISubsystem::UpdateBlocking()
 	UWorld* World = Root->GetWorld();
 	ABayPlayerController* PC = World ? Cast<ABayPlayerController>(GetGameInstance()->GetFirstLocalPlayerController(World)) : nullptr;
 	const bool bBlock = GetActiveWidget(EBayUILayer::Menu) || GetActiveWidget(EBayUILayer::Modal);
-	IBaySimSource* Src = GetSimSource();
+	IBaySimPause* Src = GetSimPause();
 	if (bBlock != bBlocking || (Src && Src->IsSimPaused() != bBlock))
 	{
 		bBlocking = bBlock;

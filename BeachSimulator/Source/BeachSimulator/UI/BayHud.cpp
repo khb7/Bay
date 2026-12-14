@@ -333,7 +333,7 @@ void UBayHud::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 		}
 	}
 	const UBayUISubsystem* Sub = UBayUISubsystem::Get(this);
-	const IBaySimSource* Src = Sub ? Sub->GetSimSource() : nullptr;
+	const IBaySimHud* Src = Sub ? Sub->GetSimHud() : nullptr;
 	FBayHudData D;
 	if (Src) { Src->GetHudData(D); }
 	// 보이는 값이 바뀔 때만 글자를 만든다
