@@ -11,11 +11,11 @@
 #include "FreeCamera.h"
 #include "WaveDiagnostics.h"
 #include "SandToolController.h"
+#include "SandUndoController.h"
 #include "BeachSky.h"
 #include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
 #include "../UI/BaySimSource.h"
 #include "../UI/BayBeachState.h"
-#include "../UI/BayUndo.h"
 #include "SandWaves.generated.h"
 
 /** ui-02 t4 불러오기 기록 (시험 · 로그) */
@@ -31,7 +31,7 @@ struct FBayLoadInfo
 };
 
 UCLASS()
-class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource, public ISandToolHost
+class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource, public ISandToolHost, public ISandUndoHost
 {
 	GENERATED_BODY()
 
@@ -53,14 +53,14 @@ public:
 	virtual void BeginCaptureState(TFunction<void(TSharedPtr<FBayBeachState>)> Done) override;
 	virtual bool ApplyState(const FBayBeachState& S, FText& Err) override;
 	// ui-02 t3 되돌리기 · 다시하기 (혼자일 때만). Undo · Redo 는 요청 — 다음 Tick 의 Advance 직후에 처리
-	virtual bool CanUndo(FText& WhyNot) const override;
-	virtual bool CanRedo(FText& WhyNot) const override;
-	virtual void Undo() override { UndoQueue.Add(true); }
-	virtual void Redo() override { UndoQueue.Add(false); }
-	virtual int32 UndoDepth() const override { return UndoRing.UndoDepth(); }
-	virtual int32 RedoDepth() const override { return UndoRing.RedoDepth(); }
-	virtual int32 UndoMaxDepth() const override { return UndoRing.MaxDepth(); }
-	virtual bool IsToolHeld() const override { return bToolHeld && !bSimPaused; }   // ui-02 t5 (멈추면 도구가 안 먹으니 누른 게 아님 — 마지막 UpdateTools 값이 남아 있을 뿐)
+	virtual bool CanUndo(FText& WhyNot) const override { return UndoCtl.CanUndo(WhyNot); }
+	virtual bool CanRedo(FText& WhyNot) const override { return UndoCtl.CanRedo(WhyNot); }
+	virtual void Undo() override { UndoCtl.RequestUndo(); }
+	virtual void Redo() override { UndoCtl.RequestRedo(); }
+	virtual int32 UndoDepth() const override { return UndoCtl.UndoDepth(); }
+	virtual int32 RedoDepth() const override { return UndoCtl.RedoDepth(); }
+	virtual int32 UndoMaxDepth() const override { return UndoCtl.MaxDepth(); }
+	virtual bool IsToolHeld() const override { return UndoCtl.IsToolHeld() && !bSimPaused; }   // ui-02 t5 (멈추면 도구가 안 먹으니 누른 게 아님 — 마지막 UpdateTools 값이 남아 있을 뿐)
 	/** ui-02 t4 시험용: 불러오기 기록 */
 	const FBayLoadInfo& GetLoadInfo() const { return LoadInfo; }
 
@@ -142,19 +142,17 @@ private:
 	void FlushHeldRemote();      // UpdateTools: 되돌리기 칸 뜨기 뒤 · 로컬 스탬프 앞 (시뮬이 도는 프레임)
 	TArray<FSandResolvedStamp> HeldRemote;
 	void AfterStateReplaced();   // 복원 · 적용 뒤 격자 시각에 묶인 CPU 값 (시각 · 수면 요청 · 진단 · 누르던 도구)
-	// ui-02 t3 되돌리기 고리 (UI/BayUndo.h): 슬롯 = 두 격자 같은 번호 + UndoRing.Cpu
+	// ui-02 t3 되돌리기 (Play/SandUndoController.h) — 슬롯 = 두 격자 같은 번호
+	FSandUndoController UndoCtl;
 	void InitUndo();             // OnWorldBeginPlay 끝 — UI 가 뜨고 손님 · 입자가 아닐 때만 슬롯 잡음 (측정 · 스크린샷 실행은 0)
-	void UndoStrokeEdge(bool bHeld, bool bWillStamp);   // UpdateTools: 도구 누르기 시작 프레임에 한 번 뜨기 (스탬프 넣기 전)
-	void TickUndo();             // Tick: Advance 직후 — 쌓인 되돌리기 · 다시하기 요청
-	bool CaptureUndoSlot(int32 Slot);   // 두 격자 CaptureSlot + CPU
-	void RestoreUndoSlot(int32 Slot);   // 두 격자 RestoreSlot + CPU + 시계 · 조석
-	FBayUndoGate UndoGate() const;
-	void UndoNote(const FText& T) { UndoNoteText = T; ++UndoNoteSerial; }
-	FBayUndoRing UndoRing;
-	TArray<bool> UndoQueue;      // true = 되돌리기
-	bool bToolHeld = false, bStrokeCaptured = false;
+	// ISandUndoHost
+	virtual bool CanCaptureUndoCpu() const override;
+	virtual void CaptureUndoCpu(FBayUndoCpu& C) const override;
+	virtual void RestoreUndoCpu(const FBayUndoCpu& C) override;
+	virtual bool IsParticleMode() const override { return Sand.IsValid(); }
+	virtual const FSandNetSession* GetNetSession() const override { return Net.Get(); }
+	virtual void PostUndoNote(const FText& T) override { UndoNoteText = T; ++UndoNoteSerial; }   // HUD 알림 (되돌리기 · 불러오기 실패)
 	FText UndoNoteText; int32 UndoNoteSerial = 0;
-	FDelegateHandle ClientJoinedHandle;
 	// ui-02 t4 불러오기: OnWorldBeginPlay 끝에서 세션 PendingLoadId 파일을 읽어 두고 (맵 불러오는 중), 첫 Tick 의 Advance 전에 적용 (기본 장면은 한 프레임도 안 흐름)
 	void BeginPendingLoad();
 	void ApplyPendingLoad();

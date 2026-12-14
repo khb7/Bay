@@ -9,7 +9,7 @@
 | 1 | SRP | `Play/SandWaves.cpp` (2274 줄) | 한 파일에 ① 장면 만들기 (스펙트럼 · 해변 단면 · 경계) ② 게임 서브시스템 ③ 화면 없는 측정 (dam-break · 조석 · 파도 측정, 약 520 줄) | ① → `WaveScene.{h,cpp}`, ③ → `WaveMeasure.cpp`. SandWaves.cpp 1417 줄 |
 | 2 | DIP | `UI/BaySaveFiles.cpp` · `Grid/SandSaveTest.cpp` → `Play/SandWaves.h` | `BuildWaveScene` 하나 쓰려고 게임 서브시스템 헤더 (UCLASS · 넷 · UI 헤더 묶음) 를 끌어옴 | `WaveScene.h` 만 포함 (CoreMinimal + SandGridGpu.h) |
 | 3 | SRP · 중복 | `USandWavesSubsystem::UpdateCamera` · `USandPlaySubsystem::UpdateCamera` | 같은 자유 카메라 코드 두 벌 (속도만 다름) | `Play/FreeCamera.{h,cpp}` `FFreeCamera` 로 합침. 속도는 값 (Waves 200/600 · Play 100/300) |
-| 4 | SRP | `USandWavesSubsystem` (멤버 약 100 개) | 격자 · 도구 (삽 · 손 재고) · 입자 모래 · 되돌리기 · 저장/불러오기 뜨기 · 넷 · 진단 (거품 · A/B cvar · wake · 세굴) · 자동 스크린샷이 한 클래스 | 1 단계 (진단) · 2 단계 (도구) 함 — 아래 |
+| 4 | SRP | `USandWavesSubsystem` (멤버 약 100 개) | 격자 · 도구 (삽 · 손 재고) · 입자 모래 · 되돌리기 · 저장/불러오기 뜨기 · 넷 · 진단 (거품 · A/B cvar · wake · 세굴) · 자동 스크린샷이 한 클래스 | 1 단계 (진단) · 2 단계 (도구) · 3 단계 (되돌리기) 함 — 아래 |
 | 5 | ISP | `UI/BaySimSource.h` `IBaySimSource` | HUD (GetHudData) · 멈춤 · 저장 · 되돌리기 · 도구 누름이 한 인터페이스. 쓰는 쪽은 각자 일부만 (HUD · 세션 · 컨트롤러) | **안 함** — 구현체가 하나라 이득이 작음. 4 를 할 때 같이 |
 
 괜찮은 것: `IBaySimSource` 는 소비자 (UI) 쪽에 있고 `TWeakInterfacePtr` 로 등록 — 의존 방향은 맞음 (DIP). `FBayUndoRing` · `FBayAutosaveClock` · `BayBeachState` 자유 함수는 이미 판단과 실행이 갈려 있음.
@@ -71,4 +71,20 @@ ui-03 때 `pause` 만 돌리고 `persist` 를 안 돌려 `Saved/SaveGames/Enhanc
 비동기 경로 (`bAsync`) 는 타임스탬프 쿼리를 기록하지 않는데 readback 이 그 쿼리 결과를 읽었음. 칸마다 `RbTsUsed` (기록했나) 를 들고 기록한 칸만 읽음.
 비동기 경로의 "격자 GPU" 는 예전에도 0.00 ms 였으므로 보이는 값은 같음. 고친 뒤: 게임 · uiscript · 커맨드릿 ensure 0, 새 크래시 폴더 0, 측정 8 개 바이트 같음, T6 누계 같음.
 
-다음: 3 단계 되돌리기 · 상태 뜨기.
+
+## 후속 3 단계 — 되돌리기 분리 (2026-12-15)
+
+`Play/SandUndoController.{h,cpp}`:
+- `FSandUndoController` — 고리 (`FBayUndoRing`) · 요청 큐 · 누르는 중 / 획 뜨기 깃발 · 슬롯 잡기 · 놓기 · 두 격자 슬롯 뜨기 · 복원 · 켜짐 판정 (`CanUndo` · `CanRedo`) · 손님 입장 시 비우기.
+- `ISandUndoHost` (DIP) — CPU 쪽 (손 재고 · 물가 · 시계) 뜨기 / 되돌리기, 입자 모드 · 넷 여부, HUD 알림. 서브시스템이 구현.
+  `BindHost` 는 늘 (슬롯을 안 잡는 입자 · 손님 · 측정 실행도 "왜 안 되나" 를 답함), `Init` (슬롯) 은 켜는 조건일 때만 — 예전 `InitUndo` 조건 그대로.
+  CPU 를 뜰 수 있나 (환경 시계) 를 격자 슬롯을 덮기 전에 묻는다 — 꽉 찬 고리면 덮는 칸이 가장 오래된 기록이라 순서가 중요.
+- HUD 알림 (`PostUndoNote`) 은 불러오기 실패도 쓰므로 서브시스템에 남김.
+
+검증: 측정 8 개 바이트 같음 · `-nettest` 23/0 · `-uitest` 26/0 · uiscript undo 7/7 · hud 8/8 · save 13/13 · state 8/8 · tools 4/4 · autosave 8/8 · savewait 8/8 · hostsave 10/10 · title 10/10.
+`-wavesand` 에서 되돌리기 꺼짐 · 이유 "입자 모드는 되돌리기 안 됨" 그대로.
+
+곁: 입자 모드 (`-wavesand`) 종료 · 맵 바꿀 때 렌더 스레드 크래시 (사용자 화면에서도 봄). `Deinitialize` 가 `Sand` 를 지운 뒤 격자 소멸자가 쌓인 async 격자 작업을 돌렸는데 그 작업이 입자 시뮬을 날 포인터로 쥐고 있었다.
+`FSandGridGpu::FlushPendingJobs` 를 `Sand.Reset()` 앞에서 부름. HEAD 2/2 크래시 → 0/3 (별도 커밋).
+
+다음: 4 단계 상태 뜨기 (`TickStateJobs` · 불러오기) · `IBaySimSource` 나누기.
