@@ -1,6 +1,7 @@
 ﻿// 화면 없는 파도 측정 (`-run=SpikeSweep -gridwaves ...`) — SpikeSweepCommandlet 이 RunWaveMeasure 를 부른다.
 //   게임 서브시스템 (SandWaves.cpp) 과 같은 장면 (WaveScene.h) 을 쓰되, 서브시스템 상태와는 무관하다.
 #include "WaveScene.h"
+#include "SandWavesLog.h"
 
 #include "HAL/PlatformTime.h"
 #include "Misc/FileHelper.h"
@@ -9,8 +10,6 @@
 #include "SandGridGpu.h"
 #include "../Grid/SandGridCpu.h"
 #include "EnvironmentClock.h"
-
-DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
 
 // ------------------------------------------------------------------------------------------------
 // T3b 측정 — `-run=SpikeSweep -gridwaves -AllowCommandletRendering [장면 옵션] [-wavesecs=1500] [-wavetag=]`

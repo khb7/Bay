@@ -1,4 +1,5 @@
 ﻿#include "SandWaves.h"
+#include "SandWavesLog.h"
 
 #include "RHI.h"
 #include "HAL/IConsoleManager.h"
@@ -37,7 +38,7 @@
 #include "../UI/BaySaveFiles.h"
 #include "../UI/BayAutosave.h"
 
-DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
+DEFINE_LOG_CATEGORY(LogSandWaves);
 // perf-01 v1: 그림자 드리우는 메시 고르기 (v2: 바깥 바닥이 VSM 래스터의 대부분 −0.91 ms) (비트 1 안쪽 조각·옆 장 · 2 바깥 · 4 후빈 · 8 모래 블록). WPO 메시는 VSM 캐시가 매 프레임 무효
 // ui-01a t3: 화면 디버그 글자 (AddOnScreenDebugMessage). −1 = 자동 (UI 가 뜨면 0, 아니면 1 — 측정 · 스크린샷 실행은 그대로). 브러시 원 (DrawDebugCircle) 은 지금 유일한 커서 표시라 늘 그림
 static TAutoConsoleVariable<int32> CVarBayDevHud(TEXT("Bay.DevHud"), -1, TEXT("ui-01a: SandWaves 디버그 글자. -1 자동 (UI 가 뜨면 0, 아니면 1) · 0 끔 · 1 켬"), ECVF_Default);
@@ -328,16 +329,7 @@ void USandWavesSubsystem::OnWorldBeginPlay(UWorld& World)
 		if (FMath::Abs(Dy - Dx) > 1e-4f) { UE_LOG(LogSandWaves, Warning, TEXT("-wavesand 는 dx = dy 격자만 (지금 dy %.2f m) — 입자 모래 끔"), Dy); }
 		else { InitSand(Cmd); }
 	}
-	FParse::Value(Cmd, TEXT("sandwavesshot="), ShotPath);
-	ShotTimes = { 20.f, 35.f, 50.f };
-	{ float End = 50.f; if (FParse::Value(Cmd, TEXT("sandwavesend="), End) && End > 50.f) { ShotTimes = { 20.f, 35.f, 50.f, End }; } }   // 세굴 — 처오름 여러 번
-	if (FParse::Value(Cmd, TEXT("abcvar="), AbName))   // perf-01 A/B
-	{
-		FParse::Value(Cmd, TEXT("abv0="), AbV[0]); FParse::Value(Cmd, TEXT("abv1="), AbV[1]);
-		FParse::Value(Cmd, TEXT("abstart="), AbStart); FParse::Value(Cmd, TEXT("abperiod="), AbPeriod); FParse::Value(Cmd, TEXT("abguard="), AbGuard);
-		if (!IConsoleManager::Get().FindConsoleVariable(*AbName)) { UE_LOG(LogSandWaves, Error, TEXT("A/B: cvar %s 없음 — 끔"), *AbName); AbName.Empty(); }
-		else { UE_LOG(LogSandWaves, Display, TEXT("A/B: %s = %s / %s, %.1f s 부터 %.1f s 마다 (바꾼 뒤 %.2f s 버림)"), *AbName, *AbV[0], *AbV[1], AbStart, AbPeriod, AbGuard); }
-	}
+	Diag.Init(Cmd);   // 측정 · 진단 (Play/WaveDiagnostics.h)
 	if (FSandNetSession::IsRequested(Cmd))   // mp-01 ④ — 플래그 없으면 null
 	{
 		const float Key[4] = { (float)NX, (float)NY, Dx, Dy };
@@ -499,7 +491,7 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 		Z = BCorner[FMath::RoundToInt(XY.Y / Dy) * (NX + 1) + FMath::RoundToInt(XY.X / Dx)];
 		bHit = true;
 	}
-	else if (BPC && ShotPath.IsEmpty())   // ui-01a: 입력 묶음 — 주 / 보조 깊이 > 0.15 면 그 동작 (둘 다면 주), 지금 도구의 시뮬 도구로
+	else if (BPC && !Diag.IsAutoRun())   // ui-01a: 입력 묶음 — 주 / 보조 깊이 > 0.15 면 그 동작 (둘 다면 주), 지금 도구의 시뮬 도구로
 	{
 		const FBayInputFrame& F = BPC->GetFrame();
 		FVector O, Dir;
@@ -512,7 +504,7 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 			Mul = BayStrengthMul(F.bAnalog, bP ? F.PrimaryDepth : F.SecondaryDepth, F.bBoost);
 		}
 	}
-	else if (ShotPath.IsEmpty())   // 자동 측정 (스크린샷 실행) 은 마우스를 안 봄 — 커서 원 (CompositeDebugPrimitives ~0.2 ms) · 클릭이 측정을 흔들었다 (perf-01 p9)
+	else if (!Diag.IsAutoRun())   // 자동 측정 (스크린샷 실행) 은 마우스를 안 봄 — 커서 원 (CompositeDebugPrimitives ~0.2 ms) · 클릭이 측정을 흔들었다 (perf-01 p9)
 	{
 		FVector O, Dir;
 		if (PC->DeprojectMousePositionToWorld(O, Dir)) { bHit = PickBed(O, Dir, XY, Z); }
@@ -521,7 +513,7 @@ void USandWavesSubsystem::UpdateTools(APlayerController* PC, float Mul)
 		else if (PC->IsInputKeyDown(EKeys::F)) { Tool = 2; }
 	}
 	PileStackCm.Reset();
-	if (bHit && !bToolTest && ShotPath.IsEmpty())
+	if (bHit && !bToolTest && !Diag.IsAutoRun())
 	{
 		// 삽날은 시선 방향 (화면 안쪽) 으로 — 커서 광선의 수평 성분
 		FVector O, Dir;
@@ -979,21 +971,7 @@ void USandWavesSubsystem::UpdateSwash()
 
 bool USandWavesSubsystem::Tick(float DeltaTime)
 {
-	++Frames;
-	// perf-01 A/B: 시뮬 시각으로 구간을 정해 cvar 를 바꾸고, 프레임마다 구간 표시 (빈 CPU 스코프). 바꾼 직후 AbGuard 초는 X (어느 쪽에도 안 셈)
-	int32 AbMark = -1;
-	if (!AbName.IsEmpty() && SimTime >= AbStart)
-	{
-		const int32 Arm = (int32)FMath::FloorToInt((SimTime - AbStart) / AbPeriod) & 1;
-		if (Arm != AbArm)
-		{
-			AbArm = Arm; AbFlipAt = SimTime;
-			if (IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(*AbName)) { V->Set(*AbV[Arm], ECVF_SetByConsole); }
-		}
-		AbMark = SimTime - AbFlipAt < AbGuard ? 2 : AbArm;
-		if (AbMark == 0) { TRACE_CPUPROFILER_EVENT_SCOPE(SandAB0); } else if (AbMark == 1) { TRACE_CPUPROFILER_EVENT_SCOPE(SandAB1); } else { TRACE_CPUPROFILER_EVENT_SCOPE(SandABX); }
-	}
-	{ const double Now = FPlatformTime::Seconds(); if (AbMark == 0 || AbMark == 1) { if (LastWall > 0.0) { AbWall[AbMark] += Now - LastWall; ++AbN[AbMark]; } } if (SimTime > 10.f && LastWall > 0.0) { WallSum += Now - LastWall; ++WallN; GpuSumMs += FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()); GameSumMs += FPlatformTime::ToMilliseconds(GGameThreadTime); RenderSumMs += FPlatformTime::ToMilliseconds(GRenderThreadTime); } LastWall = Now; }   // 프레임 시간 (T5 비용)
+	Diag.BeginFrame(SimTime);   // Tick 번호 · A/B cvar · 프레임 시간 (일찍 돌아가는 프레임도)
 	UWorld* World = GetWorld();
 	APlayerController* PC = World ? UGameplayStatics::GetPlayerController(World, 0) : nullptr;
 	if (!Grid.IsValid() || !PC || !Cam) { if (Grid.IsValid()) { TickStateJobs(); } return true; }   // ui-02 t3: 컨트롤러 · 카메라가 없어도 뜨기 대기 · 받기는 돈다 (Advance 없는 프레임 — 멈춤과 같음)
@@ -1006,7 +984,7 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 		if (BackMesh) { BackMesh->SetCastShadow((Sm & 4) != 0); }
 		if (SandComp) { SandComp->SetCastShadow((Sm & 8) != 0); }
 	}
-	const bool bAuto = !ShotPath.IsEmpty();
+	const bool bAuto = Diag.IsAutoRun();
 	float Dt = bAuto ? 1.f / 60.f : FMath::Min(DeltaTime, 1.f / 30.f);   // 자동 시험은 고정 (프레임 속도와 무관하게 같은 장면)
 	if (Net)   // mp-01 ③ — 클라이언트 시간 보정: 배율은 1/30 상한 뒤에 (5-4) · 접속 때 한 번 방장 시간으로
 	{
@@ -1044,44 +1022,11 @@ bool USandWavesSubsystem::Tick(float DeltaTime)
 	{
 		GEngine->AddOnScreenDebugMessage(1, 0.f, FColor::White, FString::Printf(TEXT("파도 %.1fs · Hs %.2fm · 격자 GPU %.2f ms (서브스텝 %d) · 가운데 끌기 둘러보기 · WASDQE (Shift 빠르게)"), SimTime, Hs, Grid->LastGpuMs(), Grid->GetLastSubsteps()));
 	}
-	if (!bProfiled && SimTime >= 30.f && FParse::Param(FCommandLine::Get(), TEXT("t6profile")))
-	{
-		bProfiled = true;   // M4 T6 1단계: 패스별 GPU 시간 (로그에 계층으로)
-		GEngine->Exec(GetWorld(), TEXT("ProfileGPU"));
-	}
-	if (bAuto && NextShot < ShotTimes.Num() && SimTime >= ShotTimes[NextShot])
-	{
-		const FString Path = FString::Printf(TEXT("%s_%02.0fs.png"), *ShotPath.LeftChop(4), ShotTimes[NextShot]);
-		FScreenshotRequest::RequestScreenshot(Path, false, false);
-		UE_LOG(LogSandWaves, Display, TEXT("T3 %.1fs: 스크린샷 %s · 격자 GPU %.2f ms · 서브스텝 %d"), SimTime, *Path, Grid->LastGpuMs(), Grid->GetLastSubsteps());
-		++NextShot;
-	}
-	if (FParse::Param(FCommandLine::Get(), TEXT("foamdiag")) && SimTime >= NextFd)
-	{
-		NextFd += 0.1;
-		auto Acc = [](const TArray<float>& F, int32 Nx, int32 Ny, TArray<double>* A, TArray<float>& Row)
-		{
-			for (int32 q = 0; q < 3; ++q) { if (A[q].Num() != Nx) { A[q].Init(0.0, Nx); } }
-			for (int32 j = 0; j < Ny; ++j) for (int32 i = 0; i < Nx; ++i) { const float f = F[j * Nx + i]; A[0][i] += f; A[1][i] += f > 0.9f ? 1.0 : 0.0; A[2][i] += f > 0.3f ? 1.0 : 0.0; }
-			for (int32 i = 0; i < Nx; ++i) { Row.Add(F[(Ny / 2) * Nx + i]); }
-		};
-		TArray<float> F; Grid->DownloadFoam(F); Acc(F, NX, NY, FdIn, FdRowIn);
-		if (GridOuter.IsValid()) { GridOuter->DownloadFoam(F); Acc(F, OutNX, OutNY, FdOut, FdRowOut); }
-		++FdN;
-	}
-	if (bAuto && NextShot >= ShotTimes.Num() && SimTime > ShotTimes.Last() + 1.f && FdN > 0)
-	{
-		FString Csv = TEXT("grid,x,F_mean,frac_active,frac_vis\n");
-		auto Put = [&](const TCHAR* G, const TArray<double>* A, int32 Nx, int32 Ny, float D) { for (int32 i = 0; i < A[0].Num(); ++i) { const double n = (double)FdN * Ny; Csv += FString::Printf(TEXT("%s,%.3f,%.5f,%.5f,%.5f\n"), G, (i + 0.5) * D, A[0][i] / n, A[1][i] / n, A[2][i] / n); } };
-		Put(TEXT("in"), FdIn, NX, NY, Dx); if (FdOut[0].Num() > 0) { Put(TEXT("out"), FdOut, OutNX, OutNY, OutDx); }
-		const FString Base = ShotPath.LeftChop(4);
-		FFileHelper::SaveStringToFile(Csv, *(Base + TEXT("_foam.csv")));
-		FFileHelper::SaveArrayToFile(TArrayView<const uint8>((const uint8*)FdRowIn.GetData(), FdRowIn.Num() * sizeof(float)), *(Base + TEXT("_foamrow.bin")));
-		FFileHelper::SaveArrayToFile(TArrayView<const uint8>((const uint8*)FdRowOut.GetData(), FdRowOut.Num() * sizeof(float)), *(Base + TEXT("_foamrowo.bin")));
-		FdN = 0;
-	}
-	if (bAuto && NextShot >= ShotTimes.Num() && SimTime > ShotTimes.Last() + 1.f) { UE_LOG(LogSandWaves, Display, TEXT("T5 프레임: 평균 %.2f ms (%d 프레임, 10 s 뒤) · 격자 GPU %.2f ms · GPU 프레임 %.2f · 게임 스레드 %.2f · 렌더 스레드 %.2f ms"), 1000.0 * WallSum / FMath::Max(WallN, 1), WallN, Grid->LastGpuMs(), GpuSumMs / FMath::Max(WallN, 1), GameSumMs / FMath::Max(WallN, 1), RenderSumMs / FMath::Max(WallN, 1)); UE_LOG(LogSandWaves, Display, TEXT("T6 도구: 파냄 %.1f L · 쌓음 %.1f L · 손 %.1f L · 부은 물 %.1f L"), DugM3 * 1e3, PiledM3 * 1e3, HandM3 * 1e3f, ToolWaterM3 * 1e3f); if (!AbName.IsEmpty()) { UE_LOG(LogSandWaves, Display, TEXT("T5 A/B %s: %s = %.3f ms (%d 프레임) · %s = %.3f ms (%d 프레임) · 차 %+.3f ms"), *AbName, *AbV[0], 1000.0 * AbWall[0] / FMath::Max(AbN[0], 1), AbN[0], *AbV[1], 1000.0 * AbWall[1] / FMath::Max(AbN[1], 1), AbN[1], 1000.0 * (AbWall[1] / FMath::Max(AbN[1], 1) - AbWall[0] / FMath::Max(AbN[0], 1))); } FPlatformMisc::RequestExit(false); return false; }   // 마지막 스크린샷이 찍힐 프레임을 남긴다
-	return true;
+	FWaveDiagGrids DG;
+	DG.Inner = Grid.Get(); DG.Outer = GridOuter.Get(); DG.NX = NX; DG.NY = NY; DG.Dx = Dx; DG.OutNX = OutNX; DG.OutNY = OutNY; DG.OutDx = OutDx;
+	FWaveToolTotals TT;
+	TT.DugM3 = DugM3; TT.PiledM3 = PiledM3; TT.HandM3 = HandM3; TT.WaterM3 = ToolWaterM3;
+	return Diag.EndFrame(World, SimTime, DG, TT);   // ProfileGPU · 스크린샷 · 거품 · 자동 실행 끝 (false = 종료 요청함)
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1371,9 +1316,9 @@ void USandWavesSubsystem::ApplyPendingLoad()
 	}
 	LoadInfo.bApplied = true;
 	LoadInfo.SimTimeAfter = SimTime;
-	LoadInfo.FrameApplied = Frames;
+	LoadInfo.FrameApplied = Diag.GetFrames();
 	UE_LOG(LogSandWaves, Display, TEXT("ui-02 불러오기 적용: Tick %d · 적용 전 시계 %.3f · 격자 %.3f s → 시뮬 %.3f s · 파냄 %.3f L · 손 %.3f L · 되돌리기 %d/%d"),
-		Frames, LoadInfo.EnvBefore, LoadInfo.GridBefore, SimTime, DugM3 * 1e3, HandM3 * 1e3f, UndoRing.UndoDepth(), UndoRing.RedoDepth());
+		Diag.GetFrames(), LoadInfo.EnvBefore, LoadInfo.GridBefore, SimTime, DugM3 * 1e3, HandM3 * 1e3f, UndoRing.UndoDepth(), UndoRing.RedoDepth());
 }
 
 #undef LOCTEXT_NAMESPACE

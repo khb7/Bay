@@ -9,7 +9,7 @@
 | 1 | SRP | `Play/SandWaves.cpp` (2274 줄) | 한 파일에 ① 장면 만들기 (스펙트럼 · 해변 단면 · 경계) ② 게임 서브시스템 ③ 화면 없는 측정 (dam-break · 조석 · 파도 측정, 약 520 줄) | ① → `WaveScene.{h,cpp}`, ③ → `WaveMeasure.cpp`. SandWaves.cpp 1417 줄 |
 | 2 | DIP | `UI/BaySaveFiles.cpp` · `Grid/SandSaveTest.cpp` → `Play/SandWaves.h` | `BuildWaveScene` 하나 쓰려고 게임 서브시스템 헤더 (UCLASS · 넷 · UI 헤더 묶음) 를 끌어옴 | `WaveScene.h` 만 포함 (CoreMinimal + SandGridGpu.h) |
 | 3 | SRP · 중복 | `USandWavesSubsystem::UpdateCamera` · `USandPlaySubsystem::UpdateCamera` | 같은 자유 카메라 코드 두 벌 (속도만 다름) | `Play/FreeCamera.{h,cpp}` `FFreeCamera` 로 합침. 속도는 값 (Waves 200/600 · Play 100/300) |
-| 4 | SRP | `USandWavesSubsystem` (멤버 약 100 개) | 격자 · 도구 (삽 · 손 재고) · 입자 모래 · 되돌리기 · 저장/불러오기 뜨기 · 넷 · 진단 (거품 · A/B cvar · wake · 세굴) · 자동 스크린샷이 한 클래스 | **안 함** — 아래 후속 |
+| 4 | SRP | `USandWavesSubsystem` (멤버 약 100 개) | 격자 · 도구 (삽 · 손 재고) · 입자 모래 · 되돌리기 · 저장/불러오기 뜨기 · 넷 · 진단 (거품 · A/B cvar · wake · 세굴) · 자동 스크린샷이 한 클래스 | 1 단계 (진단) 함 — 아래 |
 | 5 | ISP | `UI/BaySimSource.h` `IBaySimSource` | HUD (GetHudData) · 멈춤 · 저장 · 되돌리기 · 도구 누름이 한 인터페이스. 쓰는 쪽은 각자 일부만 (HUD · 세션 · 컨트롤러) | **안 함** — 구현체가 하나라 이득이 작음. 4 를 할 때 같이 |
 
 괜찮은 것: `IBaySimSource` 는 소비자 (UI) 쪽에 있고 `TWeakInterfacePtr` 로 등록 — 의존 방향은 맞음 (DIP). `FBayUndoRing` · `FBayAutosaveClock` · `BayBeachState` 자유 함수는 이미 판단과 실행이 갈려 있음.
@@ -37,3 +37,19 @@ ui-03 때 `pause` 만 돌리고 `persist` 를 안 돌려 `Saved/SaveGames/Enhanc
 3. 되돌리기 (`InitUndo` … `TickUndo`) · 상태 뜨기 (`TickStateJobs`) → 각자 클래스
 4. 그때 `IBaySimSource` 를 HUD · 저장 · 되돌리기 셋으로
 각 단계마다 위 바이트 비교 + uiscript 로 확인.
+
+## 후속 1 단계 — 진단 분리 (2026-12-15)
+
+`Play/WaveDiagnostics.{h,cpp}` `FWaveDiagnostics`: 자동 스크린샷 실행 (`-sandwavesshot` · `-sandwavesend`) · 거품 (`-foamdiag`) · A/B cvar (`-abcvar`) · 프레임 시간 · `-t6profile`.
+서브시스템은 `Diag.Init(Cmd)` · Tick 앞 `BeginFrame` · Tick 끝 `EndFrame` (격자 · 도구 누계를 값으로 넘김) · `IsAutoRun()` 만 쓴다. 멤버 약 20 개가 빠짐.
+입자 모래 안쪽 진단 (wake · 세굴 · 메시 통계) 은 입자 코드와 엉켜 있어 도구 · 모래 분리 때 같이.
+
+곁: `LogSandWaves` 를 파일마다 `DEFINE_LOG_CATEGORY_STATIC` 으로 두면 unity 빌드가 두 파일을 묶을 때 겹친다 (C2011) → `Play/SandWavesLog.h` (EXTERN) · 정의는 SandWaves.cpp 한 곳.
+
+검증
+- 커맨드릿 측정 9 개: 앞 커밋 (`60609db`) 출력과 바이트 같음
+- `-game` 자동 실행 (`-sandwavesshot -sandwavesend=65 -foamdiag -abcvar=r.SandWaves.ShadowMask -abv0=13 -abv1=12`): 스크린샷 4 장 · `_foam.csv` · `_foamrow(o).bin` · T5 · T6 · A/B 로그 모두 나옴, 거품 파일 크기 기준과 같음.
+  **이 경로는 바이트 비교 불가** — 같은 바이너리로 두 번 돌려도 50 s 부터 물 부피가 0.2 % 쯤 다름 (화면 실행은 결정적이지 않음)
+- `-uitest` 26/0 · uiscript state 8/8 · undo 7/7 · hud 8/8 · save 13/13
+
+다음: 2 단계 도구 (`FSandToolController`).

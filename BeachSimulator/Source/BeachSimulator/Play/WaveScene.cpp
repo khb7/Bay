@@ -1,11 +1,10 @@
 ﻿#include "WaveScene.h"
+#include "SandWavesLog.h"
 
 #include "Math/RandomStream.h"
 #include "Misc/Parse.h"
 #include "../Grid/SandGridCpu.h"
 #include "EnvironmentClock.h"
-
-DEFINE_LOG_CATEGORY_STATIC(LogSandWaves, Log, All);
 
 namespace
 {

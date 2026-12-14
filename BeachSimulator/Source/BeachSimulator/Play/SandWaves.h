@@ -9,6 +9,7 @@
 #include "SandGridGpu.h"   // TUniquePtr 소멸에 완전한 형 (generated.cpp 에서도)
 #include "WaveScene.h"     // FSwashZone 멤버
 #include "FreeCamera.h"
+#include "WaveDiagnostics.h"
 #include "BeachSky.h"
 #include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
 #include "../UI/BaySimSource.h"
@@ -126,24 +127,13 @@ private:
 	TArray<FVector4f> SandPos;
 	FVector2f SandC = FVector2f::ZeroVector;   // 블록 가운데 (m)
 	float SandNextLog = 0.f, SandGpuSum = 0.f; int32 SandGpuN = 0;
-	bool bSandTest = false, bSandPitDone = false, bSandNoMesh = false, bProfiled = false, bSandMeshAlways = false;
+	bool bSandTest = false, bSandPitDone = false, bSandNoMesh = false, bSandMeshAlways = false;
 	double SecWall0 = 0.0; int32 LastGraveCount = -1, MeshQuietFrames = 0, MeshBuilds = 0, MeshFrames = 0;
 	FFreeCamera FreeCam;   // 둘러보기 · 이동 (Play/FreeCamera.h)
 
-	FString ShotPath;
-	int32 Frames = 0, WallN = 0;
-	double LastWall = 0.0, WallSum = 0.0, GpuSumMs = 0.0, GameSumMs = 0.0, RenderSumMs = 0.0;
+	FWaveDiagnostics Diag;   // 측정 · 진단: 자동 스크린샷 실행 · 거품 · A/B cvar · 프레임 시간 (Play/WaveDiagnostics.h)
 	int32 LastDiag = -1;
-	TArray<float> ShotTimes;
-	// 거품 진단 (-foamdiag, m3-log #74): x 별 (y 평균) 평균 F · F>0.9 · F>0.3 비율, 가운데 줄 시계열
-	TArray<double> FdIn[3], FdOut[3]; int32 FdN = 0; TArray<float> FdRowIn, FdRowOut; float OutDx = 0.f; int32 OutNX = 0, OutNY = 0; double NextFd = 60.0;
-	int32 NextShot = 0;
-	// perf-01 A/B (-abcvar=이름): 한 실행 안에서 cvar 를 AbV[0] / AbV[1] 로 AbPeriod 초 (시뮬) 마다 번갈아 — 세션 간 흔들림 없이 비교.
-	// 프레임마다 게임 스레드에 빈 CPU 스코프 SandAB0 · SandAB1 (바꾼 직후 AbGuard 초는 SandABX) 를 남겨 트레이스에서 구간을 가른다
-	FString AbName, AbV[2] = { TEXT("0"), TEXT("1") };
-	float AbStart = 25.f, AbPeriod = 2.f, AbGuard = 0.3f, AbFlipAt = -1.f;
-	int32 AbArm = -1, AbN[2] = { 0, 0 };
-	double AbWall[2] = { 0.0, 0.0 };
+	float OutDx = 0.f; int32 OutNX = 0, OutNY = 0;   // 바깥 격자 크기 (-nest)
 	FTSTicker::FDelegateHandle TickHandle;
 	bool bSimPaused = false;
 	bool bUIShown = false;   // BayShouldShowUI — Bay.DevHud 자동 (−1) 이면 UI 가 뜰 때 디버그 글자를 끔
