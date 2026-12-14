@@ -88,3 +88,13 @@ ui-03 때 `pause` 만 돌리고 `persist` 를 안 돌려 `Saved/SaveGames/Enhanc
 `FSandGridGpu::FlushPendingJobs` 를 `Sand.Reset()` 앞에서 부름. HEAD 2/2 크래시 → 0/3 (별도 커밋).
 
 다음: 4 단계 상태 뜨기 (`TickStateJobs` · 불러오기) · `IBaySimSource` 나누기.
+
+## 창 없이 시험 (2026-12-15)
+
+`bash BeachSimulator/Tools/run-tests.sh [시나리오…]` — 논리 시험 (`-uitest` · `-nettest`) + 화면 시나리오 전부를 창 없이. 빌드는 따로 (`Build.bat`).
+- 화면 시나리오는 `-RenderOffscreen` — OS 창이 안 뜨고 마우스 · 포커스를 안 뺏음. 입력은 원래 Slate 로 주입 (`BayUIInject`) 이라 그대로 돎. 스크린샷도 나옴 (`Saved/RunTests/<이름>/`).
+- `-ExecCmds="t.MaxFPS 60"` 필요: 창 실행은 vsync 로 ~16 ms 프레임인데 화면 밖은 제한 없이 ~4 ms. 시나리오 시간 제한이 프레임 수라 (state 의 멈춤 중 뜨기 600 프레임) GPU readback 을 다 못 기다리고, autosave 끊김 기준 (평균의 2 배) 도 흔들림.
+- `BayNormalizeBeachArgs` 가 `renderoffscreen` 을 뺌 — 안 빼면 저장 인자에 남아 save 시험 (인자 비교) 실패.
+- pause 를 고르면 persist 를 자동으로 뒤에 붙임 (주 동작 G 되돌림).
+
+결과: uitest 26/0 · nettest 23/0 · 화면 13 개 (title · hud · wheel · device · tools · state · undo · save · savewait · autosave · hostsave · pause · persist) 모두 통과, 두 번 돌려 같음. 새 크래시 0.

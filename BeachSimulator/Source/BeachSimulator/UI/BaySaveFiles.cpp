@@ -379,7 +379,7 @@ FString BayNormalizeBeachArgs(const TCHAR* Cmd)
 {
 	// 빼는 것: 엔진 · 창 · 로그 · 시험 · 개발 진단 · 멀티 (세션 방식이지 해변이 아님). 모르는 플래그는 남긴다 — 남겨서 생기는 일은 "다른 해변으로 봄" (안전한 쪽)
 	static const TCHAR* const Drop[] = {
-		TEXT("game"), TEXT("server"), TEXT("windowed"), TEXT("fullscreen"), TEXT("resx"), TEXT("resy"), TEXT("winx"), TEXT("winy"), TEXT("forceres"),
+		TEXT("game"), TEXT("server"), TEXT("windowed"), TEXT("fullscreen"), TEXT("renderoffscreen"), TEXT("resx"), TEXT("resy"), TEXT("winx"), TEXT("winy"), TEXT("forceres"),
 		TEXT("uiscript"), TEXT("uishot"), TEXT("uitest"), TEXT("uitestfail"), TEXT("savetest"), TEXT("nettest"), TEXT("savedir"), TEXT("noundotmp"),
 		TEXT("abslog"), TEXT("log"), TEXT("unattended"), TEXT("nosplash"), TEXT("nopause"), TEXT("execcmds"), TEXT("dpcvars"), TEXT("messaging"),
 		TEXT("stdout"), TEXT("fullstdoutlogoutput"), TEXT("forcelogflush"), TEXT("nosound"), TEXT("trace"), TEXT("tracehost"), TEXT("tracefile"),
