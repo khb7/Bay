@@ -370,6 +370,7 @@ void USandWavesSubsystem::Deinitialize()
 	if (UndoRing.NumSlots() > 0) { Grid->FreeSnapshotSlots(); if (GridOuter.IsValid()) { GridOuter->FreeSnapshotSlots(); } UndoRing.Init(0); }   // ui-02 t3: 되돌리기 VRAM
 	FailStateJobs();   // ui-02 t6 (R7-1): 기다리던 · 받던 상태 뜨기 → 실패 (nullptr)
 	FlushRenderingCommands();
+	FSandGridGpu::FlushPendingJobs();   // 입자 모드: 쌓인 async 격자 작업이 입자 시뮬 (Sim) 을 날 포인터로 쥠 — Sand 를 지우기 전에 돌림 (격자 소멸자가 돌리면 지운 Sim 을 읽어 렌더 스레드 크래시)
 	Sand.Reset();
 	Tools.BindGrid(FSandToolGrid());   // 격자보다 먼저 놓음 (끊긴 포인터를 안 들게)
 	Grid.Reset();

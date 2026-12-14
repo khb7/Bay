@@ -552,18 +552,31 @@ namespace
 
 FSandGridGpu::FSandGridGpu() : State(new FState) {}
 
+namespace
+{
+	/** 장면 hook 이 아직 못 가져간 async 작업 · readback 을 지금 돌린다 (렌더 스레드) */
+	void RunPendingSandJobs(FRHICommandListImmediate& RHICmdList)
+	{
+		if (GSandJobs.IsEmpty() && GSandPost.IsEmpty()) { return; }
+		FRDGBuilder G(RHICmdList, RDG_EVENT_NAME("SandGridRunBeforeFree"));
+		RunSandJobs(G, MAX_uint64); RunSandPost(G);
+		G.Execute();
+	}
+}
+
+void FSandGridGpu::FlushPendingJobs()
+{
+	ENQUEUE_RENDER_COMMAND(SandGridFlushJobs)([](FRHICommandListImmediate& RHICmdList) { RunPendingSandJobs(RHICmdList); });
+	FlushRenderingCommands();
+}
+
 FSandGridGpu::~FSandGridGpu()
 {
 	FState* S = State;
 	ENQUEUE_RENDER_COMMAND(SandGridFree)([S](FRHICommandListImmediate& RHICmdList)
 	{
 		// ui-02 최종 리뷰 M1: 장면 hook 이 아직 못 가져간 async 작업 (장면을 안 그린 프레임 뒤 맵 바뀜) 은 S 를 날 포인터로 쥔다 — 지우기 전에 돌린다 (SandGridRunLate 와 같은 길)
-		if (!GSandJobs.IsEmpty() || !GSandPost.IsEmpty())
-		{
-			FRDGBuilder G(RHICmdList, RDG_EVENT_NAME("SandGridRunBeforeFree"));
-			RunSandJobs(G, MAX_uint64); RunSandPost(G);
-			G.Execute();
-		}
+		RunPendingSandJobs(RHICmdList);
 		delete S;
 	});
 	FlushRenderingCommands();

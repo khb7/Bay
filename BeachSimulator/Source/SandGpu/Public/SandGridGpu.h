@@ -94,6 +94,8 @@ public:
 	/** perf-01 a1: 장면 렌더 hook 등록 — r.SandGrid.Async 1 이면 격자 패스를 장면 graph 안 async compute 로 (게임에서만, 화면 1 프레임 늦음) */
 	static void EnableSceneHook();
 	~FSandGridGpu();
+	/** 쌓인 async 격자 작업 · readback 을 지금 다 돌린다 (게임 스레드, 렌더 플러시). 작업이 날 포인터로 쥔 것 (입자 시뮬 위치 버퍼 · SetStructSource) 을 지우기 전에 */
+	static void FlushPendingJobs();
 
 	void Init(const FSandGridGpuInit& In);
 	/** T6 도구: 다음 Advance / StepFixed 맨 앞에 반영. (X, Y) m · 반지름 m · 바닥 부피 m³ (+ 쌓기, − 파기) 또는 물 부피 m³ (+). 칸 합으로 정규화해 요청 부피가 격자에 정확히 들어간다 */
