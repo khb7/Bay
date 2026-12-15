@@ -144,3 +144,15 @@ SandWaves 밖 큰 파일 (참고, 이번 범위 아님): BayUIScript.cpp 2326 (�
 크기: SandWaves.cpp 979 → 583 줄, .h 160 → 145 줄.
 
 검증: 측정 8 개 바이트 같음 (solidJ) · 입자 모드 도구 시험 T6 26.4 / 26.3 / 0.1 / 24.1 L (전과 같음) · -wavesandtest -sandwakediag M4 로그 1452 줄 · 정상 종료 · run-tests.sh 전부 통과 (논리 49 · 화면 13) · 새 크래시 0.
+
+## 후속 6 단계 — 장면 그리기 분리 (2026-12-15)
+
+`Play/WaveVisuals.{h,cpp}` (재점검 2 번):
+- `BuildWaveVisuals(World, Owner, Cmd, Scene, Grid, Out)` — OnWorldBeginPlay 에 있던 ~220 줄: 안쪽 메시 (조각 · 옆 장) · GridRt + 모래 · 물 재질 · 먼 바다 메시 + OuterRt · 후빈 · 해 방향 · 배경 배치 계산. 본문은 글자 그대로 (지역 참조로 이름 유지).
+- `FWaveVisuals` (USTRUCT) — 만든 컴포넌트 · 렌더 타깃을 UPROPERTY 로 들고, 서브시스템이 `UPROPERTY() FWaveVisuals Visuals` 로 붙잡음 (예전 UPROPERTY 6 개와 같은 GC 처리). `SetCastShadowMask` 로 그림자 비트 1 · 2 · 4.
+- SandWaves 에 남은 것: 격자 원점 받기 · 도구 격자 묶기 · `Sky.Setup` (배치는 Visuals 가 계산) · 카메라 · 입력 모드.
+- 쓰지 않게 된 include 11 개 정리.
+
+크기: SandWaves.cpp 583 → 349 줄, .h 145 → 135 줄 (분리 전 2274 / 214).
+
+검증: 측정 8 개 바이트 같음 (solidK) · 화면 비교 (분리 전 빌드 vs 후, 기본 · 넓은 안쪽 340 m 두 장면 × 20 · 35 · 50 s) — 20 s 는 어긋난 픽셀 ~20 개로 같은 빌드 두 번 돈 차이와 같은 크기, 뒤 시각은 같은 빌드끼리도 수천 ~ 수만 픽셀 흔들림 (구름 · 파도 실행마다 다름) 이라 같은 범위 · 눈으로 같은 장면 · 안쪽 메시 조각 17 개 로그 같음 · 도구 시험 격자 22.6 / 8.4 / 14.2 / 24.1 · 입자 26.4 / 26.3 / 0.1 / 24.1 L (전과 같음) · run-tests.sh 전부 통과 · 새 크래시 0.

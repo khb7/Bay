@@ -8,6 +8,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "SandGridGpu.h"   // TUniquePtr 소멸에 완전한 형 (generated.cpp 에서도)
 #include "WaveScene.h"     // FSwashZone 멤버
+#include "WaveVisuals.h"
 #include "FreeCamera.h"
 #include "WaveDiagnostics.h"
 #include "SandToolController.h"
@@ -75,30 +76,19 @@ private:
 	TUniquePtr<class FSandGridGpu> GridOuter;   // -nest
 	FBeachSky Sky;   // 배경 — 산 제거 · 바다 · 구름 (papers D-L1)
 	UPROPERTY()
-	TObjectPtr<class UProceduralMeshComponent> Mesh = nullptr;
-	UPROPERTY()
-	TArray<TObjectPtr<class UProceduralMeshComponent>> InnerMeshes;   // 안쪽 메시 조각 (넓은 안쪽은 해안 방향 조각, m3-log #105) — Mesh 가 첫 조각
-	int32 TilesDef = 2;                    // -tiles 기본 (넓은 안쪽이면 0)
+	FWaveVisuals Visuals;   // 메시 · 렌더 타깃 (Play/WaveVisuals.h) — UPROPERTY 로 GC 에서 붙잡음
 	UPROPERTY()
 	TObjectPtr<class ACameraActor> Cam = nullptr;
 
-	int32 NX = 0, NY = 0, Step = 1;       // 메시는 Step 칸마다 정점
+	int32 NX = 0, NY = 0;
 	float Dx = 0.05f, Dy = 0.05f;           // Dy: 해안 방향 칸 (`-indy=`, m3-log #103 — 340 m 안쪽은 0.5)
 	TArray<float> BCorner, BCellV;         // m
 	FSwashZone Swash; bool bZone = false; float Xs0 = 0.f;
 	TArray<float> LastW;                   // 비동기 수면 (1 s 마다, swash · 진단)
 	float NextWReq = 0.f;
-	UPROPERTY()
-	TObjectPtr<class UTextureRenderTarget2D> GridRt = nullptr;   // T5: (w, h, b, 젖음)
-	UPROPERTY()
-	TObjectPtr<class UTextureRenderTarget2D> OuterRt = nullptr;   // 바깥 격자 렌더 (m3-log #64)
-	UPROPERTY()
-	TObjectPtr<class UProceduralMeshComponent> OuterMesh = nullptr;
-	UPROPERTY()
-	TObjectPtr<class UProceduralMeshComponent> BackMesh = nullptr;   // 후빈 고정 모래 (perf-01 v1 그림자 A/B 용)
 	int32 ShadowMaskNow = -1;
 	float SimTime = 0.f, Hs = 0.f, H0 = 0.f;
-		FVector GridBase = FVector::ZeroVector;
+	FVector GridBase = FVector::ZeroVector;   // 격자 원점 (cm, 월드) — Visuals 가 정함
 	FSandToolController Tools;   // T6 도구 · 손 재고 (Play/SandToolController.h)
 	float Xs1 = 0.f;             // 시작 물가 x (m) — 입자 블록 · 도구 시험 위치
 	// M4 (m4-plan): 입자 모래 `-wavesand` (Play/SandParticleMode.h) — 없으면 격자 모드
