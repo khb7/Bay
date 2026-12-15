@@ -13,6 +13,7 @@
 #include "SandToolController.h"
 #include "SandUndoController.h"
 #include "SandStateController.h"
+#include "SandParticleMode.h"
 #include "BeachSky.h"
 #include "../Net/SandNetSession.h"   // TUniquePtr 소멸에 완전한 형 (mp-01)
 #include "../UI/BaySimSource.h"
@@ -62,13 +63,10 @@ public:
 private:
 	bool Tick(float DeltaTime);
 	void UpdateSwash();
-	void InitSand(const TCHAR* Cmd);
-	void UpdateSand();
-	float BedAt(const TArray<float>& Bc, float X, float Y) const;   // m, 꼭짓점 이선형
 	// ISandToolHost — 도구 (Play/SandToolController.h) 가 바깥에 바라는 것
 	virtual void BeforeToolStamps(bool bHeld, bool bWillStamp) override;
-	virtual bool PilesAsParticles() const override { return bPileParticles; }
-	virtual bool TryPileParticles(const struct FSandToolStamp& T, FSandToolLedger& L) override;   // M4 T1 입자 쌓기 (멀티에선 안 씀)
+	virtual bool PilesAsParticles() const override { return Particles ? Particles->PilesAsParticles() : true; }
+	virtual bool TryPileParticles(const struct FSandToolStamp& T, FSandToolLedger& L) override { return Particles && Particles->TryPile(T, L); }   // M4 T1 입자 쌓기 (멀티에선 안 씀)
 	virtual bool IsNetworked() const override { return Net.IsValid(); }
 	virtual void SubmitStamp(const struct FSandResolvedStamp& R) override { Net->SubmitStamp(R); }
 	virtual bool ShowDevHud() const override { return DevHudOn(); }
@@ -101,23 +99,10 @@ private:
 	int32 ShadowMaskNow = -1;
 	float SimTime = 0.f, Hs = 0.f, H0 = 0.f;
 		FVector GridBase = FVector::ZeroVector;
-	bool  bPileParticles = true; float PileW = 0.f;   // M4 T1 쌓기 = 입자
-	TMap<FIntPoint, float> PileStackCm;
-	TArray<FVector4f> PrevSandPos;
-	bool bWakeDiag = false; int32 WakeFrame = 0, WakeFirstWet = -1, WakeLastAsleep = -1; TArray<FVector3f> WakePrev; void WakeDiag();
-	TArray<int32> ScourCell; TArray<float> ScourColGap;   // 주저앉음 진단 — 입자별 지난 초 칸 · 칸별 기둥 간극 (cm)
-	float SandHalfCm = 25.f;   // M4 세굴 로그 — 블록 발자국 반폭   // 바로 전 위치 리드백 — 움직이는 입자 거르기
 	FSandToolController Tools;   // T6 도구 · 손 재고 (Play/SandToolController.h)
 	float Xs1 = 0.f;             // 시작 물가 x (m) — 입자 블록 · 도구 시험 위치
-	// M4 T1 (m4-plan): 입자 모래 — 좌표 = 격자 좌표 (cm), 지면 = 격자 바닥 버퍼
-	TUniquePtr<class FSandSpike> Sand;
-	UPROPERTY()
-	TObjectPtr<class USandSurfaceComponent> SandComp = nullptr;
-	TArray<FVector4f> SandPos;
-	FVector2f SandC = FVector2f::ZeroVector;   // 블록 가운데 (m)
-	float SandNextLog = 0.f, SandGpuSum = 0.f; int32 SandGpuN = 0;
-	bool bSandTest = false, bSandPitDone = false, bSandNoMesh = false, bSandMeshAlways = false;
-	double SecWall0 = 0.0; int32 LastGraveCount = -1, MeshQuietFrames = 0, MeshBuilds = 0, MeshFrames = 0;
+	// M4 (m4-plan): 입자 모래 `-wavesand` (Play/SandParticleMode.h) — 없으면 격자 모드
+	TUniquePtr<FSandParticleMode> Particles;
 	FFreeCamera FreeCam;   // 둘러보기 · 이동 (Play/FreeCamera.h)
 
 	FWaveDiagnostics Diag;   // 측정 · 진단: 자동 스크린샷 실행 · 거품 · A/B cvar · 프레임 시간 (Play/WaveDiagnostics.h)
@@ -138,7 +123,7 @@ private:
 	virtual bool CanCaptureUndoCpu() const override;
 	virtual void CaptureUndoCpu(FBayUndoCpu& C) const override;
 	virtual void RestoreUndoCpu(const FBayUndoCpu& C) override;
-	virtual bool IsParticleMode() const override { return Sand.IsValid(); }
+	virtual bool IsParticleMode() const override { return Particles.IsValid(); }
 	virtual const FSandNetSession* GetNetSession() const override { return Net.Get(); }
 	virtual void PostUndoNote(const FText& T) override { UndoNoteText = T; ++UndoNoteSerial; }   // HUD 알림 (되돌리기 · 불러오기 실패)
 	FText UndoNoteText; int32 UndoNoteSerial = 0;

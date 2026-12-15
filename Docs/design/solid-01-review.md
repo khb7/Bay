@@ -131,3 +131,16 @@ SandWaves.cpp 함수 크기 (줄): OnWorldBeginPlay ~296 · UpdateSand ~224 · I
 4. 작은 것: 호스트 인터페이스 셋 (ISandToolHost · ISandUndoHost · ISandStateHost) 을 서브시스템 하나가 다 구현 — 지금은 조정자 역할이라 허용. PostStateNote → PostUndoNote 이름 섞임 (`PostNote` 하나로).
 
 SandWaves 밖 큰 파일 (참고, 이번 범위 아님): BayUIScript.cpp 2326 (시험 시나리오 모음) · SandGridGpu.cpp 2251 · SandSpike.cpp 2172 · SpikeSweepCommandlet.cpp 2000.
+
+## 후속 5 단계 — 입자 모드 분리 (2026-12-15)
+
+`Play/SandParticleMode.{h,cpp}` — `FSandParticleMode` (재점검 1 번):
+- 옮긴 것: InitSand → `Init`, UpdateSand → `Update`, WakeDiag, TryPileParticles → `TryPile`, BedAt, 필드 ~25 개 (Sand · SandComp · SandPos · PrevSandPos · PileStackCm · Scour* · Wake* · 메시 · GPU 카운터). 본문은 글자 그대로 — 바뀐 것은 SimTime · 손 재고 · 손 용량 · 월드를 인자로 받는 것뿐.
+- 격자 묶음 `FSandParticleGrid` (안쪽 격자 · 처음 바닥 · 크기 · 메시 원점) 를 생성자로 받음.
+- `SandComp` 는 `TStrongObjectPtr` — 예전 UPROPERTY 처럼 GC 에서 붙잡음 (약한 포인터면 월드 정리 중 무효 표시가 먼저 와 `SetParticles({})` 를 건너뛸 수 있음).
+- SandWaves 쪽: `TUniquePtr<FSandParticleMode> Particles` 하나. 있으면 입자 모드 (저장 · 되돌리기 끔 판정도 이것). 순서 그대로 — Deinitialize 에서 ReleaseSurface → 격자 async 작업 비움 → `Particles.Reset()`.
+- `PilesAsParticles()` 는 입자 모드가 없을 때 예전 기본값 (true) 그대로.
+
+크기: SandWaves.cpp 979 → 583 줄, .h 160 → 145 줄.
+
+검증: 측정 8 개 바이트 같음 (solidJ) · 입자 모드 도구 시험 T6 26.4 / 26.3 / 0.1 / 24.1 L (전과 같음) · -wavesandtest -sandwakediag M4 로그 1452 줄 · 정상 종료 · run-tests.sh 전부 통과 (논리 49 · 화면 13) · 새 크래시 0.
