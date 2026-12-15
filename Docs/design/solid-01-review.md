@@ -117,3 +117,17 @@ ui-03 때 `pause` 만 돌리고 `persist` 를 안 돌려 `Saved/SaveGames/Enhanc
 UInterface 에 C++ 인터페이스를 부모로 다는 대신 꺼내기로 한 것은 UHT 가 I-클래스 부모를 제약하기 때문.
 
 검증: 측정 8 개 바이트 같음 · `-savetest` 10/0 · `run-tests.sh` 전부 (논리 49 · 화면 13 시나리오) 통과 · 새 크래시 0. 불러오기 적용 로그 줄 그대로.
+
+## 재점검 (2026-12-15, 후속 4 뒤)
+
+크기: SandWaves.cpp 2274 → 979 줄, .h 214 → 160 줄. 떼어낸 쪽 합 ~1,800 줄 (WaveScene · WaveMeasure · WaveDiagnostics · Sand*Controller 셋).
+
+SandWaves.cpp 함수 크기 (줄): OnWorldBeginPlay ~296 · UpdateSand ~224 · InitSand ~102 · Tick ~64 · WakeDiag ~34 · TryPileParticles ~31 · 나머지 각 10 줄 안팎.
+
+남은 문제 (큰 순):
+1. SRP — 입자 모드 (`-wavesand`) 가 아직 안에 있음: InitSand · UpdateSand · WakeDiag · TryPileParticles ~390 줄 + 필드 ~25 개 (Sand · SandComp · SandPos · PrevSandPos · PileStackCm · Scour* · Wake* · SandGpu* · Mesh* 카운터). 가장 큰 덩어리 → `FSandParticleMode` 로 떼기 후보.
+2. SRP — OnWorldBeginPlay 안 장면 그리기 ~220 줄 (안쪽 메시 · 조각 · 타일, GridRt · 재질, 바깥 격자 메시, 후빈 메시, 조명 · 카메라). 생성 1 회라 위험은 낮지만 읽기 어려움 → `BuildWaveVisuals()` (WaveVisuals.cpp) 로 떼기 후보.
+3. DIP — BayUIScript 가 `USandWavesSubsystem` 구체형을 직접 꺼냄 (GetToolTotals · GetHandM3 · TestDownloadBed · GetLoadInfo, 시험 전용). 작은 `IBaySimTestProbe` 로 바꾸면 UI 모듈이 Play 구체형을 몰라도 됨.
+4. 작은 것: 호스트 인터페이스 셋 (ISandToolHost · ISandUndoHost · ISandStateHost) 을 서브시스템 하나가 다 구현 — 지금은 조정자 역할이라 허용. PostStateNote → PostUndoNote 이름 섞임 (`PostNote` 하나로).
+
+SandWaves 밖 큰 파일 (참고, 이번 범위 아님): BayUIScript.cpp 2326 (시험 시나리오 모음) · SandGridGpu.cpp 2251 · SandSpike.cpp 2172 · SpikeSweepCommandlet.cpp 2000.
