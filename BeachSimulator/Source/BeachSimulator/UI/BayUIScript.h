@@ -7,9 +7,30 @@
 #include "CoreMinimal.h"
 #include "Containers/Ticker.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "BaySimSource.h"
 #include "BayUIScript.generated.h"
 
 class ABayPlayerController;
+
+/** 시나리오가 보는 시뮬 — UBayUISubsystem 에 등록된 IBaySimSource 의 역할을 한데 모은 얇은 창 (solid-01 후속 7: 시험이 SandWaves 구체형을 몰라도 되게) */
+struct FBaySimView
+{
+	IBaySimHud* Hud = nullptr; IBaySimPause* Pause = nullptr; IBaySimSave* Save = nullptr; IBaySimUndo* UndoR = nullptr; IBaySimTestProbe* Probe = nullptr;
+	void GetHudData(FBayHudData& Out) const { Hud->GetHudData(Out); }
+	bool IsSimPaused() const { return Pause->IsSimPaused(); }
+	bool CanSave(FText& WhyNot) const { return Save->CanSave(WhyNot); }
+	void BeginCaptureState(TFunction<void(TSharedPtr<FBayBeachState>)> Done) const { Save->BeginCaptureState(MoveTemp(Done)); }
+	bool ApplyState(const FBayBeachState& S, FText& Err) const { return Save->ApplyState(S, Err); }
+	bool IsToolHeld() const { return Save->IsToolHeld(); }
+	bool CanUndo(FText& WhyNot) const { return UndoR->CanUndo(WhyNot); }
+	int32 UndoDepth() const { return UndoR->UndoDepth(); }
+	int32 RedoDepth() const { return UndoR->RedoDepth(); }
+	int32 UndoMaxDepth() const { return UndoR->UndoMaxDepth(); }
+	void GetToolTotals(double& D, double& P, float& W) const { Probe->GetToolTotals(D, P, W); }
+	float GetHandM3() const { return Probe->GetHandM3(); }
+	void TestDownloadBed(TArray<float>& Out) const { Probe->TestDownloadBed(Out); }
+	const FBayLoadInfo& GetLoadInfo() const { return Probe->GetLoadInfo(); }
+};
 
 struct FBayUIScriptRun
 {
@@ -23,6 +44,7 @@ struct FBayUIScriptRun
 	bool bStop = false;           // 단계가 켜면 남은 단계를 건너뛰고 끝냄 (예: UI 없는 실행)
 	double WallDt = 0.0;          // ui-02 t5: 앞 스크립트 틱 → 이 틱 벽 시간 (s) — 앞 프레임의 일 (클릭 콜백 포함) 이 다 들어감. FApp Δt 는 한 프레임 끊김을 못 봄
 	double LastWall = 0.0;
+	mutable FBaySimView Sim;               // SimView(R) 가 틱마다 채움 (등록된 시뮬이 없으면 SimView 는 nullptr)
 	TArray<TFunction<void()>> Cleanup;   // 끝날 때 (FAIL 로 멈춰도) 부름 — 시나리오가 바꾼 설정을 되돌림
 
 	ABayPlayerController* PC() const;

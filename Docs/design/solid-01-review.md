@@ -156,3 +156,13 @@ SandWaves 밖 큰 파일 (참고, 이번 범위 아님): BayUIScript.cpp 2326 (�
 크기: SandWaves.cpp 583 → 349 줄, .h 145 → 135 줄 (분리 전 2274 / 214).
 
 검증: 측정 8 개 바이트 같음 (solidK) · 화면 비교 (분리 전 빌드 vs 후, 기본 · 넓은 안쪽 340 m 두 장면 × 20 · 35 · 50 s) — 20 s 는 어긋난 픽셀 ~20 개로 같은 빌드 두 번 돈 차이와 같은 크기, 뒤 시각은 같은 빌드끼리도 수천 ~ 수만 픽셀 흔들림 (구름 · 파도 실행마다 다름) 이라 같은 범위 · 눈으로 같은 장면 · 안쪽 메시 조각 17 개 로그 같음 · 도구 시험 격자 22.6 / 8.4 / 14.2 / 24.1 · 입자 26.4 / 26.3 / 0.1 / 24.1 L (전과 같음) · run-tests.sh 전부 통과 · 새 크래시 0.
+
+## 후속 7 단계 — 시험 접근 (DIP) · 알림 이름 (2026-12-15)
+
+- `UI/BaySimSource.h` 에 `IBaySimTestProbe` (GetToolTotals · GetHandM3 · TestDownloadBed · GetLoadInfo, 화면 시험 전용) 와 `IBaySimSource::GetTestProbe()` (기본 nullptr). `FBayLoadInfo` 도 여기로 (Play/SandStateController.h 가 이걸 include).
+- `UI/BayUIScript` 는 `USandWavesSubsystem` 을 더 이상 모름 (`../Play/SandWaves.h` include 없앰). `SimView(R)` 가 UI 서브시스템에 등록된 소스에서 역할 (HUD · 멈춤 · 저장 · 되돌리기 · 시험 probe) 을 모은 `FBaySimView` 를 줌 — 시나리오 본문의 호출 (`SW->GetToolTotals(...)` 등) 은 그대로, 찾는 곳 32 곳만 `GetSubsystem<USandWavesSubsystem>()` → `SimView(R)`.
+  - 판정 차이: "서브시스템이 있나" → "UI 에 등록된 시뮬이 있나". 등록은 OnWorldBeginPlay 끝 · 해제는 Deinitialize 라 시나리오가 보는 순간엔 같음.
+- `ISandUndoHost::PostUndoNote` · `ISandStateHost::PostStateNote` → 둘 다 `PostNote` — SandWaves 가 하나로 구현.
+- 남은 구체형 사용: `BayUITest` 의 `SimSourceWeak` (UObject 가 버려지면 약한 포인터가 null 이 되는지 — 실제 구현 객체가 필요해서 그대로).
+
+검증: run-tests.sh 전부 통과 (uitest 26 · nettest 23 · 화면 13 시나리오 — 바뀐 찾기 길을 모두 지남) · 새 크래시 0. 시뮬 코드 동작은 그대로 (이름 · include 만).

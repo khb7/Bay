@@ -27,7 +27,7 @@ public:
 	virtual bool IsParticleMode() const = 0;
 	virtual const FSandNetSession* GetNetSession() const = 0;
 	/** HUD 알림 (결과 · 안 된 이유) */
-	virtual void PostUndoNote(const FText& T) = 0;
+	virtual void PostNote(const FText& T) = 0;
 };
 
 class FSandUndoController

@@ -22,7 +22,7 @@
 #include "SandWaves.generated.h"
 
 UCLASS()
-class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource, public IBaySimHud, public IBaySimPause, public IBaySimSave, public IBaySimUndo,
+class USandWavesSubsystem : public UWorldSubsystem, public IBaySimSource, public IBaySimHud, public IBaySimPause, public IBaySimSave, public IBaySimUndo, public IBaySimTestProbe,
 	public ISandToolHost, public ISandUndoHost, public ISandStateHost
 {
 	GENERATED_BODY()
@@ -31,16 +31,17 @@ public:
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
 	virtual void OnWorldBeginPlay(UWorld& World) override;
 	virtual void Deinitialize() override;
-	/** 도구 누계 (T6 줄과 같은 값, m³) — ui-01a -uiscript 시험이 읽음 */
-	void GetToolTotals(double& OutDug, double& OutPiled, float& OutWater) const { OutDug = Tools.Ledger.DugM3; OutPiled = Tools.Ledger.PiledM3; OutWater = Tools.Ledger.ToolWaterM3; }
-	/** ui-02 t3 -uiscript=undo 시험용: 손 재고 (m³) · 안쪽 바닥 동기 내려받기 (꼭짓점 m) */
-	float GetHandM3() const { return Tools.Ledger.HandM3; }
-	void TestDownloadBed(TArray<float>& Out) const { if (Grid.IsValid()) { Grid->DownloadBed(Out); } }
 	// IBaySimSource — 역할 꺼내기 (solid-01 후속 4: UI 쪽은 필요한 역할만 받음)
 	virtual IBaySimHud* GetHud() override { return this; }
 	virtual IBaySimPause* GetPause() override { return this; }
 	virtual IBaySimSave* GetSave() override { return this; }
 	virtual IBaySimUndo* GetUndo() override { return this; }
+	virtual IBaySimTestProbe* GetTestProbe() override { return this; }
+	// IBaySimTestProbe — 화면 시험 (-uiscript) 이 읽는 값
+	virtual void GetToolTotals(double& OutDug, double& OutPiled, float& OutWater) const override { OutDug = Tools.Ledger.DugM3; OutPiled = Tools.Ledger.PiledM3; OutWater = Tools.Ledger.ToolWaterM3; }
+	virtual float GetHandM3() const override { return Tools.Ledger.HandM3; }
+	virtual void TestDownloadBed(TArray<float>& Out) const override { if (Grid.IsValid()) { Grid->DownloadBed(Out); } }
+	virtual const FBayLoadInfo& GetLoadInfo() const override { return StateCtl.GetLoadInfo(); }
 	// IBaySimHud · IBaySimPause
 	virtual void GetHudData(FBayHudData& Out) const override;
 	virtual void SetSimPaused(bool b) override { bSimPaused = b; }
@@ -58,8 +59,6 @@ public:
 	virtual int32 RedoDepth() const override { return UndoCtl.RedoDepth(); }
 	virtual int32 UndoMaxDepth() const override { return UndoCtl.MaxDepth(); }
 	virtual bool IsToolHeld() const override { return UndoCtl.IsToolHeld() && !bSimPaused; }   // ui-02 t5 (멈추면 도구가 안 먹으니 누른 게 아님 — 마지막 UpdateTools 값이 남아 있을 뿐)
-	/** ui-02 t4 시험용: 불러오기 기록 */
-	const FBayLoadInfo& GetLoadInfo() const { return StateCtl.GetLoadInfo(); }
 
 private:
 	bool Tick(float DeltaTime);
@@ -115,7 +114,7 @@ private:
 	virtual void RestoreUndoCpu(const FBayUndoCpu& C) override;
 	virtual bool IsParticleMode() const override { return Particles.IsValid(); }
 	virtual const FSandNetSession* GetNetSession() const override { return Net.Get(); }
-	virtual void PostUndoNote(const FText& T) override { UndoNoteText = T; ++UndoNoteSerial; }   // HUD 알림 (되돌리기 · 불러오기 실패)
+	virtual void PostNote(const FText& T) override { UndoNoteText = T; ++UndoNoteSerial; }   // ISandUndoHost · ISandStateHost 공통 — HUD 알림 (되돌리기 · 불러오기 실패)
 	FText UndoNoteText; int32 UndoNoteSerial = 0;
 	// ui-02 t2 · t4 상태 뜨기 · 적용 · 불러오기 (Play/SandStateController.h)
 	FSandStateController StateCtl;
@@ -124,7 +123,6 @@ private:
 	virtual void CaptureStateCpu(FBayBeachState& S) const override;
 	virtual bool CheckStateCpu(const FBayBeachState& S, FText& Err) const override;
 	virtual void ApplyStateCpu(const FBayBeachState& S) override;
-	virtual void PostStateNote(const FText& T) override { PostUndoNote(T); }
 	virtual int32 GetTickFrame() const override { return Diag.GetFrames(); }
 	virtual float GetSimTime() const override { return SimTime; }
 	virtual FString DescribeAfterLoad() const override;

@@ -34,7 +34,7 @@ void FSandUndoController::Init(FSandGridGpu& InGrid, FSandGridGpu* InGridOuter, 
 	const double Mb = 1.0 / 1048576.0;
 	UE_LOG(LogSandWaves, Display, TEXT("ui-02 되돌리기 고리: 슬롯 %d (되돌리기 %d 단계) · 한 칸 안쪽 %.1f MB + 바깥 %.1f MB → VRAM %.1f MB · 전용 VRAM %.0f MB"),
 		Ring.NumSlots(), Ring.MaxDepth(), Ii.Bytes * Mb, Io.Bytes * Mb, Ring.NumSlots() * (Ii.Bytes + Io.Bytes) * Mb, Ms.DedicatedVideoMemory * Mb);
-	if (Net) { ClientJoinedHandle = BayClearUndoOnJoin(*Net, Ring, [this]() { Host->PostUndoNote(LOCTEXT("UndoClearedGuest", "손님이 들어와 되돌리기 기록을 비움")); }); }   // 설계 §3.2 (Shutdown 에서 해제)
+	if (Net) { ClientJoinedHandle = BayClearUndoOnJoin(*Net, Ring, [this]() { Host->PostNote(LOCTEXT("UndoClearedGuest", "손님이 들어와 되돌리기 기록을 비움")); }); }   // 설계 §3.2 (Shutdown 에서 해제)
 }
 
 void FSandUndoController::Shutdown()
@@ -72,7 +72,7 @@ void FSandUndoController::StrokeEdge(bool bHeld, bool bWillStamp)
 	if (Slot >= 0 && CaptureSlot(Slot)) { Ring.CommitPush(Slot); return; }
 	// 최종 리뷰 M2: 뜨지 못한 획은 조용히 빠지지 않게 (누른 동안 다시 뜨면 획 중간 상태라 이 획은 되돌리기 없음)
 	UE_LOG(LogSandWaves, Warning, TEXT("ui-02 되돌리기: 누르기 시작에 칸 %d 를 뜨지 못함 — 이 동작은 되돌릴 수 없음"), Slot);
-	Host->PostUndoNote(LOCTEXT("UndoStrokeCaptureFail", "이 동작은 되돌릴 수 없음"));
+	Host->PostNote(LOCTEXT("UndoStrokeCaptureFail", "이 동작은 되돌릴 수 없음"));
 }
 
 bool FSandUndoController::CaptureSlot(int32 Slot)
@@ -107,19 +107,19 @@ void FSandUndoController::Tick(float SimTime)
 		FText Why;
 		if (!(bUndo ? CanUndo(Why) : CanRedo(Why)))
 		{
-			Host->PostUndoNote(FText::Format(bUndo ? LOCTEXT("UndoNo", "되돌리기 안 됨 — {0}") : LOCTEXT("RedoNo", "다시하기 안 됨 — {0}"), Why));
+			Host->PostNote(FText::Format(bUndo ? LOCTEXT("UndoNo", "되돌리기 안 됨 — {0}") : LOCTEXT("RedoNo", "다시하기 안 됨 — {0}"), Why));
 			continue;
 		}
 		int32 Cap = -1, Res = -1;
 		if (!(bUndo ? Ring.PeekUndo(Cap, Res) : Ring.PeekRedo(Cap, Res))) { continue; }
 		if (!CaptureSlot(Cap))   // 지금 상태 (다시하기 · 되돌리기 쪽으로) — 담지 못하면 복원도 안 함
 		{
-			Host->PostUndoNote(LOCTEXT("UndoCaptureFail", "지금 상태를 담지 못해 되돌리기 안 됨"));
+			Host->PostNote(LOCTEXT("UndoCaptureFail", "지금 상태를 담지 못해 되돌리기 안 됨"));
 			continue;
 		}
 		RestoreSlot(Res);
 		if (bUndo) { Ring.CommitUndo(Cap); } else { Ring.CommitRedo(Cap); }
-		Host->PostUndoNote(FText::Format(bUndo ? LOCTEXT("UndoDone", "되돌림 {0}/{1}") : LOCTEXT("RedoDone", "다시함 {0}/{1}"), FText::AsNumber(Ring.UndoDepth()), FText::AsNumber(Ring.MaxDepth())));
+		Host->PostNote(FText::Format(bUndo ? LOCTEXT("UndoDone", "되돌림 {0}/{1}") : LOCTEXT("RedoDone", "다시함 {0}/{1}"), FText::AsNumber(Ring.UndoDepth()), FText::AsNumber(Ring.MaxDepth())));
 		UE_LOG(LogSandWaves, Display, TEXT("ui-02 %s: 칸 %d 복원 (지금 → 칸 %d) · 되돌리기 %d · 다시하기 %d · 시뮬 %.3f s"), bUndo ? TEXT("되돌리기") : TEXT("다시하기"), Res, Cap, Ring.UndoDepth(), Ring.RedoDepth(), SimTime);
 	}
 }

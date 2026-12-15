@@ -67,6 +67,33 @@ public:
 	virtual int32 UndoMaxDepth() const = 0;   // 고리 칸 − 1 (VRAM 이 모자라면 10 보다 적음)
 };
 
+/** ui-02 t4 불러오기 기록 (시험 · 로그) — Play/SandStateController 가 채움 */
+struct FBayLoadInfo
+{
+	bool bTried = false, bApplied = false;
+	FString Id, Err;
+	double EnvBefore = -1.0;     // 적용 직전 환경 시계 — 0 이면 기본 장면이 한 번도 안 흘렀다
+	float GridBefore = -1.f;     // 적용 직전 격자 시각 (readback) — 0 이면 Advance 전
+	float SimTimeAfter = -1.f;   // 적용 직후 HUD 시각 (= 파일 격자 시각)
+	double ReadMs = 0.0;         // 파일 읽기 (OnWorldBeginPlay — 맵 불러오는 중)
+	int32 FrameApplied = -1;     // 적용한 Tick 번호 (1 = 첫 Tick)
+};
+
+/** 화면 시험 (-uiscript) 전용 — 시뮬 안쪽 값을 읽는다. 게임 코드는 쓰지 않는다 (solid-01 후속 7: 시험이 SandWaves 구체형을 몰라도 되게) */
+class IBaySimTestProbe
+{
+public:
+	virtual ~IBaySimTestProbe() = default;
+	/** 도구 누계 (T6 줄과 같은 값, m³) */
+	virtual void GetToolTotals(double& OutDug, double& OutPiled, float& OutWater) const = 0;
+	/** 손 재고 (m³) */
+	virtual float GetHandM3() const = 0;
+	/** 안쪽 바닥 동기 내려받기 (꼭짓점 m) */
+	virtual void TestDownloadBed(TArray<float>& Out) const = 0;
+	/** 불러오기 기록 */
+	virtual const FBayLoadInfo& GetLoadInfo() const = 0;
+};
+
 UINTERFACE(meta = (CannotImplementInterfaceInBlueprint))
 class UBaySimSource : public UInterface
 {
@@ -83,4 +110,5 @@ public:
 	virtual IBaySimPause* GetPause() = 0;
 	virtual IBaySimSave* GetSave() = 0;
 	virtual IBaySimUndo* GetUndo() = 0;
+	virtual IBaySimTestProbe* GetTestProbe() { return nullptr; }   // 화면 시험 전용
 };

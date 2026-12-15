@@ -16,7 +16,6 @@
 #include "Components/ScrollBox.h"
 #include "RHI.h"
 #include "HAL/IConsoleManager.h"
-#include "../Play/SandWaves.h"
 #include "../Play/EnvironmentClock.h"
 #include "../Net/SandNetSession.h"
 #include "BayAutosave.h"
@@ -132,6 +131,16 @@ namespace BayUIInject
 
 namespace
 {
+	/** 등록된 시뮬 (해변) 의 역할들 — 없으면 nullptr. 시험 전용 값은 IBaySimTestProbe 로 (구체형 USandWavesSubsystem 을 몰라도 됨) */
+	FBaySimView* SimView(const FBayUIScriptRun& R)
+	{
+		UBayUISubsystem* U = UBayUISubsystem::Get(R.World);
+		IBaySimSource* Src = U ? U->GetSimSource() : nullptr;
+		if (!Src || !Src->GetTestProbe()) { return nullptr; }
+		R.Sim.Hud = Src->GetHud(); R.Sim.Pause = Src->GetPause(); R.Sim.Save = Src->GetSave(); R.Sim.UndoR = Src->GetUndo(); R.Sim.Probe = Src->GetTestProbe();
+		return &R.Sim;
+	}
+
 	FBayUIStep Wait(int32 Frames) { return [Frames](FBayUIScriptRun& R) { return R.StepFrame >= Frames; }; }
 
 	/** 컨트롤러 · 입력 · 뷰포트가 생기고 Sec 초 지난 뒤. 창을 앞으로 · 포커스를 뷰포트로 */
@@ -215,7 +224,7 @@ namespace
 		auto Totals = [](FBayUIScriptRun& R, double& D, double& P, float& W)
 		{
 			D = P = 0.0; W = 0.f;
-			if (const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>()) { SW->GetToolTotals(D, P, W); return true; }
+			if (const FBaySimView* SW = SimView(R)) { SW->GetToolTotals(D, P, W); return true; }
 			return false;
 		};
 		S.Add(WaitReady(4.0));
@@ -406,7 +415,7 @@ namespace
 		S.Add([](FBayUIScriptRun& R)   // 시계가 시뮬 시각을 따라감 (시뮬 소스 등록 확인)
 		{
 			const UBayHud* H = Hud(R);
-			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			const FBaySimView* SW = SimView(R);
 			FBayHudData D;
 			if (SW) { SW->GetHudData(D); }
 			if ((!H || H->GetShownSec() < 2) && R.StepTime() < 10.0) { return false; }
@@ -607,7 +616,7 @@ namespace
 		S.Add(WaitReady(4.0));
 		S.Add([St](FBayUIScriptRun& R)
 		{
-			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			const FBaySimView* SW = SimView(R);
 			if (!SW) { R.Check(TEXT("WheelSandWaves"), false, TEXT("-sandwaves 없음")); R.bStop = true; return true; }
 			SW->GetToolTotals(St->Dug, St->Piled, St->Water);
 			SW->GetHudData(St->Hud0);
@@ -651,7 +660,7 @@ namespace
 		});
 		S.Add([St](FBayUIScriptRun& R)
 		{
-			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			const FBaySimView* SW = SimView(R);
 			double D = 0.0, P = 0.0; float W = 0.f;
 			FBayHudData H;
 			if (SW) { SW->GetToolTotals(D, P, W); SW->GetHudData(H); }
@@ -703,7 +712,7 @@ namespace
 		S.Add(WaitReady(4.0));
 		S.Add([](FBayUIScriptRun& R)
 		{
-			if (!R.World->GetSubsystem<USandWavesSubsystem>() || !UISub(R) || !UISub(R)->HasRoot()) { R.Check(TEXT("PauseSetup"), false, TEXT("-sandwaves · UI 루트 없음")); R.bStop = true; return true; }
+			if (!SimView(R) || !UISub(R) || !UISub(R)->HasRoot()) { R.Check(TEXT("PauseSetup"), false, TEXT("-sandwaves · UI 루트 없음")); R.bStop = true; return true; }
 			// 앞 실행이 남긴 값 지움 (글자 1 · 조작 기본값)
 			if (UBayGameUserSettings* GS = UBayGameUserSettings::Get(); GS && (GS->GetTextScale() != 1.f || !GS->GetAutosave() || GS->GetAutosaveMinutes() != 10))
 			{
@@ -727,7 +736,7 @@ namespace
 		});
 		S.Add([St](FBayUIScriptRun& R)
 		{
-			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			const FBaySimView* SW = SimView(R);
 			SW->GetToolTotals(St->Dug, St->Piled, St->Water);
 			SW->GetHudData(St->Hud0);
 			St->SimT = St->Hud0.SimTime;
@@ -741,7 +750,7 @@ namespace
 		{
 			if (R.StepFrame == 120) { BayUIInject::MouseButton(EKeys::LeftMouseButton, false, FVector2D(ViewSize(R).X * 0.08, ViewSize(R).Y * 0.5)); }
 			if (R.StepFrame < 124) { return false; }
-			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			const FBaySimView* SW = SimView(R);
 			FBayHudData H; SW->GetHudData(H);
 			double D, P; float W; SW->GetToolTotals(D, P, W);
 			const UBayUISubsystem* Sub = UISub(R);
@@ -757,7 +766,7 @@ namespace
 		S.Add([St](FBayUIScriptRun& R)
 		{
 			if (R.StepFrame < 30) { return false; }
-			FBayHudData H; R.World->GetSubsystem<USandWavesSubsystem>()->GetHudData(H);
+			FBayHudData H; SimView(R)->GetHudData(H);
 			R.Check(TEXT("ResumeRuns"), H.SimTime > St->SimT && !UISub(R)->IsBlocking(), FString::Printf(TEXT("시뮬 %.3f → %.3f s · 막음 %d"), St->SimT, H.SimTime, UISub(R)->IsBlocking()));
 			FString Why;
 			R.Check(TEXT("InputRestoredPause"), GameplayInputBack(R, Why), Why);
@@ -1086,15 +1095,15 @@ namespace
 	bool IsTitleUp(const FBayUIScriptRun& R)
 	{
 		const UBayUISubsystem* Sub = UISub(R);
-		return Sub && Sub->TopActiveLayer() == EBayUILayer::Menu && ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu) && !Sub->GetSimSource() && !R.World->GetSubsystem<USandWavesSubsystem>();
+		return Sub && Sub->TopActiveLayer() == EBayUILayer::Menu && ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu) && !Sub->GetSimSource() && !SimView(R);
 	}
 
 	FString TitleState(const FBayUIScriptRun& R)
 	{
 		const UBayUISubsystem* Sub = UISub(R);
 		// ui-02 t3: Game 층 스택 (위젯 수 · 맨 위 · 활성) · 월드 주소 — "HUD 0" 이 다시 나면 설명할 수 있게
-		return FString::Printf(TEXT("맵 %s · 층 %d · 타이틀 %d · 시뮬 소스 %d · SandWaves %d · HUD %d · Game 층 [%s] · 월드 %p"), *R.World->GetMapName(), (int32)TopLayer(R),
-			ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu) != nullptr, Sub && Sub->GetSimSource(), R.World->GetSubsystem<USandWavesSubsystem>() != nullptr, Hud(R) != nullptr,
+		return FString::Printf(TEXT("맵 %s · 층 %d · 타이틀 %d · 시뮬 소스 %d · 시뮬 %d · HUD %d · Game 층 [%s] · 월드 %p"), *R.World->GetMapName(), (int32)TopLayer(R),
+			ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu) != nullptr, Sub && Sub->GetSimSource(), SimView(R) != nullptr, Hud(R) != nullptr,
 			Sub ? *Sub->DescribeLayer(EBayUILayer::Game) : TEXT("UI 없음"), R.World);
 	}
 
@@ -1185,7 +1194,7 @@ namespace
 			const UBaySession* Ses = UBaySession::Get(R.World);
 			FBayHudData D;
 			if (Sub && Sub->GetSimHud()) { Sub->GetSimHud()->GetHudData(D); }
-			const bool bOk = Sub && Sub->GetSimSource() && R.World->GetSubsystem<USandWavesSubsystem>() && Sub->TopActiveLayer() == EBayUILayer::Game && !ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu)
+			const bool bOk = Sub && Sub->GetSimSource() && SimView(R) && Sub->TopActiveLayer() == EBayUILayer::Game && !ActiveOn<UBayTitleScreen>(R, EBayUILayer::Menu)
 				&& D.SimTime > 4.f && Ses && Ses->HasBeach() && Ses->GetBeachArgs() == UBaySession::DefaultBeachArgs && !Sub->IsBlocking() && Ses->GetCurrentName() == TEXT("해변 1") && !Ses->GetCurrentBeachId().IsEmpty();
 			R.Check(TEXT("StartsBeach"), bOk, FString::Printf(TEXT("%s · 시뮬 %.2f s · 세션 인자 '%s' · 막음 %d"), *TitleState(R), D.SimTime, Ses ? *Ses->GetBeachArgs() : TEXT("(없음)"), Sub && Sub->IsBlocking()));
 			return true;
@@ -1309,7 +1318,7 @@ namespace
 		S.Add(WaitReady(4.0));
 		S.Add([St](FBayUIScriptRun& R)
 		{
-			USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBaySimView* SW = SimView(R);
 			FText Why;
 			if (!SW || !SW->CanSave(Why)) { R.Check(TEXT("StateCanSave"), false, SW ? Why.ToString() : FString(TEXT("-sandwaves 없음"))); R.bStop = true; return true; }
 			R.Check(TEXT("StateCanSave"), true, TEXT(""));
@@ -1329,7 +1338,7 @@ namespace
 		// 적용 — 바로 · 첫 프레임 · 30 프레임 뒤 시각
 		S.Add([St, Env](FBayUIScriptRun& R)
 		{
-			USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBaySimView* SW = SimView(R);
 			FBayHudData H0; SW->GetHudData(H0); St->TBefore = H0.SimTime;
 			FText Err;
 			const bool bOk = St->A.IsValid() && SW->ApplyState(*St->A, Err);
@@ -1341,14 +1350,14 @@ namespace
 		S.Add([St](FBayUIScriptRun& R)
 		{
 			if (R.StepFrame < 1) { return false; }
-			FBayHudData H; R.World->GetSubsystem<USandWavesSubsystem>()->GetHudData(H);
+			FBayHudData H; SimView(R)->GetHudData(H);
 			R.Check(TEXT("StateApplyFirstFrame"), H.SimTime >= St->TA && H.SimTime < St->TA + 0.5f, FString::Printf(TEXT("적용 뒤 첫 프레임 시뮬 %.3f s (뜬 %.3f · 적용 전 %.3f)"), H.SimTime, St->TA, St->TBefore));
 			return true;
 		});
 		S.Add([St](FBayUIScriptRun& R)
 		{
 			if (R.StepFrame < 30) { return false; }
-			FBayHudData H; R.World->GetSubsystem<USandWavesSubsystem>()->GetHudData(H);
+			FBayHudData H; SimView(R)->GetHudData(H);
 			R.Check(TEXT("StateResumes"), H.SimTime > St->TA && H.SimTime < St->TA + 2.f, FString::Printf(TEXT("30 프레임 뒤 시뮬 %.3f s (뜬 %.3f)"), H.SimTime, St->TA));
 			return true;
 		});
@@ -1356,16 +1365,16 @@ namespace
 		S.Add([](FBayUIScriptRun& R) { BayUIInject::MouseMove(ViewSize(R) * 0.5); return true; });
 		S.Add(Wait(3));
 		S.Add(Tap(EKeys::Escape));
-		S.Add(Until(TEXT("StatePauseOpens"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Menu && R.World->GetSubsystem<USandWavesSubsystem>()->IsSimPaused(); }, 30));
+		S.Add(Until(TEXT("StatePauseOpens"), [](FBayUIScriptRun& R) { return TopLayer(R) == EBayUILayer::Menu && SimView(R)->IsSimPaused(); }, 30));
 		S.Add([St](FBayUIScriptRun& R)
 		{
-			R.World->GetSubsystem<USandWavesSubsystem>()->BeginCaptureState([St](TSharedPtr<FBayBeachState> X) { St->B = X; St->bB = true; });
+			SimView(R)->BeginCaptureState([St](TSharedPtr<FBayBeachState> X) { St->B = X; St->bB = true; });
 			return true;
 		});
 		S.Add(Until(TEXT("StatePausedCaptureDone"), [St](FBayUIScriptRun&) { return St->bB; }, 600));
 		S.Add([St, GridT, Env](FBayUIScriptRun& R)
 		{
-			USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBaySimView* SW = SimView(R);
 			FBayHudData H0; SW->GetHudData(H0);
 			const float TB = GridT(St->B);
 			FText Err;
@@ -1378,7 +1387,7 @@ namespace
 		S.Add([St](FBayUIScriptRun& R)
 		{
 			if (R.StepFrame < 30) { return false; }
-			USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBaySimView* SW = SimView(R);
 			FBayHudData H; SW->GetHudData(H);
 			R.Check(TEXT("StatePausedHolds"), H.SimTime == St->TA, FString::Printf(TEXT("멈춘 30 프레임 뒤 시뮬 %.3f s (뜬 %.3f)"), H.SimTime, St->TA));
 			// 다른 인자 묶음은 거부 · 해변 그대로
@@ -1420,7 +1429,7 @@ namespace
 			bool bFirstSeen = false;
 		};
 		TSharedRef<FState> St = MakeShared<FState>();
-		auto SW = [](FBayUIScriptRun& R) { return R.World->GetSubsystem<USandWavesSubsystem>(); };
+		auto SW = [](FBayUIScriptRun& R) { return SimView(R); };
 		auto Dug = [SW](FBayUIScriptRun& R) { double D, P; float W; SW(R)->GetToolTotals(D, P, W); return D; };
 		auto Env = [](FBayUIScriptRun& R) { const UEnvironmentClock* E = R.World->GetSubsystem<UEnvironmentClock>(); return E ? E->Clock().SimTime : -1.0; };
 		auto HudT = [SW](FBayUIScriptRun& R) { FBayHudData H; SW(R)->GetHudData(H); return H.SimTime; };
@@ -1453,7 +1462,7 @@ namespace
 		S.Add(WaitReady(4.0));
 		S.Add([St, SW, Dug](FBayUIScriptRun& R)
 		{
-			USandWavesSubsystem* W = SW(R);
+			FBaySimView* W = SW(R);
 			if (!W) { R.Check(TEXT("UndoRing"), false, TEXT("-sandwaves 없음")); R.bStop = true; return true; }
 			FText Why;
 			const bool bOff = !W->CanUndo(Why);   // 아직 아무것도 안 함 → 되돌릴 것 없음
@@ -1498,7 +1507,7 @@ namespace
 		S.Add(Wait(5));   // 복원 뒤 GPU 작업이 돈 다음 바닥을 읽는다
 		S.Add([St, SW, Dug, Env, HudT, Toast](FBayUIScriptRun& R)
 		{
-			USandWavesSubsystem* W = SW(R);
+			FBaySimView* W = SW(R);
 			TArray<float> BedU; W->TestDownloadBed(BedU);
 			double Sh = 0.0, Un = 0.0; int32 N = 0;
 			if (BedU.Num() == St->Bed0.Num() && St->Bed3.Num() == St->Bed0.Num())
@@ -1521,7 +1530,7 @@ namespace
 		CtrlUntilDepth(S, EKeys::Y);
 		S.Add([St, SW, Dug, Toast](FBayUIScriptRun& R)
 		{
-			USandWavesSubsystem* W = SW(R);
+			FBaySimView* W = SW(R);
 			R.Check(TEXT("RedoRestores"), St->NApplied == 1 && W->UndoDepth() == 1 && W->RedoDepth() == 2 && Dug(R) == St->D1,
 				FString::Printf(TEXT("적용 %d · 깊이 %d/%d · 파냄 %.3f L (첫 삽 뒤 %.3f) · 알림 '%s'"), St->NApplied, W->UndoDepth(), W->RedoDepth(), Dug(R) * 1e3, St->D1 * 1e3, *Toast(R)));
 			return true;
@@ -1536,7 +1545,7 @@ namespace
 		for (int32 k = 0; k < 11; ++k) { CtrlUntilDepth(S, EKeys::Z); }
 		S.Add([St, SW, Dug, Toast](FBayUIScriptRun& R)
 		{
-			USandWavesSubsystem* W = SW(R);
+			FBaySimView* W = SW(R);
 			R.Check(TEXT("UndoRingTen"), St->DepthAfter11 == 10 && St->NApplied == 10 && W->UndoDepth() == 0 && W->RedoDepth() == 10 && Dug(R) == St->DBatch1 && Toast(R).Contains(TEXT("되돌릴 것 없음")),
 				FString::Printf(TEXT("삽 11 번 뒤 깊이 %d · 11 번 중 적용 %d · 깊이 %d/%d · 파냄 %.3f L (묶음 첫 삽 뒤 %.3f) · 알림 '%s'"), St->DepthAfter11, St->NApplied, W->UndoDepth(), W->RedoDepth(), Dug(R) * 1e3, St->DBatch1 * 1e3, *Toast(R)));
 			return true;
@@ -1552,7 +1561,7 @@ namespace
 		S.Add([St, SW, Dug, Toast](FBayUIScriptRun& R)
 		{
 			if (R.StepFrame < 8) { return false; }
-			USandWavesSubsystem* W = SW(R);
+			FBaySimView* W = SW(R);
 			FText Why;
 			const bool bCan = W->CanUndo(Why);
 			R.Check(TEXT("UndoWhileHeld"), St->Depth == 1 && W->UndoDepth() == 1 && Dug(R) >= St->DHeld && !bCan && Toast(R).Contains(TEXT("누르는 중")),
@@ -1583,7 +1592,7 @@ namespace
 		};
 		TSharedRef<FState> St = MakeShared<FState>();
 		TSharedRef<FBayWorldMark> Old = MakeShared<FBayWorldMark>();
-		auto SW = [](FBayUIScriptRun& R) { return R.World->GetSubsystem<USandWavesSubsystem>(); };
+		auto SW = [](FBayUIScriptRun& R) { return SimView(R); };
 		auto Shovel = [St](TArray<FBayUIStep>& Out)
 		{
 			Out.Add([St](FBayUIScriptRun& R)
@@ -1616,7 +1625,7 @@ namespace
 		Shovel(S);
 		S.Add(Wait(10));
 		S.Add(Tap(EKeys::Escape));
-		S.Add(Until(TEXT("SavePauseOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr && R.World->GetSubsystem<USandWavesSubsystem>()->IsSimPaused(); }, 30));
+		S.Add(Until(TEXT("SavePauseOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr && SimView(R)->IsSimPaused(); }, 30));
 		S.Add([St, SW](FBayUIScriptRun& R)
 		{
 			if (R.StepFrame < 3) { return false; }   // 멈춘 뒤 (도구 · 시각 고정)
@@ -1735,11 +1744,11 @@ namespace
 		S.Add(Wait(3));
 		S.Add([Old](FBayUIScriptRun& R) { Old->Mark(R); return true; });
 		S.Add(Click(TEXT("ClickRow"), [](FBayUIScriptRun& R) -> UWidget* { const UBayBeachList* L = ActiveOn<UBayBeachList>(R, EBayUILayer::Menu); return L ? L->GetRowButton(0) : nullptr; }));
-		S.Add(UntilNewWorld(TEXT("SaveLoads"), Old, [](FBayUIScriptRun& R) { return UISub(R) && UISub(R)->GetSimSource() && Hud(R) && R.World->GetSubsystem<USandWavesSubsystem>(); }));
+		S.Add(UntilNewWorld(TEXT("SaveLoads"), Old, [](FBayUIScriptRun& R) { return UISub(R) && UISub(R)->GetSimSource() && Hud(R) && SimView(R); }));
 		S.Add([St, SW](FBayUIScriptRun& R)
 		{
 			if (R.StepFrame < 3) { return false; }
-			const USandWavesSubsystem* W = SW(R);
+			const FBaySimView* W = SW(R);
 			const FBayLoadInfo& I = W->GetLoadInfo();
 			const UBaySession* Ses = UBaySession::Get(R.World);
 			double Dug, P; float Wt; W->GetToolTotals(Dug, P, Wt);
@@ -1781,7 +1790,7 @@ namespace
 		S.Add([St, Ses](FBayUIScriptRun& R)
 		{
 			UBaySession* Se = Ses(R);
-			if (!R.World->GetSubsystem<USandWavesSubsystem>() || !UISub(R) || !UISub(R)->HasRoot() || !Se) { R.Check(TEXT("AutosaveSetup"), false, TEXT("-sandwaves · UI 루트 없음")); R.bStop = true; return true; }
+			if (!SimView(R) || !UISub(R) || !UISub(R)->HasRoot() || !Se) { R.Check(TEXT("AutosaveSetup"), false, TEXT("-sandwaves · UI 루트 없음")); R.bStop = true; return true; }
 			IConsoleVariable* Cv = IConsoleManager::Get().FindConsoleVariable(TEXT("Bay.AutosaveSeconds"));
 			const float Cv0 = Cv ? Cv->GetFloat() : -1.f;
 			if (Cv && Cv0 != 5.f) { Cv->Set(5.f, ECVF_SetByConsole); }
@@ -1855,7 +1864,7 @@ namespace
 		{
 			R.StepLimit = 30.0;
 			UBaySession* Se = Ses(R);
-			const USandWavesSubsystem* SW = R.World->GetSubsystem<USandWavesSubsystem>();
+			const FBaySimView* SW = SimView(R);
 			if (R.StepFrame == 0) { BayUIInject::MouseButton(EKeys::LeftMouseButton, true, St->Px); St->HeldStart = FPlatformTime::Seconds(); St->HeldStarts = Se->GetAutosaveStarts(); return false; }
 			if (Se->GetAutosaveStarts() != St->HeldStarts || Se->IsSaving()) { St->bHeldWrote = true; }
 			// 간격 + 1.5 s 를 넘기고 시계가 이미 때 (≥ 간격) 를 지남
@@ -1880,7 +1889,7 @@ namespace
 		S.Add([Ses](FBayUIScriptRun& R) { return !Ses(R)->IsSaving() && R.StepFrame >= 3; });
 		// ④ 멈춤 메뉴 동안 안 셈 (간격 + 2 s)
 		S.Add(Tap(EKeys::Escape));
-		S.Add(Until(TEXT("AutosavePauseOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr && R.World->GetSubsystem<USandWavesSubsystem>()->IsSimPaused(); }, 30));
+		S.Add(Until(TEXT("AutosavePauseOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr && SimView(R)->IsSimPaused(); }, 30));
 		S.Add([St, Ses](FBayUIScriptRun& R)
 		{
 			UBaySession* Se = Ses(R);
@@ -1932,7 +1941,7 @@ namespace
 		TSharedRef<FState> St = MakeShared<FState>();
 		TSharedRef<FBayWorldMark> Old = MakeShared<FBayWorldMark>();
 		auto Ses = [](FBayUIScriptRun& R) { return UBaySession::Get(R.World); };
-		auto SW = [](FBayUIScriptRun& R) { return R.World->GetSubsystem<USandWavesSubsystem>(); };
+		auto SW = [](FBayUIScriptRun& R) { return SimView(R); };
 		// 저장이 끝날 때까지 — 그동안 월드가 바뀌면 기록
 		auto WaitSave = [St, Old, Ses](const TCHAR* Name)
 		{
@@ -2074,7 +2083,7 @@ namespace
 		{
 			FSandNetSession* N = FSandNetSession::Get();
 			UBaySession* Se = Ses(R);
-			if (!R.World->GetSubsystem<USandWavesSubsystem>() || !Se || !N || N->Mode() != ESandNetMode::Host) { R.Check(TEXT("HostSaveSetup"), false, TEXT("-sandwaves -mphost 아님")); R.bStop = true; return true; }
+			if (!SimView(R) || !Se || !N || N->Mode() != ESandNetMode::Host) { R.Check(TEXT("HostSaveSetup"), false, TEXT("-sandwaves -mphost 아님")); R.bStop = true; return true; }
 			if (IConsoleVariable* Cv = IConsoleManager::Get().FindConsoleVariable(TEXT("Bay.AutosaveSeconds"))) { Cv->Set(3.f, ECVF_SetByConsole); }
 			UBayGameUserSettings* GS = UBayGameUserSettings::Get();
 			if (GS && !GS->GetAutosave()) { GS->SetAutosave(true); R.Cleanup.Add([]() { if (UBayGameUserSettings* G = UBayGameUserSettings::Get()) { G->SetAutosave(false); G->SaveSettings(); } }); }
@@ -2107,7 +2116,7 @@ namespace
 		// ③ 멈춤 중 (메뉴) — 시뮬이 안 돌아 Advance 가 없음. 손님 명령은 계속 옴
 		S.Add([](FBayUIScriptRun& R) { if (R.StepFrame == 0) { FSandNetSession::Get()->TestAddFakeClient(); FSandNetSession::Get()->TestAddFakeClient(); } return R.StepFrame >= 5; });
 		S.Add(Tap(EKeys::Escape));
-		S.Add(Until(TEXT("HostPauseOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr && R.World->GetSubsystem<USandWavesSubsystem>()->IsSimPaused(); }, 30));
+		S.Add(Until(TEXT("HostPauseOpens"), [](FBayUIScriptRun& R) { return ActiveOn<UBayPauseMenu>(R, EBayUILayer::Menu) != nullptr && SimView(R)->IsSimPaused(); }, 30));
 		S.Add([Mark](FBayUIScriptRun& R)
 		{
 			if (R.StepFrame < 10) { return false; }   // 멈춘 동안 명령이 쌓이게
@@ -2128,7 +2137,7 @@ namespace
 		{
 			if (R.StepFrame < 10) { return false; }
 			double D, P; float W;
-			R.World->GetSubsystem<USandWavesSubsystem>()->GetToolTotals(D, P, W);
+			SimView(R)->GetToolTotals(D, P, W);
 			const double Want = St->NInject * 1e-6;
 			R.Check(TEXT("HostStampsNotLost"), FMath::Abs(D - Want) <= 3.5e-6 + 1e-4 * Want, FString::Printf(TEXT("파냄 %.4f mL · 받은 명령 %d 개 = %.4f mL"), D * 1e6, St->NInject, Want * 1e6));
 			return true;
@@ -2185,14 +2194,14 @@ namespace
 		AddSelect(S, EKeys::One, EBayTool::Shovel);
 		S.Add([St, Us](FBayUIScriptRun& R)
 		{
-			USandWavesSubsystem* W = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBaySimView* W = SimView(R);
 			if (R.StepFrame == 0) { Us->Depth0 = W->UndoDepth(); Us->Inject0 = St->NInject; BayUIInject::MouseButton(EKeys::LeftMouseButton, true, Us->Px); }
 			if (R.StepFrame == 4) { BayUIInject::MouseButton(EKeys::LeftMouseButton, false, Us->Px); }
 			return R.StepFrame >= 12;
 		});
 		S.Add([St, Us](FBayUIScriptRun& R)
 		{
-			USandWavesSubsystem* W = R.World->GetSubsystem<USandWavesSubsystem>();
+			FBaySimView* W = SimView(R);
 			FText Why;
 			const bool bAllowed = W->CanUndo(Why);   // 혼자 · 뗌 · 깊이 > 0
 			R.Check(TEXT("HostUndoWithHeldRemote"), bAllowed && W->UndoDepth() == Us->Depth0 + 1 && St->NInject > Us->Inject0 && FSandNetSession::Get()->NumClients() == 0,

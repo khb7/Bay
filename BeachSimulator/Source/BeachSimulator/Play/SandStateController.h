@@ -8,22 +8,11 @@
 #include "CoreMinimal.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "../UI/BayBeachState.h"
+#include "../UI/BaySimSource.h"   // FBayLoadInfo
 
 class FSandGridGpu;
 class FSandNetSession;
 class UWorld;
-
-/** ui-02 t4 불러오기 기록 (시험 · 로그) */
-struct FBayLoadInfo
-{
-	bool bTried = false, bApplied = false;
-	FString Id, Err;
-	double EnvBefore = -1.0;     // 적용 직전 환경 시계 — 0 이면 기본 장면이 한 번도 안 흘렀다
-	float GridBefore = -1.f;     // 적용 직전 격자 시각 (readback) — 0 이면 Advance 전
-	float SimTimeAfter = -1.f;   // 적용 직후 HUD 시각 (= 파일 격자 시각)
-	double ReadMs = 0.0;         // 파일 읽기 (OnWorldBeginPlay — 맵 불러오는 중)
-	int32 FrameApplied = -1;     // 적용한 Tick 번호 (1 = 첫 Tick)
-};
 
 /** 상태 뜨기 · 적용이 바깥에 바라는 것 (USandWavesSubsystem 이 구현) */
 class ISandStateHost
@@ -39,7 +28,7 @@ public:
 	/** 격자 적용 직후 — CPU 필드 · 격자 시각에 묶인 값 · 되돌리기 기록 */
 	virtual void ApplyStateCpu(const FBayBeachState& S) = 0;
 	/** HUD 알림 (불러오기 실패) */
-	virtual void PostStateNote(const FText& T) = 0;
+	virtual void PostNote(const FText& T) = 0;
 	/** 불러오기 적용 기록 · 로그용: 지금 Tick 번호 · 시뮬 시각 · 한 줄 요약 */
 	virtual int32 GetTickFrame() const = 0;
 	virtual float GetSimTime() const = 0;

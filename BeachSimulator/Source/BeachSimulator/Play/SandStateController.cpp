@@ -99,7 +99,7 @@ void FSandStateController::BeginPendingLoad()
 	{
 		LoadInfo.Err = Err;
 		Ses->OnLoadFailed(Id, Err);
-		if (Host) { Host->PostStateNote(FText::Format(LOCTEXT("LoadFailNote", "불러오기 실패 — {0}"), FText::FromString(Err))); }
+		if (Host) { Host->PostNote(FText::Format(LOCTEXT("LoadFailNote", "불러오기 실패 — {0}"), FText::FromString(Err))); }
 		return;
 	}
 	PendingLoad = S;
@@ -119,7 +119,7 @@ void FSandStateController::ApplyPendingLoad()
 	{
 		LoadInfo.Err = Err.ToString();
 		if (UBaySession* Ses = UBaySession::Get(GetWorld())) { Ses->OnLoadFailed(LoadInfo.Id, LoadInfo.Err); }
-		Host->PostStateNote(FText::Format(LOCTEXT("LoadApplyFailNote", "불러오기 실패 — {0}"), Err));
+		Host->PostNote(FText::Format(LOCTEXT("LoadApplyFailNote", "불러오기 실패 — {0}"), Err));
 		return;
 	}
 	LoadInfo.bApplied = true;
